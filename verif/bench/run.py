@@ -1,8 +1,9 @@
-"""Compile once, then one isolated Icarus process per case."""
+"""Compile once, then one isolated simulator process per case. SIM=icarus (default) or questa."""
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import shlex
 from pathlib import Path
 from hardware import gate_sources, rtl_sources, slots
 import shutil
@@ -15,6 +16,7 @@ from build import HERE, BUILD, native, fabric, logic
 ROOT = HERE.parents[1]
 DEV = HERE.parent / "devices"
 TOP = ROOT / "src/tt_um_quartet.sv"
+SIM = os.environ.get("SIM", "icarus")
 
 
 def main():
@@ -34,6 +36,8 @@ def main():
         parser.error("--smoke selects its own port tests")
     if chip not in ("model", "rtl", "gates") or args.j < 1:
         parser.error("CHIP=model|rtl|gates and -j >= 1")
+    if SIM not in ("icarus", "questa"):
+        parser.error("SIM=icarus|questa")
     BUILD.mkdir(exist_ok=True)
     env = {"PYTHONDONTWRITEBYTECODE": "1", "BAD": str(int(args.bad))}
     sources = [DEV / "wires.v"]
@@ -74,8 +78,11 @@ def run_tests(args, chip, env, sources, defines, run):
             extra = rtl_sources(fabrics, dest)
             if fabrics:
                 flags["USER_SLOTS"] = 1
-        get_runner("icarus").build(sources=extra + sources, hdl_toplevel="bench", build_dir=dest,
-                                   includes=[dest], defines=flags, waves=args.waves, timescale=("1ns", "1ps"))
+        # Questa takes the time scale and more options of vlog as arguments, from SIM_BUILD_ARGS.
+        options = ({"timescale": ("1ns", "1ps")} if SIM == "icarus" else
+                   {"build_args": ["-timescale", "1ns/1ps", *shlex.split(os.getenv("SIM_BUILD_ARGS", ""))]})
+        get_runner(SIM).build(sources=extra + sources, hdl_toplevel="bench", build_dir=dest,
+                              includes=[dest], defines=flags, waves=args.waves, **options)
     shared = False
     jobs = []
     folders = args.folders or ([HERE / "tests"] if args.smoke else sorted((HERE / "examples").iterdir()))
@@ -101,12 +108,19 @@ def run_tests(args, chip, env, sources, defines, run):
 
     def test(pair):
         job, dest, build_dir = pair
-        sim = get_runner("icarus")
+        sim = get_runner(SIM)
+        options = {}
+        if SIM == "questa":
+            # It runs in the folder of the case: map the library of the build there. cocotb needs
+            # to see and drive the signals that Questa would optimise away, hence +acc.
+            (dest / "modelsim.ini").write_text("[Library]\nothers = $MODEL_TECH/../modelsim.ini\n"
+                                               f"top = {(build_dir / 'top').as_posix()}\n")
+            options["test_args"] = ["-voptargs=+acc", *shlex.split(os.getenv("SIM_TEST_ARGS", ""))]
         try:
             result = sim.test(hdl_toplevel="bench", hdl_toplevel_lang="verilog", test_module="discover",
                               build_dir=build_dir, test_dir=dest, extra_env=job,
                               waves=args.waves,
-                              results_xml=str(dest / "results.xml"))
+                              results_xml=str(dest / "results.xml"), **options)
             tests, failed = get_results(result)
         except (RuntimeError, OSError, ElementTree.ParseError) as error:
             # $fatal (including an unknown output) can end vvp before
