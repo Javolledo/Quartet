@@ -6,8 +6,10 @@ Tiny Tapeout 8x4 tile on IHP SG13CMOS5L with SRAM macros. No Docker and no root.
 
 ```bash
 phys/flow/setup.sh                                  # once: 12 GB in phys/tools
-phys/flow/harden.sh phys/flow/trial2 my-run         # flow, precheck, summary: phys/runs/my-run
+phys/flow/harden.sh . my-run                        # the chip: flow, precheck, summary in phys/runs/my-run
+phys/flow/harden.sh phys/flow/trial2 other-run      # a trial load
 python3 phys/flow/summary.py phys/runs/my-run       # also while it runs
+phys/flow/latch_check.sh phys/runs/my-run           # configuration latches, which STA does not time
 ```
 
 Host: Linux x86_64 with systemd, bubblewrap, curl, git, tar, xz. `CPUS=0-6 MEM=5G` limits a run,
@@ -28,15 +30,16 @@ Complete hashes: `setup.sh`.
 
 ## Files
 
-- `trial1/`: one cluster, two SRAMs, `CFG_FF`. `trial2/`: two clusters, four SRAMs, latches.
-- `files.txt`: what `harden.sh` adds to the run, from `common/` and `prototype/`.
-- `common/librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `pdn_cfg.tcl`: from ttihp-cmos5l-sram-example `15ac9bc`, unchanged.
-- `common/librelane_plugin_sram_ir.py`, `odb_sram_obs.py`: IR drop check with the SRAM obstruction cut to
+- In the root, where the official action looks for them: `info.yaml`, `src/config.json`, `src/*.sdc` (a slew
+  limit for placement and routing; library limits for sign-off) and the plugins.
+- `librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `src/pdn_cfg.tcl`: from ttihp-cmos5l-sram-example `15ac9bc`, unchanged.
+- `librelane_plugin_sram_ir.py`, `odb_sram_obs.py`: IR drop check with the SRAM obstruction cut to
   the metal its GDS has. With the LEF alone OpenROAD reports a false short (PSM-0069) and stops.
+- `trial1/`, `trial2/`: test loads of one and two clusters. `files.txt`: what `harden.sh` adds to them.
 
 ## Moving the memories
 
-`MACROS` in `config.json`; the lower left corner is in µm.
+`MACROS` in `src/config.json`; the lower left corner is in µm.
 
 - x = 3.36 + n × 11.24, or the power columns miss the stripes.
 - Leave 32.96 µm between neighbours. With 21.72 µm the example shorts VPWR to VGND.
@@ -45,14 +48,12 @@ Complete hashes: `setup.sh`.
 
 ## State
 
-`trial1` passes setup, hold, DRC, LVS, antenna and precheck; 7 SRAM inputs exceed the slew limit of the
-library in the slow corner (0.80 ns against 0.595). The table of `summary.py` counts slews against 0.6 ns for all nets.
-`trial2` is not proven yet.
+`trial1` passed everything with the settings of commit `f896e24`, except 7 SRAM inputs over the slew limit.
+The settings here, and two clusters, are not proven yet.
 
 ## Waived or not run
 
 - Magic DRC and KLayout XOR are off. The precheck runs the KLayout DRC, without the antenna deck.
 - Illegal overlaps are waived: stripes over that same LEF obstruction. Check that `summary.py` lists no other kind.
-- Yosys driver conflicts before optimisation are waived: loop variables shared by several `always`.
+- Only in the trials: Yosys driver conflicts, from loop variables shared by several `always`.
 - LVS sees the SRAMs as black boxes.
-- STA does not time the configuration latches: their gates have no clock.

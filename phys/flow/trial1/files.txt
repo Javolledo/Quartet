@@ -1,11 +1,13 @@
 # <file or folder, relative to this one> <folder of the run>
 config.json src
-../common/librelane_plugin_sram_ir.py .
-../common/librelane_plugin_sram_pdn.py .
-../common/odb_sram_obs.py .
-../common/odb_stripes.py .
-../common/pdn_cfg.tcl src
-../common/sram_bb.v src
+../../../librelane_plugin_sram_ir.py .
+../../../librelane_plugin_sram_pdn.py .
+../../../odb_sram_obs.py .
+../../../odb_stripes.py .
+../../../src/pdn_cfg.tcl src
+../../../src/pnr.sdc src
+../../../src/signoff.sdc src
+../../../src/sram_bb.v src
 ../../../prototype/rtl/crc.v src
 ../../../prototype/rtl/fabric.v src
 ../../../prototype/rtl/host.v src

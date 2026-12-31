@@ -1,0 +1,79 @@
+# Tiny Tapeout project information
+project:
+  title:        "Quartet"      # Project title
+  author:       "to be filled in"      # The Tiny Tapeout tools do not accept an empty author
+  discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
+  description:  "Two clusters of four hardware threads, line units with an eFPGA and 1024-word memories, for exact I/O timing"
+  language:     "SystemVerilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
+  clock_hz:     60000000       # Clock frequency in Hz (or 0 if not applicable)
+
+  # How many tiles your design occupies? A single tile is about 202x155 uM.
+  tiles: "8x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
+
+  # Your top module name must start with "tt_um_". Make it unique by including your github username:
+  top_module:  "tt_um_quartet"
+
+  # The files of src/files.f, in the same order, and the black box of the memory.
+  source_files:
+    - "quartet_pkg.sv"
+    - "tech/sram_1024x16.sv"
+    - "tech/cfg_word.sv"
+    - "reset_sync.sv"
+    - "input_sync.sv"
+    - "timebase.sv"
+    - "seq_regs.sv"
+    - "seq_alu.sv"
+    - "seq_act.sv"
+    - "seq_timed.sv"
+    - "seq.sv"
+    - "lu_fabric.sv"
+    - "lu_regs.sv"
+    - "lu_crc.sv"
+    - "lu_tx.sv"
+    - "lu_rx.sv"
+    - "lu.sv"
+    - "cluster_bus.sv"
+    - "cluster_regs.sv"
+    - "cluster_flags.sv"
+    - "cluster.sv"
+    - "pins.sv"
+    - "host.sv"
+    - "core.sv"
+    - "tt_um_quartet.sv"
+    - "sram_bb.v"
+
+# The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
+# docs/spec.md, sections 11 and 12. "pin n" is the number that the instructions use.
+pinout:
+  # Inputs
+  ui[0]: "host select, active low"
+  ui[1]: "host SPI clock"
+  ui[2]: "host SPI data in"
+  ui[3]: "input pin 8"
+  ui[4]: "input pin 9"
+  ui[5]: "input pin 10"
+  ui[6]: "input pin 11"
+  ui[7]: "input pin 12"
+
+  # Outputs
+  uo[0]: "output pin 8"
+  uo[1]: "output pin 9"
+  uo[2]: "host interrupt"
+  uo[3]: "host SPI data out"
+  uo[4]: "output pin 10"
+  uo[5]: "output pin 11"
+  uo[6]: "output pin 12"
+  uo[7]: "output pin 13"
+
+  # Bidirectional pins
+  uio[0]: "pin 0"
+  uio[1]: "pin 1"
+  uio[2]: "pin 2"
+  uio[3]: "pin 3"
+  uio[4]: "pin 4"
+  uio[5]: "pin 5"
+  uio[6]: "pin 6"
+  uio[7]: "pin 7"
+
+# Do not change!
+yaml_version: 6

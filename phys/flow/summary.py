@@ -130,6 +130,9 @@ check("routing DRC", drt, "route__drc_errors")
 # The first CheckAntennas step looks at the global route: only the one after routing ("-1") counts
 check("antenna nets", r"openroad-checkantennas-\d+", "antenna__violating__nets", "OpenROAD, after routing")
 check("LVS errors", "netgen-lvs", "design__lvs_error__count", "Netgen; SRAM macros are black boxes")
+lvs = text((last("netgen-lvs") or "") + "/reports/lvs.netgen.rpt")
+if lvs:
+    checks["LVS errors"]["note"] += "; it says: " + (re.findall(r"Final result:\s*\n?(.*)", lvs) or ["NO FINAL RESULT"])[-1].strip()
 check("disconnected pins", "odb-reportdisconnectedpins", "design__critical_disconnected_pin__count", "critical ones")
 check("Magic DRC", "magic-drc", "magic__drc_error__count", "off in the TT SRAM example")
 check("illegal overlaps", "magic-spiceextraction", "magic__illegal_overlap__count",
@@ -142,7 +145,11 @@ if kinds:
 chk = re.findall(r"Found and reported (\d+) problems", text((last("yosys-synthesis") or "") + "/reports/chk.rpt"))
 checks["Yosys checks, final netlist"] = {"result": int(chk[-1]) if chk else NOT_RUN, "note": ""}
 check("lint errors", "verilator-lint", "design__lint_error__count")
-checks["flow errors deferred"] = {"result": M("flow__errors__count", NOT_RUN), "note": ""}
+# Violations that LibreLane reports at the end and that make harden.sh fail
+log = re.sub(r"^\[[\d:]+\] \w+ +|  +\S+\.py:\d+ *$|^ +| +$", "", text(f"{RUN}/harden.log"), flags=re.M)
+deferred = re.search(r"One or more deferred errors were\s+encountered:(.*?)LibreLane will now quit", log, re.S)
+out["deferred_errors"] = " ".join(deferred[1].split()) if deferred else None
+out["hardening_failed"] = "harden failed" in log
 
 pre = {}
 try:
@@ -179,7 +186,8 @@ if d:
         if net:
             ir[net[1]] = {"worst_drop_mv": round((g("Worstcase IR drop") or 0) * 1000, 4),
                           "total_power_mw": round((g("Total power") or 0) * 1000, 4),
-                          "all_shapes_connected": "are connected" in part}
+                          "all_shapes_connected": "are connected" in part,
+                          "says": (re.findall(r".*are connected.*", part) or ["NOT CONNECTED"])[0].strip()}
 out["ir_drop"] = ir or NOT_RUN
 
 # ---- time and memory ----------------------------------------------------------------
@@ -200,7 +208,8 @@ def num(v, fmt="{:,.0f}"):
 
 
 print(f"== {out['run']}: {out['design']}, clock {out['clock_period_ns']} ns; flow "
-      + ("finished" if out["flow_finished"] else f"NOT FINISHED, last step {out['last_step']}"))
+      + (f"FAILED: {out['deferred_errors'] or 'last step ' + str(out['last_step'])}" if out["hardening_failed"] else
+         "finished" if out["flow_finished"] else f"NOT FINISHED, last step {out['last_step']}"))
 a = out.get("area_um2")
 if a:
     print(f"area um2: core {num(a['core'])}, macros {num(a['macros'])}, cells after synthesis {num(a['synthesis_cells'])}, "

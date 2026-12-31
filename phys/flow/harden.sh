@@ -5,20 +5,23 @@
 # with the versions of setup.sh. The folder is copied to runs/<run name>/ and never
 # written to. An existing run of that name is not overwritten. If the folder has a
 # files.txt, the files it lists are copied into the run too, instead of keeping copies.
+# The folder can be the root of the repository: then only the files that git does not ignore.
 #
 # Environment:
 #   CPUS=0-13    CPUs of the run (default: all but the last two)
 #   MEM=11G      memory limit of the whole run, without swap (default: free now - 2 GB)
+#   OVERLAY=dir  files that replace those of the project, for example dir/src/lu_fabric.sv
 #   PREPARE=1    only assemble runs/<run name>/, harden nothing
 #   PRECHECK=0   skip the precheck (the summary then says "not run")
 # Exit code: 0 only if the flow and the precheck finished without errors.
 set -uo pipefail
 
-[ $# -eq 2 ] || { sed -n '2,15p' "$0"; exit 2; }
+[ $# -eq 2 ] || { sed -n '2,17p' "$0"; exit 2; }
 FLOW=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 ROOT=$(dirname "$FLOW")
 T=$ROOT/tools
 SRC=$(readlink -f "$1")
+[ -z "${OVERLAY:-}" ] || export OVERLAY=$(readlink -e "$OVERLAY") || { echo "no such overlay"; exit 2; }
 RUN=$ROOT/runs/$2
 PDK=ihp-sg13cmos5l
 
@@ -53,13 +56,22 @@ CG=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
 
 mkdir -p "$RUN"
 [ -f "$ROOT/runs/.gitignore" ] || echo '*' > "$ROOT/runs/.gitignore"
-cp -rL "$SRC"/. "$RUN"/
+if [ -e "$SRC/.git" ]; then
+  (cd "$SRC" && git ls-files -coz --exclude-standard | while IFS= read -r -d '' f; do [ -f "$f" ] && printf '%s\0' "$f"; done |
+    tar -c --null -T - -f -) | tar -x -C "$RUN" -f - || exit 2
+  git -C "$SRC" describe --always --dirty > "$RUN/commit.txt" 2>/dev/null || true
+else
+  cp -rL "$SRC"/. "$RUN"/
+fi
 rm -rf "$RUN"/{.git,runs,tt,tt_submission}
 if [ -f "$SRC/files.txt" ]; then
   while read -r from to; do
     case $from in ''|'#'*) continue ;; esac
     mkdir -p "$RUN/$to" && cp -rL "$SRC/$from" "$RUN/$to/" || exit 2
   done < "$SRC/files.txt"
+fi
+if [ -n "${OVERLAY:-}" ]; then
+  cp -rL "$OVERLAY"/. "$RUN"/ && (cd "$OVERLAY" && find . -type f) > "$RUN/overlay.txt" || exit 2
 fi
 [ "${PREPARE:-0}" = 0 ] || { echo "assembled: $RUN"; exit 0; }
 git clone -q --shared "$T/tt" "$RUN/tt" && git -C "$RUN/tt" checkout -q --detach "$(git -C "$T/tt" rev-parse HEAD)"
