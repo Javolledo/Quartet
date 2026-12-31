@@ -4,7 +4,9 @@
 // Interface : fixed by Tiny Tapeout. The use of each pin is in docs/spec.md, sections 11 and 12.
 // Latency   : inputs, two clocks.
 // ----------------------------------------------------------------------------
-module tt_um_quartet (
+module tt_um_quartet #(
+   parameter int unsigned N_CLUSTER = 1            // 1 or 2
+) (
    input  logic [7:0] ui_in,
    output logic [7:0] uo_out,
    input  logic [7:0] uio_in,
@@ -39,7 +41,9 @@ module tt_um_quartet (
       .level_o(pin_sync)
    );
 
-   core u_core (
+   core #(
+      .N_CLUSTER(N_CLUSTER)
+   ) u_core (
       .clk(clk),
       .rst_n(rst_sync_n),
       .host_cs_n_i(pin_sync[0]),
