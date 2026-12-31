@@ -48,6 +48,9 @@ class Spi:
                 if read and index >= 4:
                     if str(self.raw_miso.value) not in "01":
                         address = ((frame[0] << 8 | frame[1]) + (index - 4) // 2) & 0xFFF
+                        self.sck.drive(0)               # leave the port ready for a test that expects this error
+                        self.cs.drive(1)
+                        await Timer(self.half, "ps")
                         raise AssertionError(f"the host reads an unknown bit at address 0x{address:03x}: nobody wrote it")
                     answer = (answer << 1) | self.miso.read()
                 await Timer(self.half, "ps")
