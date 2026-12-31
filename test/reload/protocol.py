@@ -236,7 +236,7 @@ def latch_handles(dut):
     for child in dut.chip:
         name = child._name
         for unit in (0, 1):
-            if f"g_lu[{unit}].u_lu.u_fabric" in name and "u_latch" in name:
+            if f"g_cluster[0].u_cluster.g_lu[{unit}].u_lu.u_fabric" in name and "u_latch" in name:
                 found[unit].append(child.Q)
     return found
 
