@@ -7,6 +7,7 @@ Tiny Tapeout 8x4 tile on IHP SG13CMOS5L with SRAM macros. No Docker and no root.
 ```bash
 phys/flow/setup.sh                                  # once: 12 GB in phys/tools
 phys/flow/harden.sh . my-run                        # the chip: flow, precheck, summary in phys/runs/my-run
+OVERLAY=phys/flow/one_cluster phys/flow/harden.sh . one   # the chip with one cluster
 phys/flow/harden.sh phys/flow/trial2 other-run      # a trial load
 python3 phys/flow/summary.py phys/runs/my-run       # also while it runs
 phys/flow/latch_check.sh phys/runs/my-run           # configuration latches, which STA does not time

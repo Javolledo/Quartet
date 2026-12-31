@@ -1,0 +1,102 @@
+{
+  "//": "Tiny Tapeout template (ttihp-verilog-template 3b87b05) + SRAM section (ttihp-cmos5l-sram-example 15ac9bc)",
+
+  "//": "60 MHz",
+  "CLOCK_PERIOD": 16.6,
+  "CLOCK_PORT": "clk",
+
+  "//": "SRAM_MACRO: the IHP memory instead of its model. CFG_LATCH: configuration bits in latches",
+  "VERILOG_DEFINES": ["SRAM_MACRO", "CFG_LATCH"],
+  "SYNTH_PARAMETERS": ["N_CLUSTER=1"],
+
+  "//": "The default, DELAY 4, gives 10 to 18 % more cells",
+  "SYNTH_STRATEGY": "AREA 0",
+
+  "PL_TARGET_DENSITY_PCT": 60,
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.15,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.12,
+
+  "//": "The cells of this PDK accept slews of 2.5 ns and the SRAM pins only 0.38 / 0.48 / 0.60 ns (fast / typ / slow):",
+  "//": "without a limit for the whole design, weak buffers drive SRAM inputs through 300 um of wire. pnr.sdc sets 0.45 ns",
+  "//": "for placement and routing; signoff.sdc leaves the limits of the libraries for the sign-off STA.",
+  "PNR_SDC_FILE": "dir::pnr.sdc",
+  "SIGNOFF_SDC_FILE": "dir::signoff.sdc",
+  "//": "Margins for the difference between estimated and extracted wires (A_DOUT may only drive 0.064 pF)",
+  "DESIGN_REPAIR_MAX_SLEW_PCT": 40,
+  "DESIGN_REPAIR_MAX_CAP_PCT": 40,
+  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 20,
+  "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 30,
+  "//": "Repairs after global routing: they change almost nothing, and each one routes again (9 minutes or more when congested)",
+  "RUN_POST_GRT_DESIGN_REPAIR": 0,
+  "RUN_POST_GRT_RESIZER_TIMING": 0,
+
+  "RUN_LINTER": 1,
+  "LINTER_INCLUDE_PDK_MODELS": 1,
+
+  "//": "======== two IHP SRAM macros, 1024x16, 236.80 x 336.46 um each ========",
+  "meta": {
+    "flow": "Classic",
+    "substituting_steps": {
+      "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes",
+      "OpenROAD.IRDropReport": "Project.SramIRDropReport"
+    }
+  },
+
+  "//": "Bottom left corner, flipped (FS): the pins are on the top edge and face the logic.",
+  "//": "x = 3.36 + n * 11.24 puts the power columns of the macro under the PDN stripes (n = 0 and 24).",
+  "MACROS": {
+    "RM_IHPSG13_1P_1024x16_c2_bm_bist": {
+      "instances": {
+        "u_core.g_cluster[0].u_cluster.u_prog_mem.u_macro": { "location": [3.36, 3.78], "orientation": "FS" },
+        "u_core.g_cluster[0].u_cluster.u_data_mem.u_macro": { "location": [273.12, 3.78], "orientation": "FS" }
+      },
+      "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_1024x16_c2_bm_bist.gds"],
+      "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_1024x16_c2_bm_bist.lef"],
+      "lib": {
+        "*_typ_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_1024x16_c2_bm_bist_typ_1p20V_25C.lib"],
+        "*_fast_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_1024x16_c2_bm_bist_fast_1p32V_m55C.lib"],
+        "*_slow_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_1024x16_c2_bm_bist_slow_1p08V_125C.lib"]
+      }
+    }
+  },
+
+  "//": "Two supply rails (VDD!, VDDARRAY!) and one ground rail (VSS!) per macro. The names are regular expressions.",
+  "PDN_MACRO_CONNECTIONS": [
+    "u_core.g_cluster.+0.+u_cluster.u_prog_mem.u_macro VPWR VGND VDD! VSS!",
+    "u_core.g_cluster.+0.+u_cluster.u_prog_mem.u_macro VPWR VGND VDDARRAY! VSS!",
+    "u_core.g_cluster.+0.+u_cluster.u_data_mem.u_macro VPWR VGND VDD! VSS!",
+    "u_core.g_cluster.+0.+u_cluster.u_data_mem.u_macro VPWR VGND VDDARRAY! VSS!"
+  ],
+
+  "//": "pdngen does not connect the macros: Project.ExtendPowerStripes does, after it",
+  "PDN_CFG": "dir::pdn_cfg.tcl",
+  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
+  "ERROR_ON_PDN_VIOLATIONS": 0,
+
+  "//": "As in the example: Magic sees the macro as its LEF abstract. The precheck runs the full KLayout DRC.",
+  "RUN_MAGIC_DRC": 0,
+  "ERROR_ON_ILLEGAL_OVERLAPS": 0,
+
+  "//": "PDN stripes on the power columns of the macro: 44.96 = 4 x 11.24 um, 2.1 + 3.52 = 5.62 um",
+  "PDN_VPITCH": 44.96,
+  "PDN_VWIDTH": 2.1,
+  "PDN_VSPACING": 3.52,
+  "PDN_VOFFSET": 6.15,
+  "PDN_MULTILAYER": 0,
+
+  "//": "======== the rest of the template, unchanged ========",
+  "RUN_KLAYOUT_XOR": 0,
+  "RUN_KLAYOUT_DRC": 0,
+  "DESIGN_REPAIR_BUFFER_OUTPUT_PORTS": 0,
+  "TOP_MARGIN_MULT": 1,
+  "BOTTOM_MARGIN_MULT": 1,
+  "LEFT_MARGIN_MULT": 6,
+  "RIGHT_MARGIN_MULT": 6,
+  "FP_SIZING": "absolute",
+  "GRT_ALLOW_CONGESTION": 1,
+  "IO_PIN_H_LENGTH": 2,
+  "IO_PIN_V_LENGTH": 2,
+  "RUN_CTS": 1,
+  "MAGIC_DEF_LABELS": 0,
+  "MAGIC_WRITE_LEF_PINONLY": 1
+}
