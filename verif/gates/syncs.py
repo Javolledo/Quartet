@@ -2,6 +2,7 @@
 
 A first flip-flop takes an input port into the clock: either its D is the port, or (reset) its D is a constant
 and its asynchronous reset is the port. The pins are 8 of ui_in, 8 of uio_in, and rst_n: 17."""
+import re
 import sys
 from argparse import ArgumentParser
 from pathlib import Path
@@ -31,7 +32,7 @@ def find(net):
         chains.append((name, port, loads[0][0] if alone else None))
     memo, first_names = {}, {f[0] for f in firsts}
     for name, (kind, pins) in net.cells.items():
-        if "_df" in kind or "_dl" in kind or "RM_IHPSG" in kind:
+        if re.search(r"_df|_dl[hl]|RM_IHPSG", kind):
             for pin, nets in pins.items():
                 if pin == "Q" or pin == "A_DOUT" or (pin == "D" and name in first_names):
                     continue
