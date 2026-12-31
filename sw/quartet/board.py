@@ -32,6 +32,9 @@ ERRORS = {
     "bad_enable": "pin %s: enable is one of %s, not %s",
     "bad_source": "pin %s: source is `threads` or `line`, not %s",
     "needs_line": "pin %s: source `line` and enable `neighbour` need line=(unit, line)",
+    "bad_idle": "pin %s: idle is 0, 1 or \"z\" (released), not %s",
+    "pair_rights": "thread %d of cluster %d (group %d) writes PAIR.n, but the page of thread %d is of group %d; put "
+                   "both in one group",
     "pin_two_programs": "pin %s is driven by the programs of %s; give them other pins, or declare it with "
                         "pin(..., shared=True)",
     "pin_shared_groups": "pin %s is shared by %s, which are not in one group of one cluster; only one group "
@@ -74,7 +77,9 @@ WARNINGS = {
     "no_such_pins": "thread %d of cluster %d drives pins that do not exist: it will set its `deny` error flag",
     "region_half_page": "cluster %d: thread %d cannot write words 128 to 255 of its page, block %d is of "
                         "group %d",
-    "pin_kept": "no program drives pin %s any more; it keeps the level and the enable that the old one left",
+    "uo_enable": "pin %s: uo pins are always driven, they cannot be released or open drain",
+    "line_off": "pin %s takes a line of line unit %d, whose ctrl has no FABEN: the line is 0 until FABEN is set",
+    "mid_never": "line unit %d of cluster %d: MID (%d) is not lower than DIV (%d), the middle of a bit never comes",
 }
 
 
@@ -106,6 +111,28 @@ def _words(values, what):
         if not isinstance(value, int) or not -32768 <= value <= 65535:
             _fail("bad_words", what, value)
     return tuple(value & isa.WORD_MASK for value in values)
+
+
+def _line_unit_of(word):
+    """The line unit (cluster, unit) that the pin of this word takes a line from, or None."""
+    source = word >> isa.PIN_SOURCE_SHIFT & 1
+    mode = word >> isa.PIN_ENABLE_SHIFT & 3
+    if not source and isa.ENABLE_MODES[mode] != "neighbour":
+        return None
+    return word >> isa.PIN_CLUSTER_SHIFT & 1, word >> isa.PIN_UNIT_SHIFT & 1
+
+
+def _idle_bits(idle, mode):
+    """Bits 10 and 11 of a pin word: level and enable of the pin in the clock of the write."""
+    if idle is None:                    # released, as after reset; what the mode gives at rest
+        if mode == "opendrain":
+            return isa.PIN_LEVEL
+        return isa.PIN_ENABLE if mode == "always" else 0
+    if idle == "z":
+        return isa.PIN_LEVEL
+    if mode == "opendrain" and idle:
+        return isa.PIN_LEVEL
+    return isa.PIN_ENABLE | (isa.PIN_LEVEL if idle else 0)
 
 
 def _runs(items):
@@ -264,8 +291,12 @@ class Board:
             "words": _words(words, "program"), "data": tuple(sorted(page.items())), "group": group,
             "start": bool(start), "open": bool(open_mailbox), "drives": tuple(self._pin_number(p) for p in drives)}
 
-    def line_unit(self, unit, group=0, cluster=0, ctrl=0, txc=0, div=0, sync=0, psel=0, poly=0, seed=0, cfg=()):
-        """Registers of a line unit (docs/spec.md, section 9). poly and seed: 32 bits, aligned to bit 31."""
+    def line_unit(self, unit, group=0, cluster=0, ctrl=0, txc=0, div=0, sync=0, psel=0, poly=0, seed=0, cfg=(),
+                  mid=None):
+        """Registers of a line unit (docs/spec.md, section 9). poly and seed: 32 bits, aligned to bit 31.
+
+        mid      clocks from the start of a bit to its middle, or to where it is sampled; div // 2 if not given
+        """
         cluster = self._cluster(cluster)
         _number(unit, 0, isa.N_LU - 1, "line unit")
         _number(group, 0, isa.N_GROUP - 1, "group")
@@ -273,16 +304,17 @@ class Board:
             _fail("unit_twice", unit, cluster)
         if len(cfg) > isa.LU_CFG_MAX:
             _fail("cfg_too_long", unit, len(cfg), isa.LU_CFG_MAX)
-        _number(ctrl, 0, 0xFFF, "ctrl")
-        _number(txc, 0, 0x3FF, "txc")
+        _number(ctrl, 0, 0x1FFF, "ctrl")
+        _number(txc, 0, 0x7FF, "txc")
         _number(div, 0, 0xFFF, "div")
         _number(sync, 0, 0xFF, "sync")
         _number(psel, 0, 0xFFFF, "psel")
         _number(poly, 0, 0xFFFFFFFF, "poly")
         _number(seed, 0, 0xFFFFFFFF, "seed")
+        mid = _number(div // 2 if mid is None else mid, 0, 0xFFF, "mid")
         self._units[cluster, unit] = {
             "group": group, "ctrl": ctrl, "txc": txc, "div": div, "sync": sync, "psel": psel, "poly": poly,
-            "seed": seed, "cfg": _words(cfg, "cfg")}
+            "seed": seed, "mid": mid, "cfg": _words(cfg, "cfg")}
 
     def memory(self, address, words=(), size=None, group=0, cluster=0):
         """Region of the data memory that belongs to a group, with its initial words."""
@@ -304,13 +336,15 @@ class Board:
         return isa.DRIVE_PINS.index(name)
 
     def pin(self, name, group=None, cluster=None, line=None, source=None, enable="thread", invert=False,
-            shared=False):
+            shared=False, idle=None):
         """Word of the pin matrix. A pin that programs drive needs no description.
 
         line     (unit, line): the pin follows that line of that line unit
         source   "line" or "threads"; "line" if line is given
         enable   "thread", "always", "neighbour" (while line XOR 1 is 1) or "opendrain"
         shared   more than one program drives it
+        idle     what the pin does when it is loaded, before anything moves it: 0 or 1 (driven), or "z" (released).
+                 Without it the pin is released, as after reset
         """
         number = self._pin_number(name)
         if number in self._pins:
@@ -331,8 +365,10 @@ class Board:
             _number(line[0], 0, isa.N_LU - 1, "line unit")
             _number(line[1], 0, 3, "line")
             line = (line[0], line[1])
+        if idle not in (None, 0, 1, "z"):
+            _fail("bad_idle", name, idle)
         self._pins[number] = {"group": group, "cluster": cluster, "line": line, "source": source,
-                              "enable": enable, "invert": bool(invert), "shared": bool(shared)}
+                              "enable": enable, "invert": bool(invert), "shared": bool(shared), "idle": idle}
 
     def interrupts(self, events=0, errors=False, cluster=0):
         """events: mask of the host events (2t and 2t + 1 of thread t). errors: interrupt on any error."""
@@ -415,7 +451,9 @@ class Board:
                     errors.append(_problem("program_overlap", t, c, length, page))
 
     def _check_pins(self, image, errors, warnings):
-        image.matrix = []
+        image.matrix, image.idle = [], []
+        image.declared = set(self._pins)
+        image.explicit = set(n for n in self._pins if self._pins[n]["idle"] is not None)
         for number, name in enumerate(isa.DRIVE_PINS):
             users = [key for key in sorted(image.drive) if number in image.drive[key]]
             pin = self._pins.get(number)
@@ -425,10 +463,12 @@ class Board:
                 if pin is None or not pin["shared"]:
                     errors.append(_problem("pin_two_programs", name, names))
                     image.matrix.append(0)
+                    image.idle.append(0)
                     continue
                 if len(owners) > 1:
                     errors.append(_problem("pin_shared_groups", name, names))
                     image.matrix.append(0)
+                    image.idle.append(0)
                     continue
             cluster, group = (users[0][0], self._group(users[0])) if users else (0, 0)
             word = 0
@@ -447,8 +487,21 @@ class Board:
                     if pin["enable"] != "thread":
                         for c, t in users:
                             errors.append(_problem("pin_line_ignored", t, c, name, pin["enable"]))
-                elif pin["group"] is not None:
-                    group = pin["group"]
+                else:
+                    if pin["group"] is not None:
+                        group = pin["group"]
+                    if pin["enable"] == "neighbour":        # its enable is a line, too
+                        unit_group = self._unit_group(cluster, line[0])
+                        if unit_group != group:
+                            errors.append(_problem("pin_unit_group", name, line[0], unit_group, group))
+                        if (cluster, line[0]) not in self._units:
+                            warnings.append(WARNINGS["lu_unconfigured"] % (line[0], cluster))
+                if line is not None and (pin["source"] == "line" or pin["enable"] == "neighbour"):
+                    unit = self._units.get((cluster, line[0]))
+                    if unit and not unit["ctrl"] & isa.CTRL_FABEN:
+                        warnings.append(WARNINGS["line_off"] % (name, line[0]))
+                if number >= 8 and (pin["enable"] in ("neighbour", "opendrain") or pin["idle"] == "z"):
+                    warnings.append(WARNINGS["uo_enable"] % name)
                 if line is not None:
                     word |= line[1] << isa.PIN_LINE_SHIFT | line[0] << isa.PIN_UNIT_SHIFT
                 word |= isa.ENABLE_MODES.index(pin["enable"]) << isa.PIN_ENABLE_SHIFT
@@ -457,8 +510,13 @@ class Board:
                 if (c, self._group((c, t))) != (cluster, group):
                     errors.append(_problem("pin_not_yours", t, c, self._group((c, t)), name, group, cluster))
             image.matrix.append(word | group << isa.PIN_GROUP_SHIFT | cluster << isa.PIN_CLUSTER_SHIFT)
+            image.idle.append(_idle_bits(pin["idle"], pin["enable"]) if pin else 0)
 
     def _check_units(self, image, errors, warnings):
+        for c, u in sorted(self._units):
+            unit = self._units[c, u]
+            if unit["div"] and unit["mid"] >= unit["div"]:
+                warnings.append(WARNINGS["mid_never"] % (u, c, unit["mid"], unit["div"]))
         for key in sorted(self._threads):
             c, t = key
             use = image.use[key]
@@ -527,10 +585,17 @@ class Board:
                         warnings.append(WARNINGS["region_half_page"] % (c, thread, block, group))
                 value |= group << (2 * block)
             image.memgrp.append(value)
+        for c, t in sorted(self._threads):          # PAIR.n is in the first block of the page of the partner
+            group = self._group((c, t))
+            other = image.memgrp[c] >> (4 * (t ^ 1)) & 3
+            if image.use[c, t]["pair_store"] and other != group:
+                errors.append(_problem("pair_rights", t, c, group, t ^ 1, other))
 
     # -- plan ---------------------------------------------------------------
     def plan(self, previous=None, restart=()):
-        """The writes of the host, in a safe order.
+        """The writes of the host, in a safe order: stop; take pins off the lines of the units that change; turn
+        those units off; programs, data and unit registers (CFG); groups; clear flags and errors; turn the units on
+        (FABEN); give the pins back to their lines; and RUN last, after SUM and HERR are checked.
 
         previous   the board that the chip holds now. Without it the chip can be in any state: every thread is
                    stopped and everything is written
@@ -561,12 +626,6 @@ class Board:
             units = [key for key in every_unit if old.units.get(key) != new.units.get(key)]
             self._check_dependencies(old, new, replaced)
 
-        warnings = list(new.warnings)
-        if old is not None:
-            for number, name in enumerate(isa.DRIVE_PINS):
-                if any(number in d for d in old.drive.values()) and not any(number in d for d in new.drive.values()):
-                    warnings.append(WARNINGS["pin_kept"] % name)
-
         stop_mask = [sum(1 << t for t in range(isa.N_THREAD) if (c, t) in replaced) for c in clusters]
         start_mask = [sum(1 << t for t in range(isa.N_THREAD)
                           if (c, t) in replaced and (c, t) in new.threads and new.threads[c, t]["start"])
@@ -577,7 +636,7 @@ class Board:
                 if old.threads[c, t]["start"]:
                     running[c] |= 1 << t
         middle = self._middle_writes(old, new, replaced, units, stop_mask)
-        return Plan(self.n_cluster, old is None, running, stop_mask, start_mask, middle, warnings)
+        return Plan(self.n_cluster, old is None, running, stop_mask, start_mask, middle, list(new.warnings))
 
     def _check_dependencies(self, old, new, replaced):
         """A thread that keeps running must not see its line unit, pins or memory change."""
@@ -593,11 +652,19 @@ class Board:
                 units.add(t // 2)
             if use["lu_other"] or use["lux_read"]:
                 units.add(1 - t // 2)
-            for number in sorted(new.drive[key]):
+            pins = set(new.drive[key])
+            for number in range(isa.N_OUT):                 # pins that are outputs of its line units
+                for word in (old.matrix[number], new.matrix[number]):
+                    unit = _line_unit_of(word)
+                    if unit and unit[0] == c and unit[1] in units:
+                        pins.add(number)
+            for number in sorted(new.drive[key]):           # and line units that reach its own pins
+                unit = _line_unit_of(new.matrix[number])
+                if unit:
+                    units.add(unit[1])
+            for number in sorted(pins):
                 if old.matrix[number] != new.matrix[number]:
                     changed.append("pin %s" % isa.DRIVE_PINS[number])
-                elif new.matrix[number] >> isa.PIN_SOURCE_SHIFT & 1:
-                    units.add(new.matrix[number] >> isa.PIN_UNIT_SHIFT & 1)
             for unit in sorted(units):
                 if old.units.get((c, unit)) != new.units.get((c, unit)):
                     changed.append("line unit %d" % unit)
@@ -614,6 +681,55 @@ class Board:
         if errors:
             raise BoardError(errors)
 
+    @staticmethod
+    def _pins_to_write(old, new, replaced, units):
+        """Numbers of the pins whose word the load writes."""
+        if old is None:
+            return list(range(isa.N_OUT))
+
+        def driven(image, keys):
+            return set(n for key in keys for n in image.drive.get(key, ()))
+
+        kept = driven(new, [key for key in new.threads if key not in replaced])
+        of_replaced = driven(old, replaced) | driven(new, replaced)
+        was_used = driven(old, old.drive) | old.declared
+        is_used = driven(new, new.drive) | new.declared
+        result = []
+        for n in range(isa.N_OUT):
+            before, after = old.matrix[n], new.matrix[n]
+            of_changed_unit = _line_unit_of(before) in units or _line_unit_of(after) in units
+            dropped = n in was_used and n not in is_used            # it is released
+            to_idle = (n not in kept and _line_unit_of(after) is None
+                       and (old.idle[n] != new.idle[n] or n in new.explicit and n in of_replaced))
+            if before != after or of_changed_unit or dropped or to_idle:
+                result.append(n)
+        return result
+
+    @staticmethod
+    def _flags_to_clear(new, replaced, units, cluster):
+        """Mask of FLAGS: the mailboxes of the replaced threads, and the flags of the line units that are written or
+        that only replaced threads use."""
+        def users(unit, keys):
+            found = False
+            for c, t in keys:
+                if c == cluster and (c, t) in new.threads:
+                    use = new.use[c, t]
+                    if t // 2 == unit:
+                        found = found or use["lu_own"] or use["lu_read"]
+                    else:
+                        found = found or use["lu_other"] or use["lux_read"]
+            return found
+
+        kept = [key for key in new.threads if key not in replaced]
+        flags = 0
+        for c, t in replaced:
+            if c == cluster:
+                flags |= 3 << (2 * t)
+        for u in range(isa.N_LU):
+            if (cluster, u) in units or users(u, replaced) and not users(u, kept):
+                flags |= 0xF << (isa.FLAGS_LU_SHIFT + 4 * u)
+        return flags
+
     def _middle_writes(self, old, new, replaced, units, stop_mask):
         full = old is None
         clusters = range(self.n_cluster)
@@ -625,6 +741,19 @@ class Board:
         def system(c, name, value):
             writes.append(Write(c, isa.sys_address(name), [value], name))
 
+        def pins(numbers, held, what):
+            items = []
+            for n in numbers:
+                word = new.matrix[n]
+                if held and _line_unit_of(word):        # until the unit is on: group and cluster, moved by nobody
+                    word &= 3 << isa.PIN_GROUP_SHIFT | 1 << isa.PIN_CLUSTER_SHIFT
+                items.append((isa.CHIP_PIN0 + n, word | new.idle[n]))
+            for address, values in _runs(items):
+                writes.append(Write(isa.CHIP, address, values, what))
+
+        # A pin that takes a line is taken off it before the unit changes, and gets it back when the unit is on.
+        changed_pins = self._pins_to_write(old, new, replaced, units)
+        pins(changed_pins, True, "pin matrix")
         for key in units:
             lu(key, isa.LU_REGS.index("CTRL"), [0], "disable")
 
@@ -665,6 +794,7 @@ class Board:
             lu(key, isa.LU_REGS.index("POLYL"),
                [unit["poly"] & 0xFFFF, unit["poly"] >> 16, unit["seed"] & 0xFFFF, unit["seed"] >> 16], "CRC")
             lu(key, isa.LU_REGS.index("CRCL"), [0], "load the seed")
+            lu(key, isa.LU_REGS.index("MID"), [unit["mid"]], "MID")
             cfg = list(unit["cfg"])
             if old is not None and key in old.units:
                 cfg += [0] * (len(old.units[key]["cfg"]) - len(cfg))       # clear what the old one had
@@ -677,22 +807,24 @@ class Board:
             if full or old.memgrp[c] != new.memgrp[c]:
                 system(c, "MEMGRP", new.memgrp[c])
 
-        pins = [(isa.CHIP_PIN0 + n, new.matrix[n]) for n in range(isa.N_OUT) if full or old.matrix[n] != new.matrix[n]]
-        for address, values in _runs(pins):
-            writes.append(Write(isa.CHIP, address, values, "pin matrix"))
+        for c in clusters:
+            flags = 0xFFFF if full else self._flags_to_clear(new, replaced, units, c)
+            if flags:
+                system(c, "FLAGS", flags)
+            errors = 0
+            for cluster, u in units:
+                if cluster == c:
+                    errors |= (isa.ERR2_OVERRUN | isa.ERR2_REFUSED | isa.ERR2_GAP) << u
+            if errors:
+                system(c, "ERR2", errors)
 
         for key in units:
             unit = new.units.get(key)
             if unit is not None and unit["ctrl"]:
                 lu(key, isa.LU_REGS.index("CTRL"), [unit["ctrl"]], "enable")
 
+        pins([n for n in changed_pins if _line_unit_of(new.matrix[n])], False, "pins on their lines")
         for c in clusters:
             if full or old.irqen[c] != new.irqen[c]:
                 system(c, "IRQEN", new.irqen[c])
-            flags = 0
-            for cluster, u in units:
-                if cluster == c:
-                    flags |= (1 | 1 << isa.N_LU) << u
-            if flags:
-                system(c, "ERR2", flags)
         return writes

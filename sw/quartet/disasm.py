@@ -14,7 +14,7 @@ from quartet import isa
 _PSEUDO_BACK = {"jal": "call", "jr": "ret"}
 
 
-def _address(value):
+def _address(value, store):
     base, offset = value >> 6, value & 0x3F
     if base < isa.BASE_PAGE:
         return "[r%d+%d]" % (base, offset) if offset else "[r%d]" % base
@@ -25,7 +25,9 @@ def _address(value):
             index = offset & 0xF
             if names is None:
                 return "%s.%d" % (space, index)
-            return "%s.%s" % (space, names[index]) if index < len(names) else None
+            if names == isa.LU_REGS and index == isa.LU_CAP and not store:
+                return "%s.CAP" % space
+            return "%s.%s" % (space, names[index]) if index < len(names) and names[index] else None
     return None
 
 
@@ -40,7 +42,7 @@ def _wait_mask(value):
     return " | ".join(names[bit] for bit in bits)
 
 
-def _operand(kind, value, address, labels):
+def _operand(name, kind, value, address, labels):
     """Source text of one operand, or None if the source cannot express it."""
     if kind in ("d", "s"):
         return "r%d" % value
@@ -58,7 +60,7 @@ def _operand(kind, value, address, labels):
         return isa.READ_PINS[value]
     if kind == "wmask":
         return _wait_mask(value)
-    return _address(value)
+    return _address(value, name == "st")
 
 
 def _text(word, address, labels):
@@ -72,7 +74,7 @@ def _text(word, address, labels):
         return None
     if isa.encode(name, values, options) != word:       # ignored bits are not 0
         return None
-    operands = [_operand(kind, value, address, labels) for (kind, _, _), value in zip(kinds, values)]
+    operands = [_operand(name, kind, value, address, labels) for (kind, _, _), value in zip(kinds, values)]
     for option in isa.OPTION_ORDER:
         if option not in options:
             continue
@@ -93,7 +95,9 @@ def _text(word, address, labels):
 def _why(word):
     decoded = isa.decode(word)
     if decoded is None:
-        return "no instruction has this encoding"
+        if isa.illegal(word):
+            return "illegal instruction: it sets the error flag `illegal`"
+        return "`hi lo z` with level 0 and released: no mnemonic"
     return "%s with ignored bits, or with an operand that has no name" % decoded[0]
 
 

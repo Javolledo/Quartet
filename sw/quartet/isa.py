@@ -20,7 +20,7 @@ BLOCK_WORDS = 128                   # block of data memory with its own group
 N_BLOCK = 8
 N_OUT = 14                          # outputs of the pin matrix
 CLOCKS_PER_INSTRUCTION = 4
-SPI_CLOCKS_MIN = 5                  # chip clocks in one SPI clock, at least
+SPI_CLOCKS_MIN = 6                  # chip clocks in one SPI clock, at least: 3 low and 3 high
 
 # ---------------------------------------------------------------------------
 # Registers
@@ -51,7 +51,9 @@ WAIT_FLAGS = {
     "LUX.TXE": (1, 4), "LUX.RXF": (1, 5), "LUX.EV0": (1, 6), "LUX.EV1": (1, 7),
 }
 # Names of signal and signalx: the position is the bit of the mask
-SIGNAL_NAMES = ("SELF0", "SELF1", "PAIR0", "PAIR1", "T2_0", "T2_1", "T3_0", "T3_1")
+SIGNAL_NAMES = ("SELF0", "SELF1", "PAIR0", "PAIR1", "FAR0", "FAR1", "FARPAIR0", "FARPAIR1")
+# Flags of a thread in the FLAGS register: mailbox 2t and 2t + 1, then four for each line unit
+FLAGS_LU_SHIFT = 8
 
 # ---------------------------------------------------------------------------
 # Addresses inside a cluster (12 bits)
@@ -62,15 +64,18 @@ ADDR_SYS = 0x600
 ADDR_PROG = 0x800
 ADDR_END = 0x1000
 
-# System registers: the position is the offset from ADDR_SYS
+# System registers: the position is the offset from ADDR_SYS; "" is an offset without a register
 SYS_REGS = ("RUN", "GROUP", "MEMGRP", "IRQEN", "FLAGS", "MAIL", "HEV", "ERR", "ERR2",
-            "TIMEL", "TIMEH", "PINS", "PORT", "PORTZ")
+            "TIMEL", "TIMEH", "PINS", "PORT", "PORTZ", "", "", "PC0", "PC1", "PC2", "PC3")
 SYS_THREAD_WRITABLE = ("PORT", "PORTZ")
+SYS_READABLE = ("RUN", "FLAGS", "HEV", "ERR", "ERR2", "TIMEL", "TIMEH", "PINS", "PC0", "PC1", "PC2", "PC3")
 
 # Registers of a line unit: the position is the offset from its base
 LU_REGS = ("TXD", "TXC", "RXD", "RXS", "STAT", "CTRL", "DIV", "SYNC", "PSEL",
-           "CRCL", "CRCH", "POLYL", "POLYH", "SEEDL", "SEEDH")
+           "CRCL", "CRCH", "POLYL", "POLYH", "SEEDL", "SEEDH", "MID")
+LU_CAP = 6                          # offset 6 is DIV to write and CAP to read
 LU_READ_ONLY = ("RXD", "RXS", "STAT", "CRCH")
+LU_READABLE = ("RXD", "RXS", "STAT", "CAP", "CRCL", "CRCH")
 LU_CFG = 0x40                       # first configuration word of the eFPGA
 LU_CFG_MAX = 0x100 - LU_CFG
 
@@ -84,7 +89,7 @@ CHIP_SIZE = 0x001
 CHIP_SUM = 0x002
 CHIP_HERR = 0x003
 CHIP_PIN0 = 0x010
-ID_VALUE = 0x5101
+ID_VALUE = 0x5110                   # the low byte is the version of the specification
 
 # ---------------------------------------------------------------------------
 # Fields of configuration words
@@ -97,6 +102,9 @@ PIN_LINE_SHIFT = 4
 PIN_UNIT_SHIFT = 6
 PIN_ENABLE_SHIFT = 7
 PIN_INVERT_SHIFT = 9
+# Not stored: level and enable of the pin at the end of the clock of the write
+PIN_LEVEL = 0x400
+PIN_ENABLE = 0x800
 ENABLE_MODES = ("thread", "always", "neighbour", "opendrain")
 
 # GROUP register
@@ -106,6 +114,10 @@ GROUP_OPEN_SHIFT = 12               # one bit per thread
 
 IRQEN_ERRORS = 0x100
 ERR_NAMES = ("late", "lost", "deny", "illegal")     # four bits per thread in ERR
+# ERR2: shift left by the number of the line unit
+ERR2_OVERRUN = 0x01                 # a word arrived before RXD was read
+ERR2_REFUSED = 0x04                 # a word was given while the buffer was full or the unit off
+ERR2_GAP = 0x10                     # no next word after one with MORE
 
 # CTRL of a line unit
 CTRL_TXEN = 0x001
@@ -117,12 +129,23 @@ CTRL_CRCINV = 0x020
 CTRL_ALIGN = 0x040
 CTRL_FABEN = 0x080
 CTRL_RXNB_SHIFT = 8                 # bits per received word minus one
+CTRL_TXSYNC = 0x1000
 
 # TXC of a line unit
 TXC_BITS_SHIFT = 0                  # bits of the word minus one
 TXC_TAG_SHIFT = 4
 TXC_CRC = 0x100
 TXC_CRCHALF = 0x200
+TXC_MORE = 0x400
+
+# STAT of a line unit
+STAT_SENDING = 0x0001
+STAT_FULL = 0x0002
+STAT_HUNTING = 0x0004
+STAT_UNREAD = 0x0008
+STAT_EV_SHIFT = 4
+STAT_COUNT_SHIFT = 8                # bits received of the next word
+STAT_BITS_SHIFT = 12                # bits of the word in RXD minus one
 
 # ---------------------------------------------------------------------------
 # Instructions (docs/spec.md, section 4)
@@ -186,6 +209,7 @@ INSTRUCTIONS = {
     "nowh":    _alu(0xC, (_D,), "nowh d"),
     "cmp":     _alu(0xD, (_D, _S), "cmp d, s"),
     "own":     _alu(0xE, (_D, _S), "own d, s"),
+    "ror4":    _alu(0xF, (_D, _S), "ror4 d, s"),
     "jmp":     (0x4000, 0xFE00, (_OFF,), _NONE, "jmp label"),
     "bz":      (0x4200, 0xFE00, (_OFF,), _NONE, "bz label"),
     "bnz":     (0x4400, 0xFE00, (_OFF,), _NONE, "bnz label"),
@@ -214,8 +238,8 @@ INSTRUCTIONS = {
     "teste":   (0xF400, 0xF400, (_WMASK,), _TESTE_OPTS, "teste mask [, get]"),
 }
 
-# Other names of one instruction with a fixed register: name -> (instruction, syntax)
-PSEUDO = {"call": ("jal", "call label"), "ret": ("jr", "ret")}
+# Short forms: name -> (first instruction, syntax). li is ldi, and ldih if the value does not fit in 8 bits.
+PSEUDO = {"li": ("ldi", "li d, value"), "call": ("jal", "call label"), "ret": ("jr", "ret")}
 
 
 def limits(kind, width):
@@ -277,6 +301,12 @@ def decode(word):
     return None
 
 
+def illegal(word):
+    """True for the two encodings that are not in the table: they set the error flag `illegal`."""
+    op = word >> 12
+    return (op == 0x0 and word >> 8 & 0xF > 3) or (op == 0xA and word >> 7 & 3 == 3)
+
+
 def usage(words):
     """What a program touches, as far as the words alone tell.
 
@@ -284,10 +314,10 @@ def usage(words):
     lu_own, lu_other: True if it writes that line unit or waits for its flags (that needs the rights of the group)
     lu_read, lux_read: True if it reads that line unit
     signal, signalx: OR of the masks      port: True if it writes SYS.PORT or SYS.PORTZ
-    stores: True if it has any st
+    stores: True if it has any st         pair_store: True if it writes PAIR.n
     """
     result = {"drive": {}, "read": {}, "no_pin": set(), "lu_own": False, "lu_other": False, "lu_read": False,
-              "lux_read": False, "signal": 0, "signalx": 0, "port": False, "stores": False}
+              "lux_read": False, "signal": 0, "signalx": 0, "port": False, "stores": False, "pair_store": False}
 
     def drives(pin, name):
         if pin < N_OUT:
@@ -298,6 +328,10 @@ def usage(words):
     for word in words:
         decoded = decode(word)
         if decoded is None:
+            if word >> 12 == 0x8:               # level 0 and released: legal, without a mnemonic
+                drives(word >> 8 & 0xF, "z")
+                if word & 0x30 == 0x10:
+                    drives(word & 0xF, "z")
             continue
         name, values, options = decoded
         timed = TIMED_OPTION in options
@@ -342,6 +376,8 @@ def usage(words):
                 result["lu_own" if store else "lu_read"] = True
             elif space == SHORT_SPACES["LUX"][0]:
                 result["lu_other" if store else "lux_read"] = True
+            elif space == SHORT_SPACES["PAIR"][0]:
+                result["pair_store"] = result["pair_store"] or store
             elif space == SHORT_SPACES["SYS"][0] and store:
                 if register < len(SYS_REGS) and SYS_REGS[register] in SYS_THREAD_WRITABLE:
                     result["port"] = True
@@ -355,8 +391,12 @@ def sys_address(name):
     return ADDR_SYS + SYS_REGS.index(name)
 
 
+def lu_offset(name):
+    return LU_CAP if name == "CAP" else LU_REGS.index(name)
+
+
 def lu_address(unit, name):
-    return ADDR_LU[unit] + LU_REGS.index(name)
+    return ADDR_LU[unit] + lu_offset(name)
 
 
 def data_address(thread, index=0):

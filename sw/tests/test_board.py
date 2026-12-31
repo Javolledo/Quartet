@@ -27,6 +27,7 @@ def test_full_load():
         Write(7, 0x003, [1], ""),                   # clear HERR
         Write(7, 0x002, [0], ""),                   # SUM = 0
         Write(0, 0x600, [0], ""),                   # every thread stops
+        Write(7, 0x010, [0] * 14, ""),              # pin matrix: every pin released
         Write(0, 0x405, [0], ""),                   # line units off
         Write(0, 0x505, [0], ""),
         Write(0, 0x607, [0xFFFF], ""),              # old errors
@@ -35,9 +36,9 @@ def test_full_load():
         Write(0, 0x900, PONG.words, ""),
         Write(0, 0x601, [0], ""),                   # GROUP
         Write(0, 0x602, [0], ""),                   # MEMGRP
-        Write(7, 0x010, [0] * 14, ""),              # pin matrix
+        Write(0, 0x604, [0xFFFF], ""),              # old flags
+        Write(0, 0x608, [0x3F], ""),                # ERR2: the three errors of both line units
         Write(0, 0x603, [0], ""),                   # IRQEN
-        Write(0, 0x608, [0xF], ""),                 # ERR2
         Write(0, 0x600, [0x3], ""),                 # start
     ]
     assert plan.replaced == [(0, 0), (0, 1), (0, 2), (0, 3)]
@@ -47,7 +48,7 @@ def test_full_load():
 
 def test_sum():
     plan = pair().plan()
-    loaded = (0xFFFF + 0xFF + sum(PING.words) + sum(PONG.words) + 0xF) & 0xFFFF
+    loaded = (0xFFFF + 0xFF + sum(PING.words) + sum(PONG.words) + 0xFFFF + 0x3F) & 0xFFFF
     assert plan.sum_loaded() == loaded
     assert plan.sum() == (loaded + 3) & 0xFFFF
 
@@ -69,23 +70,24 @@ def test_one_protocol_is_replaced_while_the_others_run():
         Write(0, 0xA00, BLINK.words, ""),
         Write(0, 0x200, [100, 2], ""),              # data page of thread 2, in two bursts
         Write(0, 0x205, [9], ""),
+        Write(0, 0x604, [0x0030], ""),              # the mailbox flags of thread 2
         Write(0, 0x600, [0b0111], ""),
     ]
-    assert plan.sum() == (0b0011 + 0x0F00 + 0x0030 + sum(BLINK.words) + 111 + 0b0111) & 0xFFFF
+    assert plan.sum() == (0b0011 + 0x0F00 + 0x0030 + sum(BLINK.words) + 111 + 0x30 + 0b0111) & 0xFFFF
     # A thread that the host had stopped by hand stays stopped.
     assert plan.writes(running=[0b0101])[2] == Write(0, 0x600, [0b0001], "")
     assert plan.writes(running=[0b0101])[-1] == Write(0, 0x600, [0b0101], "")
 
 
-def test_a_removed_protocol_leaves_its_pin():
+def test_a_removed_protocol_releases_its_pin():
     old = pair()
     old.thread(2, BLINK)
     new = old.copy()
     new.drop_thread(2)
     plan = new.plan(previous=old)
     assert plan.replaced == [(0, 2)] and plan.started == []
-    assert plan.warnings == [WARNINGS["pin_kept"] % "uo5"]
-    assert plan.writes()[-1].address == 0x606                   # nothing to start: no second RUN
+    assert Write(7, 0x01B, [0], "") in plan.writes()            # uo5 is pin 11
+    assert plan.writes()[-1].address == 0x604                   # nothing to start: no second RUN
 
 
 def test_restart_and_stopped_threads():
@@ -118,7 +120,9 @@ def everything():
 
 def test_every_register():
     plan = everything().plan()
-    writes = {(w.cluster, w.address): w.words for w in plan.load()[3:]}
+    writes = {}
+    for w in plan.load()[3:]:
+        writes.setdefault((w.cluster, w.address), w.words)     # the pin matrix comes twice: the first one
     assert writes[0, 0x506] == [520, 0xD5, 0xFFF0]              # DIV SYNC PSEL
     assert writes[0, 0x501] == [7]                              # TXC
     assert writes[0, 0x50B] == [0x1DB7, 0x04C1, 0x5678, 0x1234]     # POLY, SEED
@@ -130,14 +134,18 @@ def test_every_register():
     assert writes[0, 0x080] == [10, 0xFFFF]
     matrix = writes[7, 0x010]
     assert matrix[0] == 1                                       # uio0: group 1, driven by thread 2
-    assert matrix[10] == 0x3E9                                  # uo4: group 1, line 2 of unit 1, open drain, inverted
-    assert matrix[3] == 1 | 1 << 6 | 2 << 7                     # uio3: group 1, enabled by line 1 of unit 1
+    assert matrix[10] == 0x401              # uo4: until its unit is on, only group 1 and the level of open drain
+    assert matrix[3] == 1                   # uio3: the same, group 1
     assert [matrix[n] for n in (1, 2, 4)] == [0, 0, 0]
+    assert writes[0, 0x50F] == [260]                            # MID = DIV // 2
+    # Then: group 1, source line, line 2 of unit 1, open drain, inverted, and the level bit once more.
+    assert Write(7, 0x01A, [0x3E9 | 0x400], "") in plan.load()
+    assert Write(7, 0x013, [1 | 1 << 6 | 2 << 7], "") in plan.load()    # enabled by line 1 of unit 1
     assert writes[0, 0x603] == [0x130]
 
 
 def test_order_of_a_load():
-    """Stop before writing programs; line units off before their configuration, on after the pins; start last."""
+    """Stop first; pins off the lines, then line units off; CFG before FABEN, then the pins of the lines; RUN last."""
     plan = everything().plan()
     writes = plan.writes()
     at = [(w.cluster, w.address, w.words) for w in writes]
@@ -149,10 +157,13 @@ def test_order_of_a_load():
     stop = index(0, 0x600)
     off = index(0, 0x505)
     configure = index(0, 0x540)
-    pins = index(7, 0x010)
+    held = index(7, 0x010)
+    on_the_lines = index(7, 0x01A)
+    flags = index(0, 0x604)
     enable = index(0, 0x505, last=True)
     assert at[off][2] == [0] and at[enable][2] == [0x0F83]
-    assert stop < off < index(0, 0x800) < configure < index(0, 0x601) < pins < enable < index(0, 0x603)
+    assert stop < held < off < index(0, 0x800) < configure < index(0, 0x601) < flags < enable
+    assert enable < on_the_lines < index(0, 0x603)
     assert index(0, 0x600, last=True) == len(writes) - 1
     assert index(0, 0x509) > index(0, 0x50B)                    # the seed is loaded after it is written
 
@@ -167,7 +178,11 @@ def test_old_configuration_words_of_the_efpga_are_cleared():
     writes = plan.writes()
     assert Write(0, 0x540, [7, 0, 0], "") in writes
     assert Write(0, 0x505, [0], "") in writes and Write(0, 0x505, [0x0F83], "") not in writes
-    assert Write(0, 0x608, [0b1010], "") in writes
+    assert Write(0, 0x608, [0x2A], "") in writes                # the three errors of line unit 1
+    assert Write(0, 0x604, [0xF030], "") in writes              # mailbox of thread 2, flags of line unit 1
+    assert sorted(plan.warnings) == sorted([
+        WARNINGS["line_off"] % ("uo4", 1), WARNINGS["line_off"] % ("uio3", 1), WARNINGS["uo_enable"] % "uo4",
+        WARNINGS["region_half_page"] % (0, 0, 1, 2)])
 
 
 def test_a_line_unit_that_is_taken_out_is_disabled_and_cleared():
@@ -179,6 +194,9 @@ def test_a_line_unit_that_is_taken_out_is_disabled_and_cleared():
     new.drop_pin("uio3")
     writes = new.plan(previous=old).writes()
     assert Write(0, 0x505, [0], "") in writes and Write(0, 0x540, [0, 0, 0], "") in writes
+    # uio0, uio3 and uo4 are released, before the unit is turned off
+    released = [Write(7, address, [0], "") for address in (0x010, 0x013, 0x01A)]
+    assert all(writes.index(w) < writes.index(Write(0, 0x505, [0], "")) for w in released)
 
 
 def test_long_program_takes_the_next_page():
@@ -304,6 +322,8 @@ ERROR_CASES = {
     "bad_enable": lambda: Board().pin("uio0", enable="open"),
     "bad_source": lambda: Board().pin("uio0", source="pin"),
     "needs_line": lambda: Board().pin("uio0", enable="neighbour"),
+    "bad_idle": lambda: Board().pin("uio0", idle=2),
+    "pair_rights": lambda: build((0, asm("st r0, PAIR.1"), {"group": 1})).check(),
     "pin_two_programs": lambda: build((0, HI), (1, HI)).check(),
     "pin_shared_groups": lambda: with_calls(call("thread", 0, HI), call("thread", 1, HI, group=1),
                                             call("pin", "uio0", shared=True)).check(),
@@ -392,13 +412,91 @@ WARNING_CASES = {
     "port_unchecked": lambda: build((0, asm("st r0, SYS.PORT"))),
     "no_such_pins": lambda: build((0, asm("out uo6, x4"))),
     "region_half_page": lambda: with_calls(call("thread", 0, LOOP), call("memory", 0x080, size=1, group=1)),
+    "uo_enable": lambda: with_calls(call("pin", "uo4", enable="opendrain")),
+    "line_off": lambda: with_calls(call("line_unit", 0), call("pin", "uio0", line=(0, 0))),
+    "mid_never": lambda: with_calls(call("line_unit", 0, div=4, mid=4)),
 }
 
 
 def test_every_warning():
-    assert set(WARNING_CASES) | {"pin_kept"} == set(WARNINGS)       # pin_kept: test_a_removed_protocol...
+    assert set(WARNING_CASES) == set(WARNINGS)
     for key, make in WARNING_CASES.items():
         warnings = make().check()
         start = WARNINGS[key].split("%")[0]
         assert len(warnings) == 1 and warnings[0].startswith(start), (key, warnings)
     assert board_module.Board().check() == []
+
+
+# -- idle state of the pins: bits 10 (level) and 11 (enable) of PINn -----------------------------------------
+def test_idle_state_of_the_pins():
+    board = Board()
+    board.pin("uo4", idle=1)
+    board.pin("uio1", idle="z")
+    board.pin("uio2", idle=0)
+    board.pin("uio4", enable="opendrain", idle=0)
+    board.pin("uio5", enable="opendrain")
+    board.pin("uio6", enable="always")
+    board.pin("uio7", enable="opendrain", idle=1)
+    matrix = [w for w in board.plan().writes() if w.address == 0x010][0].words
+    assert matrix[10] == 0xC00                  # driven high
+    assert matrix[1] == 0x400                   # released, as `z` does
+    assert matrix[2] == 0x800                   # driven low
+    assert matrix[4] == 3 << 7 | 0x800          # open drain, pulls low
+    assert matrix[5] == 3 << 7 | 0x400          # open drain, released from the start
+    assert matrix[6] == 1 << 7 | 0x800          # always driven, low
+    assert matrix[7] == 3 << 7 | 0x400
+    assert matrix[0] == 0
+
+
+def test_a_thread_that_starts_again_finds_its_pin_idle():
+    old = with_calls(call("thread", 0, HI), call("pin", "uio0", idle=1))
+    assert len(old.plan(previous=old).writes()) == 2
+    assert Write(7, 0x010, [0xC00], "") in old.plan(previous=old, restart=[0]).writes()
+    # While the thread runs its pin is not written, whatever the description says now.
+    new = old.copy()
+    new.drop_pin("uio0")
+    new.pin("uio0", idle=0)
+    assert len(new.plan(previous=old).writes()) == 2
+
+
+def test_the_idle_state_of_a_pin_without_a_program_can_change():
+    old = with_calls(call("pin", "uio5", idle=0))
+    new = with_calls(call("pin", "uio5", idle=1))
+    assert new.plan(previous=old).writes()[2:] == [Write(7, 0x015, [0xC00], "")]
+
+
+def test_mid_and_the_new_bits():
+    board = with_calls(call("line_unit", 0, div=5), call("line_unit", 1, div=10, mid=7, txc=0x407, ctrl=0x1083))
+    writes = board.plan().writes()
+    assert Write(0, 0x40F, [2], "") in writes and Write(0, 0x50F, [7], "") in writes
+    assert Write(0, 0x501, [0x407], "") in writes and Write(0, 0x505, [0x1083], "") in writes
+
+
+def test_flags_of_a_shared_line_unit():
+    """The partner that keeps running waits for them: only the mailbox of the replaced thread is cleared."""
+    old = with_calls(call("thread", 0, USES_LU), call("thread", 1, USES_LU), call("line_unit", 0))
+    assert Write(0, 0x604, [0x0003], "") in old.plan(previous=old, restart=[0]).writes()
+    assert Write(0, 0x604, [0x0F0F], "") in old.plan(previous=old, restart=[0, 1]).writes()
+
+
+def test_pins_on_the_lines_of_a_unit_that_stays_are_not_touched():
+    board = with_calls(call("thread", 0, USES_LU), call("line_unit", 0, ctrl=0x81),
+                       call("pin", "uio1", line=(0, 1), enable="always", idle=1))
+    writes = board.plan(previous=board, restart=[0]).writes()
+    assert not [w for w in writes if w.cluster == 7 and w.address >= 0x010]
+    # A new pin on a line of the unit that a running thread uses is a change that it would see.
+    new = board.copy()
+    new.pin("uio2", line=(0, 0), enable="always")
+    problem = raised(new.plan, previous=board)
+    assert problem.keys == ["affects"] and "pin uio2" in str(problem)
+
+
+def test_an_enable_from_a_line_needs_the_unit_of_the_group():
+    board = with_calls(call("line_unit", 0, group=1, ctrl=0x80), call("pin", "uio0", enable="neighbour", line=(0, 1), source="threads"))
+    assert raised(board.check).keys == ["pin_unit_group"]
+
+
+def test_pair_in_one_group():
+    store = asm("st r0, PAIR.1")
+    assert build((0, store, {"group": 1}), (1, LOOP, {"group": 1})).check() == []
+    assert raised(build((0, LOOP, {"group": 1}), (1, store)).check).keys == ["pair_rights"]

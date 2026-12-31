@@ -60,7 +60,7 @@ class FakeChip:
         if cluster != isa.CHIP and isa.ADDR_PROG <= address < isa.ADDR_END:
             thread = (address - isa.ADDR_PROG) // isa.PAGE_WORDS
             assert not self.run(cluster) >> thread & 1, "program of a running thread written"
-        if cluster != isa.CHIP and address in [isa.sys_address(name) for name in ("ERR", "ERR2", "HEV")]:
+        if cluster != isa.CHIP and address in [isa.sys_address(name) for name in ("ERR", "ERR2", "HEV", "FLAGS")]:
             self.memory[cluster, address] = self.memory.get((cluster, address), 0) & ~word
             return
         if cluster != isa.CHIP and address == isa.sys_address("RUN") and self.stuck_run and word:

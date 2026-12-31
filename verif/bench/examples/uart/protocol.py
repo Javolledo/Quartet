@@ -16,6 +16,7 @@ def setup(bad):
     board = Board()
     for t, asm in src.items():
         board.thread(t, asm)
+    board.pin("uio0", idle=1)                   # the line is high before the program starts
     board.interrupts(events=1, errors=True)
     return board, src
 

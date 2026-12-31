@@ -10,7 +10,7 @@ PARTS = (
     1 + 256 + 4 + 256,                  # op 0: nop, signal, notify, signalx
     8 * 2 * 256,                        # ldi, ldih
     8 * 2 * 256,                        # addi, andi
-    13 * 64 + 2 * 8,                    # op 3: thirteen with d and s; now and nowh with d
+    14 * 64 + 2 * 8,                    # op 3: fourteen with d and s; now and nowh with d
     7 * 512 + 8,                        # seven jumps with a distance, jr
     8 * 512,                            # djnz
     14 * 2 * (1 + 2 * 15),              # out: 14 pins, msb, and timed, or x4 and a clock (none or one of 14)
@@ -18,13 +18,13 @@ PARTS = (
     14 * 3 * (1 + 15),                  # hi lo z: timed, or a pair (none or one of 14)
     16 * 2 * 2 + 16 * 2,                # waitp with and without to; tstp
     3 * 8,                              # waitt, sync, at
-    8 * (7 * 64 + 15 + 15 + 14 + 16),   # ld: six bases and the page, then LU, LUX, SYS, PAIR
-    8 * (7 * 64 + 15 + 15 + 14 + 16),   # st
+    8 * (7 * 64 + 16 + 16 + 14 + 16),   # ld: six bases and the page, then LU, LUX, SYS (0 to 13), PAIR
+    8 * (7 * 64 + 16 + 16 + 14 + 16),   # st
     8 * 2 * 256,                        # cmpi, tsti
     8 * 512,                            # jal
     (2 * 2 + 2) * (255 + 4),            # waite (to, get) and teste (get): unit masks but 0, mailbox masks
 )
-CANONICAL = 37739
+CANONICAL = 37835
 
 
 def test_the_count():
@@ -63,8 +63,16 @@ def test_a_label_after_the_last_word():
 
 
 def test_words_without_a_mnemonic_say_why():
-    assert "no instruction has this encoding" in disasm.disassemble_word(0x8000)
+    assert "level 0 and released" in disasm.disassemble_word(0x8000)
+    assert "illegal" in disasm.disassemble_word(0x0400) and "illegal" in disasm.disassemble_word(0xA180)
     assert "nop with ignored bits" in disasm.disassemble_word(0x0001)
+
+
+def test_offset_six_and_the_names_of_the_masks():
+    assert disasm.disassemble_word(0xB3C6) == "ld      r1, LU.CAP"
+    assert disasm.disassemble_word(0xC5C6) == "st      r2, LU.DIV"
+    assert disasm.disassemble_word(0x0181) == "signal  SELF0 | FARPAIR1"
+    assert disasm.disassemble_word(0xB1EE).startswith(".word")      # SYS offset 14: no register
 
 
 def test_command_and_hex_files(tmp_path, capsys):

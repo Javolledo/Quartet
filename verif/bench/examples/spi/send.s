@@ -1,10 +1,9 @@
 .pin CS, uio0
 .equ N, 8
-.data 0, 0x9600
+.data 0, 0x0096       ; a word of N bits is in the low N bits
         hi CS
         waite MAIL0
-        ldi r1, 0x87
-        ldih r1, 7
+        li r1, 0x787          ; TXEN RXEN MSB FABEN, 8 bits received
         st r1, LU.CTRL
         ldi r1, N-1
         st r1, LU.TXC

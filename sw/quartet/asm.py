@@ -51,6 +51,9 @@ ERRORS = {
                    "([5]), LU.name, LUX.name, SYS.name or PAIR.n",
     "bad_base": "`{text}` cannot be a base: r6 and r7 select the page and the short addresses; use r0 to r5",
     "bad_short": "`{text}` does not exist; {space} has: {names}",
+    "far_register": "`{text}` is beyond the short addresses (offsets 0 to 15); load 0x{address:03X} in a register "
+                    "and use it as base: `li r1, 0x{address:03X}` then `ld r0, [r1]`",
+    "capture_store": "`{text}` is what offset 6 reads; to write the divider use `{space}.DIV`",
     "bad_name": "`{name}` is not a name; a name has letters, digits and _, and does not start with a digit",
     "reserved_name": "`{name}` is reserved ({what})",
     "duplicate_name": "`{name}` is already defined on line {first}",
@@ -70,7 +73,17 @@ WARNINGS = {
     "unused_outside": "{option} {name}: the source has no such name",
     "no_such_pins": "`x4` on pins 12 to 15 moves uo6 and uo7 only; the other two do not exist and set the `deny` "
                     "error flag",
-    "readonly_store": "a program cannot write `{text}`; the write has no effect",
+    "readonly_store": "a program cannot write `{text}`: nothing happens and the error flag `deny` is set; "
+                      "remove the `st`, or let the host write it",
+    "reads_zero": "`{text}` cannot be read: it gives 0; keep your own copy in a register or in data memory",
+    "cap_read": "`{text}` cannot be read: offset 6 reads CAP, the capture time; write `{space}.CAP` if you mean it",
+    "lost_action": "the timed action of line {first} may still be waiting: this drops it (error `lost`) or comes "
+                   "too late (`late`); put `waitt` between them",
+    "no_deadline": "no `sync` or `at` in the program: the deadline is what was left before, perhaps stale "
+                   "(`late`); set it with `sync d` first",
+    "illegal_word": "0x{word:04X} is an illegal instruction: it does nothing and sets the error flag `illegal`",
+    "clock_on_data": "the clock pin of `clk=` is also a data pin: the clock wins and that bit is lost; use another pin",
+    "pair_same": "`pair=` is the pin itself: it gets the opposite level; give the other pin of the pair",
 }
 
 _TOKEN = re.compile(r"\s*(?:(?P<number>[0-9][0-9A-Za-z_]*)"
@@ -128,7 +141,7 @@ class Assembly:
     pins       {pin: {"names": [...], "drive": [instructions], "read": [instructions]}}
     names      {name: {"kind": "label" | "constant" | "pin", "value": ..., "line": ..., "outside": bool}}
     lines      source line of each word
-    listing    address, word and source line
+    listing    one line for each source line: address, its word or two, and the source
     warnings   list of Diagnostic
     """
 
@@ -396,7 +409,7 @@ class _Assembler:
             raise _Stop("unknown_name", name=name)
         self.used.add(name)
         if entry["kind"] == "label":
-            return entry["value"]
+            return self.addresses[entry["value"]]
         if entry["kind"] == "pin":
             raise _Stop("not_a_number", name=name, what="a pin")
         if name in self.values:
@@ -500,27 +513,33 @@ class _Assembler:
             if not register.isdigit() or int(register) > 15:
                 raise _Stop("bad_short", text=text, space=space, names="0 to 15")
             index = int(register)
+        elif register == "CAP" and names == isa.LU_REGS:
+            index = isa.LU_CAP
         else:
-            if register not in names:
-                raise _Stop("bad_short", text=text, space=space, names=" ".join(names))
+            if not register or register not in names:
+                raise _Stop("bad_short", text=text, space=space, names=" ".join(name for name in names[:16] if name))
             index = names.index(register)
+            if index > 15:
+                raise _Stop("far_register", text=text, address=isa.sys_address(register))
         return isa.BASE_SHORT << 6 | code << 4 | index
 
-    def check_store(self, line, address):
-        """Warns about a st that the chip ignores."""
-        base, offset = address >> 6, address & 0x3F
-        if base != isa.BASE_SHORT:
+    def check_access(self, line, store, text):
+        """What the chip does not do with a register that is written by name."""
+        space, dot, register = text.partition(".")
+        if not dot or space not in ("LU", "LUX", "SYS"):
             return
-        for space, (code, names) in isa.SHORT_SPACES.items():
-            if code != offset >> 4 or names is None:
-                continue
-            register = names[offset & 0xF]
-            if space == "SYS":
-                readonly = register not in isa.SYS_THREAD_WRITABLE
-            else:
-                readonly = register in isa.LU_READ_ONLY
-            if readonly:
-                self.warn(line, "readonly_store", text="%s.%s" % (space, register))
+        if space == "SYS":
+            if store and register not in isa.SYS_THREAD_WRITABLE:
+                self.warn(line, "readonly_store", text=text)
+            elif not store and register not in isa.SYS_READABLE:
+                self.warn(line, "reads_zero", text=text)
+        elif store:
+            if register == "CAP":
+                raise _Stop("capture_store", text=text, space=space)
+            if register in isa.LU_READ_ONLY:
+                self.warn(line, "readonly_store", text=text)
+        elif register not in isa.LU_READABLE:
+            self.warn(line, "cap_read" if register == "DIV" else "reads_zero", text=text, space=space)
 
     def options(self, name, texts, known, syntax):
         result = {}
@@ -597,7 +616,7 @@ class _Assembler:
                 low, high = isa.limits(kind, width)
                 if not low <= distance <= high:
                     raise _Stop("jump_range", target=text, distance=distance)
-                if not 0 <= address + distance < len(self.statements):
+                if not 0 <= address + distance < self.addresses[-1]:
                     self.warn(line, "jump_outside", target=text)
                 values.append(distance)
             elif kind in ("pin_in", "pin_out"):
@@ -619,24 +638,63 @@ class _Assembler:
                 pin_names.append((True, options[key.strip()], value))
         if name == "out" and "x4" in options and values[0] >= 12:
             self.warn(line, "no_such_pins")
-        if name == "st":
-            self.check_store(line, values[1])
+        if name in ("ld", "st"):
+            self.check_access(line, name == "st", operands[1])
         return isa.encode(name, values, options)
+
+    def li_value(self, statement):
+        if len(statement.operands) != 2 or not all(statement.operands):
+            raise _Stop("operand_count", syntax=isa.PSEUDO["li"][1])
+        return self.ranged(statement.operands[1], -32768, 65535, "`li`") & isa.WORD_MASK
+
+    def layout(self):
+        """Address of every statement. A `li` takes one word, or two if its value needs them; the value may depend
+        on the addresses, so this goes on until no `li` grows."""
+        outside = dict(self.values)
+        sizes = [1] * len(self.statements)
+        while True:
+            self.addresses = [0]
+            for size in sizes:
+                self.addresses.append(self.addresses[-1] + size)
+            self.values = dict(outside)
+            reported = len(self.errors)
+            grown = False
+            for index, statement in enumerate(self.statements):
+                if statement.name == "li" and sizes[index] == 1:
+                    try:
+                        if self.li_value(statement) > 0xFF:
+                            sizes[index], grown = 2, True
+                    except _Stop:
+                        pass
+            del self.errors[reported:]          # the next pass reports them
+            if not grown:
+                break
+        self.values = dict(outside)
 
     def run(self):
         self.first_pass()
         self.apply_outside()
+        self.layout()
 
         words, lines, pin_names = [], [], []
-        for address, statement in enumerate(self.statements):
-            word = 0
+        for index, statement in enumerate(self.statements):
+            address = self.addresses[index]
+            size = self.addresses[index + 1] - address
+            new = [0] * size
             try:
-                word = self.encode(statement, address, pin_names)
+                if statement.name == "li":
+                    value = self.li_value(statement)
+                    register = self.register(statement.operands[0])
+                    new = [isa.encode("ldi", (register, value & 0xFF))]
+                    if size == 2:
+                        new.append(isa.encode("ldih", (register, value >> 8)))
+                else:
+                    new = [self.encode(statement, address, pin_names)]
             except _Stop as stop:
                 if stop.key:
                     self.error(statement.line, stop.key, **stop.args_)
-            words.append(word)
-            lines.append(statement.line)
+            words += new
+            lines += [statement.line] * len(new)
 
         data, data_lines = {}, {}
         for statement in self.data_statements:
@@ -671,6 +729,8 @@ class _Assembler:
         names = {}
         for name, entry in self.names.items():
             value = self.values[name] if entry["kind"] == "constant" else entry["value"]
+            if entry["kind"] == "label":
+                value = self.addresses[value]
             names[name] = {"kind": entry["kind"], "value": value, "line": entry["line"], "outside": entry["outside"]}
         return Assembly(self.filename, words, data, self.pin_report(words, pin_names), names, lines,
                         self.listing(words, lines), self.warnings)
@@ -682,14 +742,46 @@ class _Assembler:
             if entry["outside"] and entry["line"] == 0 and name not in self.used:
                 self.warn(0, "unused_outside", option="--pin" if entry["kind"] == "pin" else "-D", name=name)
             # The label at address 0 is the entry of the program.
-            elif entry["kind"] == "label" and name not in self.used and entry["value"] != 0:
+            elif entry["kind"] == "label" and name not in self.used and self.addresses[entry["value"]] != 0:
                 self.warn(entry["line"], "unused_label", name=name)
         if not words:
             self.warn(0 if not self.source else len(self.source), "empty_program")
             return
+        self.check_behaviour(words, lines)
         last = isa.decode(words[-1])
         if last is None or last[0] not in ("jmp", "jr"):
             self.warn(lines[-1], "falls_off")
+
+    def check_behaviour(self, words, lines):
+        """What the chip accepts and then loses, or answers with an error flag. It reads the words in order, so it
+        only sees straight code."""
+        pending = None                  # line of a timed action that nothing has waited for
+        needs_deadline, sets_deadline = None, False
+        for word, line in zip(words, lines):
+            if isa.illegal(word):
+                self.warn(line, "illegal_word", word=word)
+            decoded = isa.decode(word)
+            if decoded is None:
+                continue
+            name, values, options = decoded
+            timed = isa.TIMED_OPTION in options
+            if needs_deadline is None and (timed or name in ("waitt", "bdue", "bndue") or "to" in options):
+                needs_deadline = line
+            sets_deadline = sets_deadline or name in ("sync", "at")
+            if timed or name in ("sync", "at"):
+                if pending is not None:
+                    self.warn(line, "lost_action", first=pending)
+                pending = line if timed else None
+            elif name in ("waitt", "waitp", "waite", "jmp", "jr", "jal", "djnz", "bdue", "bndue"):
+                pending = None
+            if name == "out" and "clk" in options and not timed:
+                pin, clock = values[0], options["clk"]
+                if clock == pin or ("x4" in options and clock >> 2 == pin >> 2):
+                    self.warn(line, "clock_on_data")
+            if name in ("hi", "lo", "z") and not timed and options.get("pair") == values[0]:
+                self.warn(line, "pair_same")
+        if needs_deadline is not None and not sets_deadline:
+            self.warn(needs_deadline, "no_deadline")
 
     def pin_report(self, words, pin_names):
         use = isa.usage(words)
@@ -707,14 +799,13 @@ class _Assembler:
     def listing(self, words, lines):
         where = {}
         for address, line in enumerate(lines):
-            where[line] = address
+            where.setdefault(line, []).append(address)
         out = []
         for number, text in enumerate(self.source, 1):
+            code = ""
             if number in where:
-                code = "%03X  %04X" % (where[number], words[where[number]])
-            else:
-                code = " " * 9
-            out.append(("%s  %4d  %s" % (code, number, text)).rstrip())
+                code = "%03X  %s" % (where[number][0], " ".join("%04X" % words[a] for a in where[number]))
+            out.append(("%-14s  %4d  %s" % (code, number, text)).rstrip())
         return "\n".join(out) + "\n"
 
 

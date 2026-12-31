@@ -18,10 +18,10 @@ VECTORS = [
     # op 0
     ("nop", 0x0000),
     ("signal PAIR0", 0x0104),
-    ("signal SELF0 | T3_1", 0x0181),
-    ("signal SELF1|PAIR1|T2_1|T3_0", 0x016A),
+    ("signal SELF0 | FARPAIR1", 0x0181),
+    ("signal SELF1|PAIR1|FAR1|FARPAIR0", 0x016A),
     ("signal 0xFF", 0x01FF),
-    ("signalx T2_0", 0x0310),
+    ("signalx FAR0", 0x0310),
     ("notify 1", 0x0201),
     ("notify 3", 0x0203),
     # op 1 and 2
@@ -53,6 +53,8 @@ VECTORS = [
     ("nowh r5", 0x3A0C),
     ("cmp r6, r5", 0x3D4D),
     ("own r7, r1", 0x3E4E),
+    ("ror4 r1, r2", 0x328F),
+    ("li r3, 0xAB", 0x16AB),
     # op 4, 5 and E: distance from the instruction, here at address 0
     ("jmp 0", 0x4000),
     ("bz 1", 0x4201),
@@ -121,6 +123,10 @@ VECTORS = [
     ("ld r0, [0]", 0xB180),
     ("st r3, [5]", 0xC785),
     ("ld r1, LU.RXD", 0xB3C2),
+    ("ld r1, LU.CAP", 0xB3C6),
+    ("st r2, LU.DIV", 0xC5C6),
+    ("st r2, LU.MID", 0xC5CF),
+    ("st r2, LUX.MID", 0xC5DF),
     ("st r2, LU.TXD", 0xC5C0),
     ("st r2, LUX.CTRL", 0xC5D5),
     ("ld r4, SYS.PINS", 0xB9EB),
@@ -185,7 +191,7 @@ def test_example_of_the_specification():
     assert result.names["TX"]["value"] == "uo4"
     assert result.lines == [6, 7, 8, 9]
     assert [w.key for w in result.warnings] == ["falls_off"]
-    assert "000  B180     6     ld    r0, [0]" in result.listing
+    assert "000  B180          6     ld    r0, [0]" in result.listing
 
 
 def test_definitions_from_outside_replace_those_of_the_source():
@@ -234,6 +240,35 @@ def test_pins_of_every_use():
     assert result.pins["uio7"]["read"] == ["in"]
     assert result.pins["uo1"]["drive"] == ["lo"]
     assert "uio1" in result.report() and "driven by out; read by waitp (CLK)" in result.report()
+
+
+@pytest.mark.parametrize("value, words", [
+    ("0", [0x1200]), ("255", [0x12FF]), ("256", [0x1200, 0x1301]), ("520", [0x1208, 0x1302]),
+    ("0xFFFF", [0x12FF, 0x13FF]), ("-1", [0x12FF, 0x13FF]), ("-32768", [0x1200, 0x1380]),
+])
+def test_li_takes_one_word_or_two(value, words):
+    assert assemble("li r1, %s\n" % value).words == words
+
+
+def test_li_moves_the_labels_after_it():
+    result = assemble("bz end\n li r0, 1000\n end: jmp end\n")
+    assert result.words == [0x4203, 0x10E8, 0x1103, 0x4000]
+    assert result.names["end"]["value"] == 3
+    assert result.lines == [1, 2, 2, 3]
+    assert "001  10E8 1103     2  " in result.listing and len(result.listing.splitlines()) == 3
+
+
+def test_li_of_a_value_that_depends_on_its_own_size():
+    # One word would put END at 3 and give 300, which needs two; then END is 4 and the value is 400 = 0x190.
+    result = assemble("li r0, END * 100\n nop\n nop\n END: jmp END\n")
+    assert result.words == [0x1090, 0x1101, 0x0000, 0x0000, 0x4000]
+    # The second li grows first, which pushes the value of the first one over 255.
+    result = assemble("li r0, E + 253\n li r1, E + 300\n E: jmp E\n")
+    assert result.words == [0x1001, 0x1101, 0x1230, 0x1301, 0x4000]
+
+
+def test_li_with_a_constant_from_outside():
+    assert assemble("li r0, N\n", defines={"N": 300}).words == [0x102C, 0x1101]
 
 
 def command(tmp_path, *arguments):

@@ -26,10 +26,11 @@ ERROR_CASES = {
     "unknown_directive": [(".org 4", 1, "the directives are .equ, .pin, .data and .word")],
     "operand_count": [("add r1", 1, "write: add d, s"), ("nop r0", 1, "write: nop"), ("ret r5", 1, "write: ret"),
                       ("call", 1, "write: call label"), ("out", 1, "write: out p"),
-                      (".equ A", 1, "write: .equ NAME, value"), (".word 1, 2", 1, "write: .word value")],
+                      ("li r0", 1, "write: li d, value"), (".equ A", 1, "write: .equ NAME, value"), (".word 1, 2", 1, "write: .word value")],
     "empty_operand": [("ldi r0, ", 1, "empty operand"), ("out uio0,, msb", 1, "empty operand")],
     "bad_register": [("mov r8, r1", 1, "`r8` is not a register"), ("waitt 5", 1, "`5` is not a register")],
-    "range": [("addi r0, 200", 1, "`addi` takes -128 to 127, not 200"), ("andi r0, -1", 1, "`andi` takes 0 to 255"),
+    "range": [("li r0, 65536", 1, "`li` takes -32768 to 65535, not 65536"),
+              ("addi r0, 200", 1, "`addi` takes -128 to 127, not 200"), ("andi r0, -1", 1, "`andi` takes 0 to 255"),
               ("cmpi r0, 256", 1, "`cmpi` takes 0 to 255, not 256"), ("tsti r0, -1", 1, "`tsti`"),
               ("notify 4", 1, "`notify` takes 0 to 3"), ("signal 256", 1, "the mask of `signal` takes 0 to 255"),
               ("waitp uio0, 2", 1, "the level of `waitp` takes 0 to 1"),
@@ -68,6 +69,8 @@ ERROR_CASES = {
     "bad_base": [("ld r0, [r6]", 1, "use r0 to r5"), ("ld r0, [isr+1]", 1, "`isr` cannot be a base")],
     "bad_short": [("ld r0, SYS.NOPE", 1, "SYS has: RUN GROUP"), ("ld r0, LU.CFG", 1, "LU has: TXD"),
                   ("ld r0, PAIR.16", 1, "PAIR has: 0 to 15"), ("ld r0, PAIR.x", 1, "0 to 15")],
+    "far_register": [("ld r0, SYS.PC0", 1, "`li r1, 0x610`"), ("st r0, SYS.PC3", 1, "0x613")],
+    "capture_store": [("st r0, LU.CAP", 1, "use `LU.DIV`"), ("st r0, LUX.CAP", 1, "`LUX.DIV`")],
     "bad_name": [(".equ 1A, 2\nnop", 1, "`1A` is not a name"), ("9: nop", 1, "`9` is not a name")],
     "reserved_name": [("r0: nop", 1, "`r0` is reserved (a register)"), (".equ MAIL0, 1\nnop", 1, "(a flag)"),
                       (".pin uo4, uio0\nnop", 1, "(a pin)"), (".equ ui0, 1\nnop", 1, "host port")],
@@ -90,7 +93,14 @@ WARNING_CASES = {
     "jump_outside": ("jmp 5\n", 1, "`5` is outside the program"),
     "unused_outside": ("jmp 0\n", 0, "--pin TXD: the source has no such name", {"pins": {"TXD": "uo0"}}),
     "no_such_pins": ("a: out uio0, x4\n out uo4, x4\n out uo6, x4\n jmp a\n", 2, None),
-    "readonly_store": ("a: st r0, SYS.RUN\n jmp a\n", 1, "a program cannot write `SYS.RUN`"),
+    "readonly_store": ("a: st r0, SYS.RUN\n jmp a\n", 1, "the error flag `deny` is set"),
+    "reads_zero": ("a: ld r0, SYS.GROUP\n jmp a\n", 1, "`SYS.GROUP` cannot be read: it gives 0"),
+    "cap_read": ("a: ld r0, LU.DIV\n jmp a\n", 1, "write `LU.CAP`"),
+    "lost_action": ("sync r0\na: hi uio0, t\n lo uio0, t\n jmp a\n", 3, "the timed action of line 2"),
+    "no_deadline": ("a: hi uio0, t\n jmp a\n", 1, "no `sync` or `at`"),
+    "illegal_word": ("a: .word 0x0400\n jmp a\n", 1, "0x0400 is an illegal instruction"),
+    "clock_on_data": ("a: out uio0, x4, clk=uio1\n jmp a\n", 1, "the clock wins"),
+    "pair_same": ("a: hi uio0, pair=uio0\n jmp a\n", 1, "the opposite level"),
 }
 
 
@@ -145,3 +155,20 @@ def test_what_does_not_warn():
     """The label of the entry, and programs that end with jmp, jr or ret."""
     for source in ("start: jmp start\n", "start: nop\n jr r0\n", "entry: ret\n", "jmp 0\n"):
         assert assemble(source).warnings == []
+
+
+@pytest.mark.parametrize("source", [
+    "sync r0\na: hi uio0, t\n waitt r0\n lo uio0, t\n waitt r0\n jmp a\n",   # waited for
+    "sync r0\na: lo uio0, t\n waitp uio1, 1\n sync r0\n waitt r0\n jmp a\n",
+    "a: out uio0, clk=uio1\n out uio0, x4, clk=uio4\n jmp a\n",              # the clock is not data
+    "a: ld r0, LU.CAP\n ld r1, LU.CRCL\n ld r2, SYS.TIMEL\n st r0, LU.CRCL\n jmp a\n",
+    "a: waite MAIL0\n jmp a\n",
+])
+def test_what_the_new_checks_leave_alone(source):
+    assert assemble(source).warnings == []
+
+
+def test_a_deadline_that_nothing_set():
+    for source in ("a: waitt r0\n jmp a\n", "a: bdue a\n jmp a\n", "a: waitp uio0, 1, to\n jmp a\n"):
+        assert [d.key for d in assemble(source).warnings] == ["no_deadline"], source
+    assert assemble("a: at r1\n waitt r0\n jmp a\n").warnings == []
