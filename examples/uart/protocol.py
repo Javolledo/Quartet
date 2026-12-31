@@ -1,0 +1,365 @@
+"""Tests of the UART against the device models. The host side is uart.py, as with the real chip."""
+import os
+from pathlib import Path
+
+import cocotb
+from cocotb.task import resume
+from cocotb.triggers import ValueChange
+from cocotb.simtime import get_sim_time
+
+import uart as lib
+from bench import Chip
+from common import Timebase, delay
+from devices.uart import device
+from quartet.asm import assemble
+from quartet.board import Board
+from quartet.fabric import compile_file
+from quartet.link import Link
+
+HERE = Path(__file__).parent
+
+MODEL = os.environ.get("CHIP", "model") == "model"
+model_only = not MODEL
+TX, RX = "uio0", "ui3"
+HZ = 60_000_000
+FORMATS = {"8N1": (8, "none", 1), "7E1": (7, "even", 1), "8O1": (8, "odd", 1), "8N2": (8, "none", 2)}
+
+
+def paced(link):
+    """The model's host port takes no time, so a host that polls would cost thousands of reads per frame. This one
+    spends the time of the words on an 8 MHz SPI port, as the real chip does."""
+    if not MODEL:
+        return link
+
+    def transfer(data):
+        resume(delay)(len(data) * 1000)
+        return link.transfer(data)
+    return Link(transfer)
+
+
+class Bench:
+    """One chip with the UART on it, a peer that talks to it and checkers on both wires."""
+
+    def __init__(self, chip, baud=115200, fmt="8N1", peer_ppm=0, check_rx=True, jitter_ns=0.0, **where):
+        self.chip = chip
+        data_bits, parity, stop_bits = FORMATS[fmt]
+        self.cfg = device.UartConfig(baud=baud, data_bits=data_bits, parity=parity, stop_bits=stop_bits)
+        self.mask = (1 << data_bits) - 1
+        self.where = where
+        self.settings = dict(baud=baud, data_bits=data_bits, parity=parity, stop_bits=stop_bits, **where)
+        chip.pull(TX)                                   # the line is high before the chip drives it
+        chip.pull(RX)
+        self.wire_tx, self.wire_rx = chip.wire(TX), chip.wire(RX, 0)
+        self.peer = device.UartTransmitter(self.wire_rx, self.cfg, Timebase(ppm=peer_ppm, jitter_ns=jitter_ns))
+        self.peer.idle()
+        # One stop bit, as a 16550 checks: with two this model samples too late to follow a chip 2.5 % faster.
+        one_stop = device.UartConfig(baud=baud, data_bits=data_bits, parity=parity)
+        self.listener = device.UartReceiver(chip.wire(TX), one_stop, Timebase(ppm=peer_ppm))
+        self.checker = device.UartChecker(chip.wire(TX), chip.report, self.cfg)
+        chip.spawn(self.checker.run())
+        if check_rx:
+            chip.spawn(device.UartChecker(chip.wire(RX), chip.report, self.cfg).run())
+
+    async def load(self, board=None):
+        board = board or Board()
+        lib.add(board, pins=(TX, RX), **self.settings)
+        await self.chip.load(board)
+        args = {k: v for k, v in self.settings.items() if k in ("unit", "cluster", "data_bits", "parity", "stop_bits")}
+        if "threads" in self.where:
+            args["thread"] = self.where["threads"][0]
+        self.port = await self.chip.host(lambda link: lib.Uart(link, patience=20, **args))
+        await delay(20_000)                             # a peer does not talk in the first microseconds
+
+    async def host(self, method, *args):
+        def call(link):
+            self.port.link = paced(link)
+            return getattr(self.port, method)(*args)
+        return await self.chip.host(call)
+
+    def frame_ns(self):
+        return self.cfg.frame_bits * self.cfg.bit_ns
+
+    async def exchange(self, to_peer, to_chip):
+        """Both directions at once, without gaps."""
+        listener = self.chip.spawn(self.listener.receive_n(len(to_peer), timeout_ns=20 * self.frame_ns() + 2e6))
+        await self.host("send", to_peer)
+        sender = self.chip.spawn(self.peer.send_bytes(to_chip))     # the chip is still sending
+        await sender                        # no polling while the wires work: each read costs real time here
+        frames = await listener
+        got = await self.host("receive", len(to_chip))
+        await self.host("flush")
+        await delay(2 * self.frame_ns())
+        assert [f.data for f in frames] == [b & self.mask for b in to_peer], [hex(f.data) for f in frames]
+        assert all(f.framing_ok and f.parity_ok for f in frames), frames
+        assert [r.data for r in got] == [b & self.mask for b in to_chip], got
+        assert not any(r.framing or r.parity or r.lost for r in got), got
+        assert await self.host("lost") == (0, False)
+
+
+def pattern(n, seed=1):
+    return [(seed * 37 + i * 91 + (i >> 3)) & 0xFF for i in range(n - 4)] + [0x00, 0xFF, 0x55, 0xAA]
+
+
+def routes():
+    return {TX: 0, RX: 1}
+
+
+@cocotb.test()
+@cocotb.parametrize(fmt=list(FORMATS))
+async def use(dut, fmt):
+    """Case 1: full duplex in every format, at 115200 baud."""
+    n = 8 if MODEL else 5
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, fmt=fmt)
+        await bench.load()
+        await bench.exchange(pattern(n, 1), pattern(n, 7))
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def long_stream(dut):
+    """More bytes than the rings hold, at 1 Mbaud: both rings wrap."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=1_000_000)
+        await bench.load()
+        to_peer, to_chip = pattern(300, 3), pattern(300, 5)
+        listener = chip.spawn(bench.listener.receive_n(300, timeout_ns=1e7))
+        sender = chip.spawn(bench.peer.send_bytes(to_chip))
+        got = []
+        for start in range(0, 300, 50):
+            await bench.host("send", to_peer[start:start + 50])
+            await delay(50 * bench.frame_ns())
+            got += await bench.host("receive")
+        await sender
+        await delay(2 * bench.frame_ns())
+        got += await bench.host("receive")
+        assert [f.data for f in await listener] == to_peer
+        assert [r.data for r in got] == to_chip
+        assert await bench.host("lost") == (0, False)
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(
+    (("baud", "fmt", "peer_ppm", "chip_ppm"), [
+        (7_400, "8N1", 0, 0), (9_600, "8N1", 23_000, -100), (9_600, "8O1", -25_000, 100),
+        (115_200, "8N1", 23_000, -100), (115_200, "8N1", -25_000, 100),
+        (1_000_000, "7E1", 23_000, -100), (1_000_000, "8N2", -25_000, 100),
+        (3_000_000, "8N1", 23_000, -100), (3_000_000, "8N1", -25_000, 100),
+        (3_000_000, "8O1", 23_000, 100), (3_000_000, "7E1", -25_000, -100),
+    ]))
+async def limits(dut, baud, fmt, peer_ppm, chip_ppm):
+    """Case 2: slowest and fastest rate, the clock error of the peer that V.14 allows, the chip at 100 ppm."""
+    n = 6 if baud < 20_000 else 24
+    async with Chip(dut, routes(), ppm=chip_ppm) as chip:
+        bench = Bench(chip, baud=baud, fmt=fmt, peer_ppm=peer_ppm)
+        await bench.load()
+        await bench.exchange(pattern(n, 2), pattern(n, 9))
+        chip.report.clean()
+
+
+async def works_at(dut, baud, fmt):
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=baud, fmt=fmt)
+        await bench.load()
+        try:
+            await bench.exchange(pattern(60, 4), pattern(60, 6))
+            chip.report.clean()
+        except (AssertionError, TimeoutError) as error:
+            return str(error).split("\n")[0][:90]
+
+
+@cocotb.test(skip=model_only)
+async def fastest(dut):
+    """Raises the rate until full duplex without gaps fails, to say what stops it."""
+    best, why = 0, "the divider"
+    for div in (20, 16, 14, 13, 12, 11, 10, 9, 8, 7, 6):
+        why = await works_at(dut, HZ / div, "8N1")
+        if why:
+            break
+        best = HZ / div
+    resources(best)
+    print(f"fails at {HZ / div:.0f} baud: {why}", flush=True)
+    assert best >= 3_000_000
+
+
+def resources(best):
+    program = lib.add(Board())
+    luts = compile_file(HERE / "uart.v").report.split("/")[0]
+    print(f"resources: 1 thread, 1 line unit, {luts} LUTs, {len(program.words)} program words, "
+          f"{5 + lib.TX_SIZE + lib.RX_SIZE} data words, fastest {best / 1e6:.2f} Mbaud", flush=True)
+
+
+@cocotb.test(skip=model_only)
+async def bad_neighbour(dut):
+    """Case 3: every error of the peer model. The host learns which byte, and the next one is good."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, fmt="7E1", check_rx=False)
+        await bench.load()
+        bad = device.UartErrorInjection
+        sent = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]
+        await bench.peer.send_bytes(sent, inject_at={1: bad(parity_error=True), 2: bad(framing_error=True),
+                                                     3: bad(stop_bits=0.75), 5: bad(glitch_ns=0.3 * bench.cfg.bit_ns)})
+        got = await bench.host("receive", 7)
+        assert [r.data for r in got] == sent, got
+        assert [(r.framing, r.parity) for r in got] == [(False, False), (False, True), (True, False),
+                                                        (False, False)] + 3 * [(False, False)], got
+        await bench.peer.send_break(bits=40)
+        await bench.peer.send_bytes([0x5A])
+        got = await bench.host("receive", 2)
+        assert got[0].data == 0 and got[0].framing and got[1] == lib.Received(0x5A, False, False, False), got
+        await delay(3 * bench.frame_ns())
+        assert await bench.host("waiting") == 0
+        await bench.exchange([1, 2, 3], [4, 5, 6])
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def overrun(dut):
+    """Case 3: nobody reads. 128 bytes are kept, the rest are counted and the next one says so."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=3_000_000)
+        await bench.load()
+        sent = [i & 0xFF for i in range(140)]
+        await bench.peer.send_bytes(sent)
+        await delay(5_000)
+        got = await bench.host("receive")
+        assert [r.data for r in got] == sent[:128] and not any(r.lost for r in got)
+        assert await bench.host("lost") == (12, False)
+        await bench.peer.send_bytes([0xC3, 0x3C])
+        got = await bench.host("receive", 2)
+        assert got == [lib.Received(0xC3, False, False, True), lib.Received(0x3C, False, False, False)], got
+        chip.report.clean()
+
+
+def add_noise(board):
+    """Threads 1 to 3 use the bus in each instruction, in another group."""
+    code = assemble("top:\n" + "ld r0, [0]\n" * 255 + "jmp top\n")
+    for thread in (1, 2, 3):
+        board.thread(thread, code, group=1)
+
+
+async def edges_of_run(dut, noise, baud):
+    edges = []
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=baud, fmt="8O1")
+        board = Board()
+        program = lib.add(board, pins=(TX, RX), **bench.settings)
+        # The frames are in the ring before the thread starts. The start is one write to RUN, which needs no bus, so
+        # it lands in the same clock however busy the chip is.
+        frames = [bench_frame(bench).encode(b) for b in pattern(24, 3)]
+        data = {lib.TX_HEAD: len(frames), lib.TX_TAIL: 0, lib.RX_HEAD: 0, lib.RX_TAIL: 0, lib.LOST: 0}
+        data.update({lib.TX_RING + i: word for i, word in enumerate(frames)})
+        board.drop_thread(0)
+        board.thread(0, program, data=data, start=False)
+        if noise:
+            add_noise(board)
+        await chip.load(board)
+
+        async def record():
+            while True:
+                await ValueChange(bench.wire_tx.wire)
+                edges.append(round(get_sim_time("ns") * 1000 - chip.start_ps))
+
+        async def at(time_ps):
+            await delay((time_ps - (get_sim_time("ns") * 1000 - chip.start_ps)) / 1000)
+
+        async def read_all_the_time():
+            while True:
+                await chip.read(0, 0x300, 16)
+        await at(3_000_000_000)                             # 3 ms: after either load
+        chip.spawn(record())
+        await chip.start(0)
+        sender = chip.spawn(bench.peer.send_bytes(pattern(24, 8)))
+        listener = chip.spawn(bench.listener.receive_n(24, timeout_ns=1e7))
+        reader = chip.spawn(read_all_the_time()) if noise else None
+        await delay(30 * bench.frame_ns())
+        if reader:
+            reader.cancel()
+            await delay(10_000)
+        args = {k: v for k, v in bench.settings.items() if k in ("data_bits", "parity", "stop_bits")}
+        got = await chip.host(lambda link: lib.Uart(link, **args).receive())
+        assert [f.data for f in await listener] == pattern(24, 3) and [r.data for r in got] == pattern(24, 8)
+        await sender
+        chip.report.clean()
+    return edges
+
+
+def bench_frame(bench):
+    return lib.Frame(bench.cfg.data_bits, bench.cfg.parity, int(bench.cfg.stop_bits))
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(baud=[115_200, 3_000_000])
+async def neighbours(dut, baud):
+    """Case 4: the pins move in the same picosecond with and without busy neighbours and a busy host."""
+    alone = await edges_of_run(dut, False, baud)
+    crowded = await edges_of_run(dut, True, baud)
+    assert len(alone) > 100 and alone == crowded, [p for p in zip(alone, crowded) if p[0] != p[1]][:5]
+
+
+@cocotb.test()
+async def wrong_constant(dut):
+    """Case 5: the program sets a divider for a 63 MHz chip on a 60 MHz one."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, check_rx=False, hz=63_000_000)
+        await bench.load()
+        await bench.host("send", [0x00, 0x55])
+        await delay(3 * bench.frame_ns())
+        assert any(v.rule == "UART-BIT" for v in chip.report.violations), chip.report.violations
+        print("caught:", chip.report.violations[0].rule, chip.report.violations[0].text, flush=True)
+
+
+@cocotb.test(skip=model_only)
+async def readme(dut):
+    """The use in README.md, as written."""
+    code = (HERE / "README.md").read_text().split("```python\n")[1].split("```")[0]
+    async with Chip(dut, routes()) as chip:
+        chip.pull(TX)
+        chip.pull(RX)
+        cfg = device.UartConfig(parity="even")
+        peer = device.UartTransmitter(chip.wire(RX, 0), cfg)
+        peer.idle()
+        chip.spawn(device.UartChecker(chip.wire(TX), chip.report, cfg).run())
+        listener = chip.spawn(device.UartReceiver(chip.wire(TX), cfg).receive_n(6, timeout_ns=5e6))
+
+        async def reply():
+            await chip.wire(TX).falling()                   # after the load: the chip starts to talk
+            await peer.send_bytes(b"world\n")
+        chip.spawn(reply())
+        printed = []
+        await chip.host(lambda link: exec(code, {"link": paced(link), "print": printed.append}))
+        assert bytes(f.data for f in await listener) == b"hello\n"
+        assert bytes(r.data for r in printed) == b"world\n", printed
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def elsewhere(dut):
+    """No fixed place: another thread with the other line unit, another group, other pins."""
+    async with Chip(dut, {"uio5": 0, "ui6": 1}) as chip:
+        chip.pull("uio5")
+        chip.pull("ui6")
+        cfg = device.UartConfig()
+        peer = device.UartTransmitter(chip.wire("ui6", 0), cfg)
+        peer.idle()
+        chip.spawn(device.UartChecker(chip.wire("uio5"), chip.report, cfg).run())
+        listener = chip.spawn(device.UartReceiver(chip.wire("uio5"), cfg).receive_n(3, timeout_ns=5e6))
+        board = Board()
+        lib.add(board, threads=(3,), unit=0, group=2, pins=("uio5", "ui6"))
+        await chip.load(board)
+        await delay(20_000)
+
+        def talk(link):
+            port = lib.Uart(paced(link), thread=3, unit=0)
+            port.send(b"abc")
+            return port
+        port = await chip.host(talk)
+        await peer.send_bytes(b"xyz")
+        assert bytes(f.data for f in await listener) == b"abc"
+
+        def hear(link):
+            port.link = paced(link)
+            return port.receive(3)
+        assert bytes(r.data for r in await chip.host(hear)) == b"xyz"
+        chip.report.clean()

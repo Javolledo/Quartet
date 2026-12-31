@@ -1,0 +1,346 @@
+; USB low speed device: transactions, control transfers of chapter 9 and one interrupt endpoint, in one thread.
+; usb.v and the line unit do SYNC, NRZI, stuffing and CRC16. A bit lasts 10 instructions of this thread.
+; Tokens are not decoded: the only two that this device answers are kept ready, address, endpoint and CRC5 together.
+; usb.py fills the constants, the table of requests and the descriptors. The offsets of the page are only here.
+
+.pin DM, uio1                   ; D-, high when idle
+
+; ---- state that a bus reset sets again, copied from INIT
+.equ TOK0, 0                    ; token of endpoint 0 at the present address
+.equ NEXT_TOK, 1                ; TOK0 from the end of this control transfer on
+.equ CONFIG, 2
+.equ HALT, 3                    ; endpoint 1: 0 open, 1 halted, negative without a configuration
+.equ PID0, 4                    ; SYNC and PID of the next data of endpoint 0
+.equ PID1, 5
+.equ REPLY, 6                   ; what is left to send in endpoint 0: page address, and bytes << 8. Bit 15: refused
+.equ IDLE, 7                    ; repeat the report after this time, unit 4 ms. 0 never
+.equ PROTOCOL, 8
+.equ N_STATE, 9
+.equ INIT, 9
+; ---- counters and results, read by the host
+.equ FRAMES, 21                 ; keep-alives
+.equ TAKEN, 22                  ; the REPORT that the USB host acknowledged last
+.equ SENT, 23
+.equ LAST, 24                   ; FRAMES at that time
+.equ LEDS, 25                   ; low byte
+.equ BAD, 26                    ; data packets with a wrong PID, CRC, stuffing or size
+; ---- a packet: word k has bytes k - 1 and k, so bytes 1 and 2 are the word BUF + 2
+.equ BUF, 32                    ; 16 words, aligned to 32
+.equ TOKEN, BUF+2
+.equ REQUEST, BUF+2
+.equ VALUE, BUF+4
+.equ INDEX, BUF+6
+.equ LENGTH, BUF+8
+; ---- constants
+.equ RX_OFF, 48
+.equ RX_ON, 49
+.equ TXC_SYNC, 50
+.equ TXC_WORD, 51
+.equ TXC_BYTE, 52
+.equ TXC_CRC, 53
+.equ TXC_EOP, 54
+.equ T_TURN, 28                 ; from the end of a packet to the answer, and longest SE0 that is not a reset
+.equ GOOD, 30                   ; CRC register after good data
+.equ STEP, 31                   ; REPLY after a packet: 4 words more, 8 bytes less
+.equ W_ACK, 55                  ; SYNC and PID
+.equ W_NAK, 56
+.equ W_STALL, 57
+.equ W_DATA1, 58
+.equ W_DATA0, INIT+PID1
+.equ FLIP, 59                   ; DATA0 <-> DATA1
+.equ TOK_EP1, 19                ; what changes in a token from endpoint 0 to 1
+.equ TABLE, 60                  ; requests: type and request, value, index, answer. The first is GET_REPORT
+.equ REPORT, TABLE+3            ; and its answer is also the report of endpoint 1. The host changes it
+.equ N_REQUESTS, 24
+.equ N_CONFIGURED, 5            ; the last ones only exist with a configuration
+.equ TOK_ZERO, INIT+TOK0
+.equ TOK_BITS, 200              ; 7 words: what each bit of the address changes in a token
+
+.equ ACK, 0xD2
+.equ IN, 0x69
+.equ OUT, 0xE1
+.equ SETUP, 0x2D
+.equ DATA0, 0xC3
+.equ DATA1, 0x4B
+.equ F_EV0, 4                   ; end of packet
+
+; r4: what the last packet left open. 0, the PID of a token whose data comes next, or PID0 or PID1 if our data waits
+; for its ACK. r5: return address
+
+reset:  ldi   r1, 0
+        own   r1, r1
+        ldi   r2, N_STATE
+copy:   ld    r7, [r1+INIT]
+        st    r7, [r1]
+        addi  r1, 1
+        djnz  r2, copy
+        notify 2
+        waitp DM, 1
+
+; ---- one packet
+listen: ldi   r1, BUF
+        own   r1, r1
+byte:   waite LU.RXF | LU.EV0, get
+        tsti  r7, F_EV0
+        bnz   eop
+        ld    r2, LU.RXD
+        ld    r3, LU.CRCH       ; in each byte, because a hub may stretch the last bit into one more
+        swap  r0, r0
+        andi  r0, 0xFF
+        swap  r2, r2
+        or    r0, r2
+        st    r0, [r1]
+        addi  r1, 1
+        tsti  r1, 16
+        bz    byte              ; longer than any packet: look for the next one
+
+eop:    ld    r7, [T_TURN]
+        sync  r7
+        ld    r7, [RX_OFF]      ; look for SYNC again. The next packet can start 2 bits after this one
+        st    r7, LU.CTRL
+        ld    r7, [RX_ON]
+        st    r7, LU.CTRL
+        ld    r0, [BUF]
+        swap  r0, r0
+        andi  r0, 0xFF          ; the PID
+        waitp DM, 1, to
+        bz    reset
+        teste LU.RXF | LU.EV0
+        mov   r2, r4
+        ldi   r4, 0
+        andi  r1, 31            ; bytes
+        bz    alive
+        tsti  r0, 2
+        bnz   other
+        cmpi  r1, 3
+        bnz   listen
+        ld    r1, [TOKEN]
+        ld    r7, [TOK0]
+        cmp   r1, r7
+        bz    ep0
+        ld    r3, [TOK_EP1]
+        xor   r7, r3
+        cmp   r1, r7
+        bnz   listen
+        cmpi  r0, IN
+        bnz   listen
+
+; ---- IN at endpoint 1: a new report, or the same one after the idle time
+        ld    r7, [HALT]
+        or    r7, r7
+        bn    listen
+        bnz   stall
+        ld    r1, [REPORT]
+        ld    r7, [TAKEN]
+        cmp   r1, r7
+        bnz   fresh
+        ld    r2, [IDLE]
+        shl   r2, r2
+        shl   r2, r2
+        bz    nak
+        ld    r3, [FRAMES]
+        ld    r7, [LAST]
+        sub   r3, r7
+        cmp   r3, r2
+        bn    nak
+fresh:  st    r1, [SENT]
+        ldi   r4, PID1
+        ld    r0, [PID1]
+        jmp   reply
+
+ep0:    cmpi  r0, IN
+        bz    in0
+        mov   r4, r0            ; SETUP or OUT
+        jmp   listen
+in0:    ld    r1, [REPLY]
+        or    r1, r1
+        bn    stall             ; with nothing left, the empty packet that ends a transfer
+        ldi   r4, PID0
+        ld    r0, [PID0]
+        jmp   reply
+alive:  ldi   r1, FRAMES
+        jmp   count
+bad:    ldi   r1, BAD
+count:  own   r1, r1
+        ld    r7, [r1]
+        addi  r7, 1
+        st    r7, [r1]
+        jmp   listen
+
+; ---- send. r0 SYNC and PID, r1 what to send. A handshake if r4 = 0
+send:   waitt r7                ; only the wait counts, not the new deadline
+        st    r0, LU.TXD
+        cmpi  r4, 0
+        bz    end
+        swap  r2, r1
+        andi  r2, 0xFF
+        own   r1, r1
+        addi  r2, -1            ; bytes left minus one
+        bn    crc
+word:   ld    r3, [TXC_WORD]
+        cmpi  r2, 0
+        bnz   full
+        ld    r3, [TXC_BYTE]
+full:   waite LU.TXE
+        st    r3, LU.TXC
+        ld    r7, [r1]
+        st    r7, LU.TXD
+        addi  r1, 1
+        addi  r2, -2
+        bn    crc
+        tsti  r1, 3             ; 4 words in a packet, and descriptors start at a multiple of 4
+        bnz   word
+crc:    waite LU.TXE
+        ld    r7, [TXC_CRC]
+        st    r7, LU.TXC
+        st    r7, LU.TXD
+end:    waite LU.TXE
+        ld    r7, [TXC_EOP]
+        st    r7, LU.TXC
+        ldi   r7, 0b1100        ; two bits low, J, and one more that the unit does not show
+        st    r7, LU.TXD
+        ld    r7, [TXC_SYNC]    ; ready for the next packet, when there is less time
+        st    r7, LU.TXC
+        ret
+
+; ---- ACK of our data. r2 is what was open
+other:  cmpi  r0, ACK
+        bnz   data
+        cmpi  r2, PID1
+        bz    ack1
+        cmpi  r2, PID0
+        bnz   listen
+        ld    r1, [REPLY]
+        ld    r7, [STEP]
+        add   r1, r7
+        bnn   more
+        ldi   r1, 0
+more:   st    r1, [REPLY]
+        ld    r7, [NEXT_TOK]
+        st    r7, [TOK0]
+        jmp   flip
+ack1:   ld    r7, [SENT]
+        st    r7, [TAKEN]
+        ld    r7, [FRAMES]
+        st    r7, [LAST]
+        notify 1
+flip:   own   r2, r2
+        ld    r7, [r2]
+        ld    r3, [FLIP]
+        xor   r7, r3
+        st    r7, [r2]
+        jmp   listen
+
+; ---- DATA0 or DATA1 of the host
+data:   ld    r7, [GOOD]
+        cmp   r3, r7
+        bnz   bad
+        cmpi  r2, SETUP
+        bz    setup
+        cmpi  r2, OUT
+        bnz   listen
+        cmpi  r0, DATA1
+        bnz   bad
+        ld    r7, [REPLY]
+        or    r7, r7
+        bn    stall
+        cmpi  r1, 4             ; one byte: only SET_REPORT sends data. If not, the status stage
+        bnz   ack
+        ld    r7, [BUF+2]
+        st    r7, [LEDS]
+        notify 2
+ack:    ld    r0, [W_ACK]
+        jmp   reply
+nak:    ld    r0, [W_NAK]
+        jmp   reply
+stall:  ld    r0, [W_STALL]
+reply:  call  send
+        jmp   listen
+
+; ---- a request. After the ACK there are 45 bits of time until the next PID has to be read
+setup:  cmpi  r0, DATA0
+        bnz   bad
+        cmpi  r1, 11
+        bnz   bad
+        ld    r0, [W_ACK]
+        call  send
+        ld    r7, [TOK0]
+        st    r7, [NEXT_TOK]
+        ld    r7, [W_DATA1]
+        st    r7, [PID0]
+        not   r7, r7            ; bit 15 is now 1: refused, unless the table has it
+        st    r7, [REPLY]
+        ld    r0, [VALUE]
+        ldi   r1, TABLE
+        own   r1, r1
+        ldi   r2, N_REQUESTS
+find:   ld    r3, [r1]
+        ld    r7, [REQUEST]
+        cmp   r3, r7
+        bnz   next
+        ld    r3, [r1+1]
+        cmp   r3, r0
+        bz    value
+        addi  r3, 1             ; 0xFFFF: any value
+        bnz   next
+value:  ld    r3, [r1+2]
+        ld    r7, [INDEX]
+        cmp   r3, r7
+        bz    found
+next:   addi  r1, 4
+        djnz  r2, find
+        jmp   listen            ; not in the table: refused
+
+found:  cmpi  r2, N_CONFIGURED+1
+        bnn   legal
+        ld    r7, [CONFIG]
+        cmpi  r7, 0
+        bz    listen
+legal:  st    r4, [REPLY]
+        ld    r1, [r1+3]
+        swap  r3, r1
+        andi  r3, 0xFF
+        bz    order
+        ld    r7, [LENGTH]
+        cmp   r7, r3
+        bnn   whole
+        andi  r1, 0xFF          ; the host asked for less
+        swap  r7, r7
+        or    r1, r7
+whole:  st    r1, [REPLY]
+        jmp   listen
+order:  own   r1, r1            ; without data for the host, the answer is the address of some code
+        jr    r1
+
+set_address:
+        ld    r3, [TOK_ZERO]
+        ldi   r1, TOK_BITS
+        own   r1, r1
+bit:    tsti  r0, 1
+        bz    zero
+        ld    r7, [r1]
+        xor   r3, r7
+zero:   addi  r1, 1
+        shr   r0, r0
+        bnz   bit
+        st    r3, [NEXT_TOK]
+        jmp   listen
+set_config:
+        st    r0, [CONFIG]
+        notify 2
+        addi  r0, -1            ; 1 opens the endpoint, 0 takes it out
+clear_halt:                     ; here the value of the request is 0
+        ld    r7, [W_DATA0]
+        st    r7, [PID1]
+halt:   st    r0, [HALT]
+        jmp   listen
+set_halt:
+        addi  r0, 1
+        jmp   halt
+set_idle:
+        swap  r0, r0
+        st    r0, [IDLE]
+        jmp   listen
+set_protocol:
+        st    r0, [PROTOCOL]
+        jmp   listen
