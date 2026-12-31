@@ -1,6 +1,6 @@
 # RTL to GDS, locally
 
-Tiny Tapeout 8x4 tile on IHP SG13CMOS5L with SRAM macros. No Docker and no root.
+Tiny Tapeout 8x4 tile on IHP SG13CMOS5L with SRAM macros. No Docker, no root.
 
 ## Run
 
@@ -14,7 +14,7 @@ phys/flow/latch_check.sh phys/runs/my-run           # configuration latches, whi
 phys/flow/gate_files.sh phys/runs/my-run            # netlists and SDF; PUBLISH=1 sends them to branch layout
 ```
 
-Host: Linux x86_64 with systemd, bubblewrap, curl, git, tar, xz. `CPUS=0-6 MEM=5G` limits a run,
+Host: Linux x86_64, systemd, bubblewrap, curl, git, xz. `CPUS=0-6 MEM=5G` limits a run,
 `PREPARE=1` only assembles it, `PRECHECK=0` skips the precheck.
 
 ## Versions
@@ -45,17 +45,18 @@ Complete hashes: `setup.sh`.
 - x = 3.36 + n × 11.24, or the power columns miss the stripes.
 - Leave 32.96 µm between neighbours. With 21.72 µm the example shorts VPWR to VGND.
 - `FS` puts the signal pins on the top edge.
-- New instance names also go in `PDN_MACRO_CONNECTIONS`, as regular expressions.
+- New instances also go in `PDN_MACRO_CONNECTIONS`, as regular expressions.
 
 ## State
 
-Setup in the slow corner after routing, 60 MHz: one cluster +2.27 ns, two clusters not proven yet.
+Setup in the slow corner after routing, 60 MHz: one cluster +2.27 ns and everything else passes;
+two clusters not proven yet.
 Two settings decide it, both in `src/config.json`: `LAYERS_RC` (the LEF has half the real wire
 capacitance) and `FP_OBSTRUCTIONS` (cells between memories cannot be routed).
 
 ## Waived or not run
 
 - Magic DRC and KLayout XOR are off. The precheck runs the KLayout DRC, without the antenna deck.
-- Illegal overlaps are waived: stripes over that same LEF obstruction. Check that `summary.py` lists no other kind.
+- Illegal overlaps are waived: stripes over that LEF obstruction. `summary.py` must list no other kind.
 - Only in the trials: Yosys driver conflicts, from loop variables shared by several `always`.
 - LVS sees the SRAMs as black boxes.
