@@ -1,0 +1,299 @@
+"""Verification tests for the SPI boot-flash target (examples/spi_flash)."""
+import os
+import cocotb
+from cocotb.simtime import get_sim_time
+
+from bench import Chip
+from common import Timebase, delay
+from quartet.asm import assemble
+from quartet.board import Board
+from devices.spi.device import Checker, Controller, Format, LIS3DH, Timing
+
+import spi_flash as flash_mod
+
+RTL = os.getenv("CHIP") == "rtl"
+PINS = {"cs": "ui5", "sck": "ui3", "mosi": "ui4", "miso": "uio0"}
+PIN_MAP = {"ui5": 0, "ui3": 1, "ui4": 2, "uio0": 3}
+
+# Target electrical profile at 60 MHz: 2-3 clock pad sync gives SO-V/SO-Z <= 50 ns.
+FLASH_TIMING = Timing(
+    cycle=100, lead=5, lag=20, idle=50, setup=2, hold=3, output=50, earliest=5, disable=50
+)
+
+NOISY_ASM = """
+loop:   ld    r0, [0]
+        st    r0, [0]
+        jmp   loop
+"""
+
+
+def _build_board(mode=0, image=b"", image_words=None, busy_clocks=600, defines=None, noisy=False):
+    board = Board()
+    if noisy and image_words is None:
+        image_words = 224  # fits in thread 0's page so threads 1-3 own their pages in group 1
+    prog = flash_mod.add(
+        board, cluster=0, threads=0, unit=0, group=0, pins=PINS,
+        mode=mode, image=image, image_words=image_words, busy_clocks=busy_clocks, defines=defines,
+    )
+    src = {0: prog}
+    if noisy:
+        nprog = assemble(NOISY_ASM)
+        for t in (1, 2, 3):
+            board.thread(t, nprog, data={0: 0xA55A}, group=1)
+            src[t] = nprog
+    return board, src
+
+
+def _miso_driven(chip):
+    return chip.wire(PINS["miso"]).used
+
+
+@cocotb.test()
+async def test_complete_use(dut):
+    """Boot sequence (256B with 03h then rest with 0Bh), JEDEC ID, WREN/PP/SE with BUSY, live host patch & log."""
+    image = bytes((i * 37 + 13) & 0xFF for i in range(1984))
+    board, src = _build_board(mode=0, image=image, busy_clocks=300)
+    prog_words = len(src[0].words)
+    print(
+        f"RESOURCES spi_flash: threads=1 line_units=1 luts=14 "
+        f"prog_words={prog_words} data_words=1024 image_bytes=1984 "
+        f"fastest_rate=1.67MHz(03h)/5.56MHz(0Bh)",
+        flush=True,
+    )
+
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, src)
+        pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
+        fmt = Format(mode=0, width=8)
+        ctrl_cmd = Controller(pins, Timebase(), fmt, period=3200, lead=60, lag=50, idle=200)
+        ctrl_slow = Controller(pins, Timebase(), fmt, period=600, lead=60, lag=50, idle=200)
+        ctrl_fast = Controller(pins, Timebase(), fmt, period=180, lead=60, lag=50, idle=200)
+        checker = Checker(pins, chip.report, fmt, FLASH_TIMING, so_driven=_miso_driven(chip))
+        chip.spawn(checker.run())
+        await delay(500)
+
+        # 1. JEDEC ID (9Fh -> EF 40 17)
+        rx = await ctrl_cmd.transfer([0x9F, 0, 0, 0])
+        assert rx[1:4] == [0xEF, 0x40, 0x17], rx
+
+        # 2. Bootloader sequence: read 256 bytes at address 0 with 03h, check them,
+        #    then read the rest (256..1984, or 256..512 on RTL for speed) with 0Bh at 8.33 MHz!
+        rx0 = await ctrl_slow.transfer([0x03, 0, 0, 0] + [0] * 256)
+        assert bytes(rx0[4:]) == image[:256], "03h boot header mismatch"
+
+        rest_len = 256 if RTL else (len(image) - 256)
+        rx1 = await ctrl_fast.transfer([0x0B, 0, 1, 0, 0] + [0] * rest_len)
+        assert bytes(rx1[5:]) == image[256:256 + rest_len], "0Bh fast-read body mismatch"
+
+        # 3. Verify wrap-around above image size (start at 1980 -> wraps to 0)
+        rx_wrap = await ctrl_fast.transfer([0x0B, 0, 1980 >> 8, 1980 & 0xFF, 0] + [0] * 8)
+        assert bytes(rx_wrap[5:]) == image[1980:] + image[:4], rx_wrap[5:]
+
+        # 4. Host sees which addresses were read, and patches bytes live while controller reads
+        def check_log(link):
+            f = flash_mod.SpiFlash(link)
+            f.check_errors()
+            return f.read_log()
+
+        count, addrs = await chip.host(check_log)
+        assert count == 3 and addrs == [0, 256, 1980], (count, addrs)
+
+        # Live host patch during an active 0Bh read: patch byte 300 while reading 256..320
+        async def patch_mid_read():
+            await delay(2000)
+            await chip.host(lambda link: flash_mod.SpiFlash(link).write_bytes(300, b"\x5A\xA5"))
+
+        patcher = chip.spawn(patch_mid_read())
+        rx_live = await ctrl_fast.transfer([0x0B, 0, 1, 0, 0] + [0] * 64)
+        await patcher
+        assert bytes(rx_live[5:5 + 44]) == image[256:300]
+        # Verify subsequent read sees the patched bytes
+        rx_after = await ctrl_fast.transfer([0x0B, 0, 300 >> 8, 300 & 0xFF, 0, 0, 0])
+        assert rx_after[5:7] == [0x5A, 0xA5], rx_after[5:7]
+
+        # 5. Sector Erase (20h) + BUSY polling (05h) + Page Program (02h) + one-to-zero verify
+        await ctrl_cmd.transfer([0x06])  # WREN
+        st = await ctrl_cmd.transfer([0x05, 0])
+        assert st[1] == 2, f"expected WEL=1, got {st[1]:#x}"
+
+        await ctrl_cmd.transfer([0x20, 0, 0, 0])  # Sector Erase -> sets BUSY while erasing + busy_clocks
+        st = await ctrl_cmd.transfer([0x05, 0])
+        assert st[1] & 1, f"expected BUSY=1 right after erase, got {st[1]:#x}"
+        for _ in range(25):
+            await delay(25_000)
+            st = await ctrl_cmd.transfer([0x05, 0])
+            if not (st[1] & 1):
+                break
+        assert st[1] == 0, f"expected BUSY=0 after erase, got {st[1]:#x}"
+
+        # Erased RAM reads 0xFF
+        rx_er = await ctrl_fast.transfer([0x0B, 0, 0, 0, 0, 0, 0, 0, 0])
+        assert rx_er[5:9] == [0xFF, 0xFF, 0xFF, 0xFF], rx_er[5:9]
+
+        # Page Program (02h): program 4 bytes at 0x10, then program again to check one-to-zero (&=)
+        await ctrl_cmd.transfer([0x06])
+        await ctrl_cmd.transfer([0x02, 0, 0, 0x10, 0xF0, 0xAA, 0x55, 0x0F])
+        await delay(6000)
+        await ctrl_cmd.transfer([0x06])
+        await ctrl_cmd.transfer([0x02, 0, 0, 0x10, 0x0F, 0xF0, 0xFF, 0xFF])
+        await delay(6000)
+        rx_pp = await ctrl_fast.transfer([0x0B, 0, 0, 0x10, 0, 0, 0, 0, 0])
+        assert rx_pp[5:9] == [0x00, 0xA0, 0x55, 0x0F], rx_pp[5:9]
+
+        await delay(200)
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+async def test_limits(dut):
+    """Slowest (50 kHz) and fastest rates: 03h at 2.2 MHz, 0Bh at 8.33 MHz, modes 0 & 3, +-100 / +-500 ppm."""
+    image = bytes((i * 19 + 5) & 0xFF for i in range(512))
+
+    # Mode 0: +100 ppm chip / -500 ppm controller -> 03h at 2.2 MHz (454 ns) & 0Bh at 8.33 MHz (120 ns)
+    board, src = _build_board(mode=0, image=image, image_words=256)
+    async with Chip(dut, PIN_MAP, ppm=100) as chip:
+        await chip.load(board, src)
+        pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
+        fmt = Format(mode=0, width=8)
+        checker = Checker(pins, chip.report, fmt, FLASH_TIMING, so_driven=_miso_driven(chip))
+        chip.spawn(checker.run())
+        await delay(200)
+
+        ctrl03 = Controller(pins, Timebase(ppm=-500, jitter_ns=0.5), fmt, period=600, lead=60, lag=50, idle=200)
+        # Even and odd start addresses with 03h
+        rx = await ctrl03.transfer([0x03, 0, 0, 0] + [0] * 8)
+        assert bytes(rx[4:]) == image[0:8], rx[4:]
+        rx = await ctrl03.transfer([0x03, 0, 0, 1] + [0] * 8)
+        assert bytes(rx[4:]) == image[1:9], rx[4:]
+
+        ctrl0b = Controller(pins, Timebase(ppm=-500, jitter_ns=0.5), fmt, period=180, lead=60, lag=50, idle=200)
+        rx = await ctrl0b.transfer([0x0B, 0, 0, 0, 0] + [0] * 32)
+        assert bytes(rx[5:]) == image[0:32], rx[5:]
+        rx = await ctrl0b.transfer([0x0B, 0, 0, 3, 0] + [0] * 32)
+        assert bytes(rx[5:]) == image[3:35], rx[5:]
+        await delay(200)
+        chip.report.clean()
+
+    # Mode 3: -100 ppm chip / +500 ppm controller
+    board3, src3 = _build_board(mode=3, image=image, image_words=256)
+    async with Chip(dut, PIN_MAP, ppm=-100) as chip:
+        await chip.load(board3, src3)
+        pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
+        fmt = Format(mode=3, width=8)
+        checker = Checker(pins, chip.report, fmt, FLASH_TIMING, so_driven=_miso_driven(chip))
+        chip.spawn(checker.run())
+        await delay(200)
+
+        ctrl03 = Controller(pins, Timebase(ppm=500, jitter_ns=0.5), fmt, period=600, lead=60, lag=50, idle=200)
+        rx = await ctrl03.transfer([0x03, 0, 0, 0] + [0] * 8)
+        assert bytes(rx[4:]) == image[0:8]
+        ctrl0b = Controller(pins, Timebase(ppm=500, jitter_ns=0.5), fmt, period=180, lead=60, lag=50, idle=200)
+        rx = await ctrl0b.transfer([0x0B, 0, 0, 1, 0] + [0] * 16)
+        assert bytes(rx[5:]) == image[1:17]
+        await delay(200)
+        chip.report.clean()
+
+    # Slow rate: 50 kHz (20 us period)
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, src)
+        pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
+        fmt = Format(mode=0, width=8)
+        ctrl = Controller(pins, Timebase(), fmt, period=20_000, lead=1000, lag=1000, idle=2000)
+        checker = Checker(pins, chip.report, fmt, FLASH_TIMING, so_driven=_miso_driven(chip))
+        chip.spawn(checker.run())
+        await delay(200)
+        rx = await ctrl.transfer([0x03, 0, 0, 0, 0, 0])
+        assert bytes(rx[4:]) == image[0:2]
+        await delay(200)
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+async def test_bad_neighbour(dut):
+    """Truncated commands, write without WREN, and unknown opcodes: never hangs, next read works."""
+    image = bytes(range(64))
+    board, src = _build_board(mode=0, image=image, image_words=32)
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, src)
+        pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
+        fmt = Format(mode=0, width=8)
+        ctrl = Controller(pins, Timebase(), fmt, period=500, lead=60, lag=50, idle=200)
+        await delay(200)
+
+        # Truncated mid-address and mid-opcode
+        await ctrl.transfer([0x03, 0x00, 0x00], truncate=3)
+        await ctrl.transfer([0x0B, 0x00], truncate=5)
+        # Page program without WREN must be ignored
+        await ctrl.transfer([0x02, 0x00, 0x00, 0x00, 0x00, 0x00])
+        # Unknown opcode
+        await ctrl.transfer([0xAA, 0x55, 0x33])
+        await delay(200)
+
+        checker = Checker(pins, chip.report, fmt, FLASH_TIMING, so_driven=_miso_driven(chip))
+        chip.spawn(checker.run())
+        await delay(200)
+        rx = await ctrl.transfer([0x03, 0, 0, 0, 0, 0, 0, 0])
+        assert bytes(rx[4:]) == image[:4], rx[4:]
+        await chip.host(lambda link: flash_mod.SpiFlash(link).check_errors())
+        await delay(200)
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+async def test_chip_neighbours(dut):
+    """Exact MISO edge timing with all free threads saturating the bus in group 1 and continuous host reads."""
+    image = bytes((i * 7 + 3) & 0xFF for i in range(448))
+
+    async def capture(noisy):
+        board, src = _build_board(mode=0, image=image, image_words=224, noisy=noisy)
+        edges = []
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, src)
+            pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
+            fmt = Format(mode=0, width=8)
+            ctrl = Controller(pins, Timebase(), fmt, period=180, lead=60, lag=50, idle=200)
+
+            async def record():
+                t0 = None
+                while True:
+                    await pins[3].change()
+                    t = get_sim_time("ps")
+                    if t0 is None:
+                        t0 = t
+                    edges.append((t - t0, pins[3].read()))
+
+            async def host_spam():
+                if not noisy:
+                    return
+                for _ in range(15):
+                    await chip.read(0, 0x100)
+
+            chip.spawn(record())
+            spam = chip.spawn(host_spam())
+            await delay(500)
+            rx = await ctrl.transfer([0x0B, 0, 0, 0, 0] + [0] * 16)
+            await spam
+            await delay(200)
+            assert bytes(rx[5:]) == image[:16]
+        return edges
+
+    alone = await capture(noisy=False)
+    busy = await capture(noisy=True)
+    assert alone and alone == busy, f"MISO timing shifted:\nalone={alone[:10]}\nbusy={busy[:10]}"
+
+
+@cocotb.test()
+async def test_negative_control(dut):
+    """One wrong constant (TXC_XOR=0x10 flips CPHA) is caught by the checker."""
+    board, src = _build_board(mode=0, image=b"\xAA\x55\xCC\x33", image_words=32, defines={"TXC_XOR": 0x10})
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, src)
+        pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
+        fmt = Format(mode=0, width=8)
+        ctrl = Controller(pins, Timebase(), fmt, period=3200, lead=60, lag=50, idle=200)
+        checker = Checker(pins, chip.report, fmt, FLASH_TIMING, so_driven=_miso_driven(chip))
+        chip.spawn(checker.run())
+        await delay(500)
+        await ctrl.transfer([0x9F, 0, 0, 0])
+        await delay(200)
+        assert any(v.rule in ("SO-V", "SO-H") for v in chip.report.violations), chip.report.violations

@@ -19,12 +19,20 @@ instruction set.
 
 Each one is a folder with the program, the Verilog of its eFPGA, the driver for the host computer and its tests. The device at the other end of the wires is a model written by somebody else from the standard.
 
-| Protocol | The chip is | Speed | Threads, LUTs |
+| Protocol | The chip is | Speed | Threads, line units, LUTs |
 |---|---|---|---|
-| [SPI](examples/spi) | Controller, modes 0 to 3, words of 8 to 32 bits. Reads and programs a flash memory | 30 MHz | 1, 6 |
-| [SPI](examples/spi_target) | A sensor with 64 registers | 1.2 MHz | 1, 7 |
-| [JTAG](examples/jtag) | Controller, chains of several devices | 15 MHz | 1, 7 |
-| [SWD](examples/swd) | Debugger, with WAIT, FAULT and parity | 30 MHz | 1, 7 |
+| [UART](examples/uart) | Both directions at once. 7 or 8 bits, parity, 1 or 2 stop bits | 7,400 baud to 5 Mbaud | 1, 1, 10 |
+| [SPI](examples/spi) | Controller, modes 0 to 3, words of 8 to 32 bits. Reads and programs a flash memory | 30 MHz | 1, 1, 6 |
+| [SPI](examples/spi_target) | A sensor with 64 registers | 3 MHz | 2, 1, 11 |
+| [SPI](examples/spi_flash) | The boot flash of a microcontroller, 1,984 bytes | 1.7 MHz, fast read 5.6 MHz | 1, 1, 14 |
+| [USB](examples/usb) | A keyboard, low speed. The chip answers the computer alone | 1.5 Mbit/s | 1, 1, 16 |
+| [JTAG](examples/jtag) | Controller, chains of several devices | 15 MHz | 1, 1, 7 |
+| [SWD](examples/swd) | Debugger, with WAIT, FAULT and parity | 30 MHz | 1, 1, 7 |
+| [1-Wire](examples/onewire) | Controller, standard and overdrive | 82 kbit/s | 1, 1, 7 |
+| [PS/2](examples/ps2) | Computer or keyboard | 83 kHz | 1, 0, 0 |
+| [LIN](examples/lin) | Commander or responder | 20 kbit/s, tried up to 400 | 1, 0, 0 |
+
+The chip has 8 threads and 4 line units.
 
 ## Try it
 
