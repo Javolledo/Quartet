@@ -43,9 +43,10 @@ module lu_core (clk, rst_n, en, x, s, c);
          if (i < NO) begin : g_used
             localparam AT = OAT[i*16 +: 16];    // first bit of its selector. The inversion bit comes after it
             localparam S = (i == 4) ? OSEL4 : OSEL, D = (i == 4 && BYPASS) ? 2 : 0;
-            wire [OC+D:0] v;
+            wire [(1<<S)-1:0] v;
             assign v[0] = 1'b0;
             for (j = 0; j < OC; j = j + 1) begin : g_m assign v[j+1] = y[OT[(i*OC+j)*8 +: 8]]; end
+            for (j = OC+D+1; j < (1<<S); j = j + 1) begin : g_nothing assign v[j] = 1'b0; end
             assign s[i] = v[c[AT +: S]] ^ (INV[i] ? c[AT+S] : 1'b0);
             if (D) begin : g_direct assign v[OC+1] = x[17], v[OC+2] = x[18]; end
          end else begin : g_none assign s[i] = 1'b0; end

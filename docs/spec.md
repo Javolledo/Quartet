@@ -1,6 +1,6 @@
 # Specification
 
-Version 1.0, 31 December 2026. **Frozen, except section 10.** Every change gets a new version and a line in section 15.
+Version 1.0, 31 December 2026. **Frozen.** Section 10 was closed the same day, with the study of the eFPGA. Every change gets a new version and a line in section 15.
 
 This is the contract between the people and agents who write the hardware, the reference model, the assembler, the protocols
 and the tests. Each one works from this text and from the port lists in [`src/`](../src), without asking the others. If two of
@@ -356,9 +356,59 @@ and `DIV - 1` wraps, so `DIV` = 0 is 4096 clocks.
 
 ## 10. eFPGA
 
-`N_LUT` logic elements, each with a look-up table and a flip-flop. By construction no signal crosses more than two tables between flip-flops,
-so no configuration can make a loop. A configuration of zeros gives zeros at every output. It is programmed in Verilog and
-compiled to `CFG` words. The structure and the format of the words are open until the study in `prototype/fabric_study/` ends (section 15).
+`N_LUT` = 16 **elements**, each with a table of four inputs (LUT) and a flip-flop, and one 4-bit counter. Elements 0 to 7 are the **first level**,
+8 to 15 the second. Only the second level, the controls and the outputs can see a LUT without its flip-flop, and the second level only those of the first. So no signal
+crosses more than two LUTs, and no configuration can make a loop. A configuration of zeros gives zeros. It is programmed in Verilog and compiled to 39 `CFG` words.
+The reasons and the data are in `prototype/fabric_study/`.
+
+**Sources**
+
+| Number | Signal |
+|---|---|
+| 0 to 16 | The inputs of section 9, in this order: `pin[3:0] tx_bit tx_end tx_half tx_act rx_mid rx_end crc_msb rx_hunt rx_last tag[3:0]`, bit 0 of each first |
+| 17, 18 | `pin_q[1:0]`: `pin[1:0]` one clock later. Made here. These two flip-flops also run while `FABEN` is 0 |
+| 19 + e | Element e, 0 to 15 |
+| 35 to 38, 39 | Counter: bits `q[0]` to `q[3]`, and `tc` |
+
+`y[e]` is the LUT of element e if `COMB[e]` = 1, else its flip-flop. As a source, element e is `y[e]` if e is of the first level and who looks is of the
+second level or a control. In any other case it is the flip-flop.
+
+**Inputs of an element.** Input i (0 to 3) of element e has a selector v of four bits. With d = e div 4, and lists that keep the order of the text:
+
+| v | Source |
+|---|---|
+| 2h and 2h + 1, for h = 0 to 3 | The entries of group h at positions (i - h·d) mod 4 and (i - h·d - 1) mod 4, the lower position first |
+| 8 to 13 | The six entries of T at the positions t with (t + e) mod 4 = i |
+| 14, 15 | With A = the six entries of T where (t + e) mod 4 = (i + 2) mod 4: A[2d mod 6] and A[(2d + 1) mod 6] |
+
+Groups: 0 = {0, 1, 17, 18}, 1 = {4, 5, 6, 7}, 2 = {8, 9, 13, 14}, 3 = {2, 3, 15, 16}.
+T = {counter `q[0]` to `q[3]`, `tc`, `crc_msb`, `rx_hunt`, `rx_last`, elements 0 to 15}.
+
+**Flip-flop.** While `FABEN` is 0 it becomes 0. Else, if `CE[e]` = 0 or the control `ce` is 1, it takes the LUT. The table is read at the address {input 3, 2, 1, 0}.
+
+**Outputs.** In this order: `line[3:0] rx_bit rx_valid tx_stall restart ev[1:0] crc_bit crc_valid rx_cut`, bit 0 of each first, are outputs 0 to 12. Selector 0 is the constant 0.
+Selectors 1 to 7 of output j are `y` of the elements (j + a) mod 16 in increasing order, with a in {0, 1, 3, 5, 9, 10, 12}. `rx_bit` also has 8 = `pin_q[0]` and 9 = `pin_q[1]`,
+and gives 0 from 10 to 15. The four lines have an inversion bit after the selector. All outputs are 0 while `FABEN` is 0.
+
+**Controls.** Each has a selector of four bits and an inversion bit. 0 is the constant 0. For `count` and `ce`, 1 to 4 are `tx_end tx_act rx_mid rx_end`. For
+`clear`, `pin[0] tx_bit tx_act pin_q[0]`. For the three, 5 to 15 are elements 0 to 10.
+
+**Counter.** `tc` = (q == `LIMIT`). In each clock, the first that applies:
+
+1. `FABEN` = 0, or `clear` and (`count` or not `CLRCNT`): q = 0.
+2. `count` and not `tc`: q = q + 1.
+3. `count` and `tc`: q = 0, or it stays if `SAT`.
+
+| `CFG` word | Content |
+|---|---|
+| 2e | Truth table of element e |
+| 2e + 1 | Selectors of its inputs 0 to 3, input 0 in 3:0 |
+| 32, 33 | `COMB`, `CE`, bit e for element e |
+| 34 to 36 | Outputs 0 to 11, four bits each, output 0 in 3:0 of word 34. The inversion of a line is the upper bit of its four |
+| 37 | 2:0 output 12. 7:4 `LIMIT`. 8 `SAT`. 9 `CLRCNT` |
+| 38 | 4:0 `count`. 9:5 `clear`. 14:10 `ce`. The inversion is the upper bit of the five |
+
+Bits that are not described do not exist: 609 of the 624 do.
 
 ## 11. Pin matrix
 
@@ -449,7 +499,6 @@ and line. Definitions from outside (`-D`, `--pin`) replace those of the source.
 
 | Point | Who closes it |
 |---|---|
-| `N_LUT`, structure and configuration format of the eFPGA, and its list of signals | Study in `prototype/fabric_study/` |
 | `N_CLUSTER`: 1 or 2 | Layout trials |
 | Configuration bits: flip-flop, latch with registered gate, or own cell | Layout trials and study in `phys/cells/` |
 

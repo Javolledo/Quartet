@@ -7,7 +7,7 @@
 // ----------------------------------------------------------------------------
 module lu #(
    parameter int unsigned N_LUT = 16,
-   parameter int unsigned N_CFG = 35               // configuration words of the eFPGA
+   parameter int unsigned N_CFG = 39               // configuration words of the eFPGA
 ) (
    input  logic                      clk,
    input  logic                      rst_n,

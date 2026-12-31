@@ -7,7 +7,7 @@
 // Latency   : rdata_o, none. Register and configuration writes count from the next clock.
 // ----------------------------------------------------------------------------
 module lu_regs #(
-   parameter int unsigned N_CFG = 35               // configuration words of the eFPGA
+   parameter int unsigned N_CFG = 39               // configuration words of the eFPGA
 ) (
    input  logic                  clk,
    input  logic                  rst_n,
