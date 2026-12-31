@@ -60,6 +60,8 @@ python3 -m venv .venv
 CHIP=rtl .venv/bin/python -B verif/bench/run.py examples/spi     # on the RTL
 ```
 
+With the chip on the demo board, start with [the first hour](sw/demo_board): a self-test that goes from the host port to the eFPGAs and says what fails.
+
 To write your own protocol, read [Programming the chip](sw/README.md) (threads), [From Verilog to pins](sw/FABRIC.md) (eFPGA) and [A protocol test from an empty folder](verif/bench/README.md).
 
 ## How it was checked
