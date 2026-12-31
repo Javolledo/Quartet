@@ -10,7 +10,8 @@ program in Verilog. It is made for the 8x4 tile of [Tiny Tapeout](https://tinyta
 - **The line code is Verilog, not a program.** Manchester, NRZI, bit stuffing or a code that you invent today take a few LUTs, with a decision in every clock. A compiler turns the Verilog into 39 words and
   proves, for every input, that the chip with those words does the same. No design can be too slow for the eFPGA or have a loop: its structure does not allow it.
 - **Every program keeps its time.** Eight threads take turns that never change, and a pin can move in an exact clock decided before. What one thread does never delays another.
-- **One chip is a whole board.** Each protocol lives in a group with its own threads, pins, memory and eFPGA. One of them can be replaced while the others keep running, and they do not notice.
+- **One chip is a whole board.** Each protocol lives in a group with its own threads, pins, memory and eFPGA. One of them can be replaced while the others keep running, and they do not notice: this is
+  [proved](verif/isolation) on the RTL of the whole chip.
 
 [Architecture](docs/architecture.md) explains the parts and the reasons, also against the PIO of the Raspberry Pi and the PRU of TI. [Specification](docs/spec.md) is the exact behaviour, with the
 instruction set.
@@ -31,6 +32,8 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [1-Wire](examples/onewire) | Controller, standard and overdrive | 82 kbit/s | 1, 1, 7 |
 | [PS/2](examples/ps2) | Computer or keyboard | 83 kHz | 1, 0, 0 |
 | [LIN](examples/lin) | Commander or responder | 20 kbit/s, tried up to 400 | 1, 0, 0 |
+| [CAN](examples/can) | Controller, standard and extended frames, with arbitration, acknowledge, error counters and bus-off | 21 kbit/s to 1 Mbit/s | 1, 1, 16 |
+| [10BASE-T](examples/eth10) | Ethernet port, with link pulses and CRC | 10 Mbit/s | 1, 1, 7 |
 
 The chip has 8 threads and 4 line units.
 
@@ -49,7 +52,7 @@ To write your own protocol, read [Programming the chip](sw/README.md) (threads),
 
 ## How it was checked
 
-The RTL and a model in C++, written by different authors from the same text, are compared in every clock: 160 million clocks in a minute, without a difference. Each function of the eFPGA comes with a proof.
+The RTL and a model in C++, written by different authors from the same text, are compared in every clock: 160 million clocks in a minute, without a difference. Each function of the eFPGA comes with a proof, and another one shows that no group can disturb its neighbours.
 Each protocol talks to a device that somebody else wrote from the standard. And each of these checks is tested with errors planted on purpose. [How the chip was verified](docs/verification.md) has the
 details, the faults that were found, what is not checked, and how AI was used.
 

@@ -2,10 +2,10 @@
 
 Three rules guided all of it:
 
-1. **Nobody checks their own work.** The specification, the RTL, the model, the devices and the programs were written by different authors, most of them AI models of three companies (section 7).
+1. **Nobody checks their own work.** The specification, the RTL, the model, the devices and the programs were written by different authors, most of them AI models of three companies (section 8).
    Each one worked from the [specification](spec.md), without looking at what the others wrote.
 2. **Every check has to be able to fail.** Next to each check there is an error planted on purpose that it has to catch. A check that never failed proves nothing.
-3. **What was not checked is written down** (section 6).
+3. **What was not checked is written down** (section 7).
 
 ## 1. The layers
 
@@ -15,6 +15,7 @@ Three rules guided all of it:
 | Lint | Is the RTL plain and without surprises? | Verilator, Icarus and Yosys, no warning allowed | `verif/lint.sh` |
 | Lockstep | Does the RTL do what the specification says, in every clock? | A second implementation in C++ | `verif/lockstep/run.sh` |
 | eFPGA proof | Do these 39 words do the same as this Verilog? | SAT, for every input | `python -m quartet.fabric x.v --prove --spoil` |
+| Isolation proof | Can a protocol disturb its neighbours? | SAT, for every program and configuration | `verif/isolation/run.sh` |
 | Protocols | Does a real device understand the chip? | Device models written from the standards | `verif/bench/run.py examples/spi` |
 | Third party | Do other people read the same on the wires? | The decoders of sigrok | `verif/sigrok/judge.py --all --bad` |
 | Gates | Did synthesis and layout keep all this? | The same tests on the netlist | `verif/gates/`, `CHIP=gates` |
@@ -58,7 +59,19 @@ induction that its 13 outputs are equal to those of the Verilog in every clock a
 
 The 52 functions of [the study](../prototype/fabric_study) pass, and so does every function of `examples/`.
 
-## 5. Protocols against devices that somebody else wrote
+## 5. A proof that protocols do not disturb each other
+
+The promise of the chip is that a protocol can be replaced while the others keep running. A test can only show some cases, so this is [proved](../verif/isolation) on the RTL of the whole chip. Take two copies with the same pins, in which
+only one group is the same. Programs, data, line units and configuration of the other groups are anything, and different in each copy, and the host may load and start them. Then the threads, line units, memory
+and pins of that group are the same in both copies in every clock, for ever.
+
+- It is an induction: from any state in which the group is equal, the next one is equal too. Every flip-flop of the chip needs an owner in the statement, or the script stops.
+- It holds for one and two clusters, with latches and with flip-flops, in two minutes.
+- The assumptions are nine rows, for example that the group does not read the memory of others. Without any one of them the proof fails, so none is there for nothing. And they do not contradict each other: a real run from
+  reset, loaded through the pins of the host, fulfils them for 399 clocks while the others attack.
+- 22 copies of the RTL with one permission check less, one turn that depends on another thread or one register shared by two are all caught.
+
+## 6. Protocols against devices that somebody else wrote
 
 Models of UART, LIN, I2C, 1-Wire, PS/2, SPI, JTAG, SWD, CAN, USB and 10BASE-T devices are in [`verif/devices`](../verif/devices). Each one was written from the public standard and the data sheet of a real part, by an author
 who did not know the chip, and was reviewed by a third one. A **checker** listens to the wires and reports every limit that is broken, with the paragraph of the standard. It has a negative test for each rule. To see if these
@@ -74,16 +87,20 @@ Each protocol of [`examples/`](../examples) then passes five kinds of tests:
 
 They run on the C++ model, which is fast, and the first and the last kind also on the RTL. The model starts with random memories when `QUARTET_SEED` is set, because a real SRAM does.
 
-**A third party.** We wrote both ends of these wires. So the decoders of [sigrok](https://sigrok.org), written by other people for real logic analysers, read the same wires and have to find the same bytes.
+**A third party.** We wrote both ends of these wires. So the decoders of [sigrok](https://sigrok.org), written by other people for real logic analysers, read the same wires, and their list has to be exactly the
+one of the test: the same bytes, in the same order, and nothing else. A run with one wrong bit has to be noticed, for every protocol.
 
-## 6. What is not checked
+**An assumption that hid mistakes.** At first a transfer of the host took 7 clocks on the model. On the wire it takes 360 at 8 MHz. Every test passed. With the true time seven of them failed: two promised more Ethernet
+frames per second than the host can fetch, and the others needed a host that answers at once. The model now takes the same time as the pins, and one test measures it.
+
+## 7. What is not checked
 
 - No silicon and no FPGA board: everything here is simulation and proof.
 - The devices are models. Real parts have habits that no data sheet mentions.
 - The free simulators ignore the timing checks of the cells. A netlist that passes in Icarus can still have a setup violation of 0.8 ns: we tried.
 - Static timing analysis covers the inside of the chip. The multiplexer and the pads of Tiny Tapeout add a delay that nobody has measured yet in this process.
 
-## 7. Who did what
+## 8. Who did what
 
 The project was made by one engineer and several AI models in parallel. The engineer chose the goal and the direction, asked for the rules above and took the decisions. The models wrote the code, the tests and most of the text.
 So that no model confirms its own mistakes, the work crosses from one to another:
@@ -98,6 +115,7 @@ So that no model confirms its own mistakes, the work crosses from one to another
 | Devices: UART, LIN, I2C, 1-Wire, PS/2 | Gemini 4 Neon | Claude Opus 5.6 |
 | Devices: SPI, JTAG, SWD, CAN, USB, 10BASE-T | GPT-6.3 Astra | Gemini 4 Neon. USB and 10BASE-T only in part |
 | Compiler of the eFPGA | Claude Opus 5.6, GPT-6.3 Astra | A proof for each result |
+| Isolation proof | Claude Opus 5.6 | 22 broken copies, and every assumption shown to be needed |
 | Programs of `examples/` | An author who did not write the device | sigrok, and the review of another model |
 | Layout | Claude Opus 5.6 and Sonnet 5.6 | Precheck of Tiny Tapeout, LVS, netlist simulation |
 

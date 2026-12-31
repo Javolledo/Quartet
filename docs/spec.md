@@ -184,7 +184,10 @@ groups, and in words of program memory that group g does not fetch. In every clo
 - group g reads nothing of the others: neither their memory and line units, nor lines of their units, nor system registers other than `TIMEL`,
   `TIMEH` and `PINS`;
 - nobody outside raises its mailbox flags, which is certain while its mailboxes are closed;
-- the host does nothing.
+- `GROUP`, `MEMGRP` and the words `PINn` of the pins of group g are the same in both and do not change;
+- the host does nothing, or only loads, starts and stops the other groups.
+
+[`verif/isolation/`](../verif/isolation) proves it on the RTL.
 
 ## 7. System registers
 
@@ -341,7 +344,8 @@ and `DIV - 1` wraps, so `DIV` = 0 is 4096 clocks.
 - **Configuration registers.** `DIV`, `MID`, `SYNC`, `PSEL`, `POLY`, `SEED` and `CFG` of a line unit take one word every two clocks. A write to one of them in
   the clock right after one that was taken is lost and raises `ERR2[2 + u]`. One thread alone never writes that fast.
 - **Size of a received word.** It is the `RXNB` that `CTRL` had at the first bit of the word. After `RXF` a thread has the time of one bit to change it.
-- **`rx_cut`** ends a word early: with the bit of this clock if `rx_valid`, without it if not. Without any bit it does nothing.
+- **`rx_cut`** ends a word early: with the bit of this clock if `rx_valid`, without it if not. Without any bit it does nothing. The short word can come one bit after the
+  full one before it. A thread that needs longer than that to read `RXD` loses one of them, and only `ERR2[u]` tells.
 - **`TXSYNC`** makes the transmitter follow the receive bit timer, for a bus where everybody shares the bit time, such as CAN.
 - **`ALIGN`** is for protocols with an external clock. `restart` then ends a transfer: both directions drop what they have and begin again with a whole
   word. This is not an error. The first word of the next transfer has to be written after that.
@@ -445,7 +449,8 @@ different pins are performed.
 - A line is 0 for a pin of another cluster or group than its line unit (section 6), and in a cluster that does not exist.
 - After reset every level and every enable is 0. The enable of `uo_out` pins does nothing.
 
-So an open-drain pin is released from the start if the host writes its word with bit 10 at 1. Turn on the eFPGA before giving a pin to one of its lines.
+So an open-drain pin is released from the start if the host writes its word with bit 10 at 1. Turn on the eFPGA before giving a pin to one of its lines. A line
+that has to be high before the host has written anything, such as the input of a CAN transceiver, belongs on a `uio` pin with a pull-up: `uo_out` is low after reset.
 
 ## 12. Host port
 
