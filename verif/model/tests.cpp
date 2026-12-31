@@ -568,6 +568,19 @@ static void prepare(Model &m,U seed) {
     }
     for (unsigned i=0;i<14;i++) m.pin[i]=(i%m.clusters)<<2;
 }
+static void power_up() {
+    // The same seed gives the same words, in every memory of both clusters, and registers are untouched.
+    q_model *a=q_create(2,16,39), *b=q_create(2,16,39);
+    q_scramble(a,7); q_scramble(b,7);
+    U x=0,y=0,different=0;
+    for (const char *path : {"c0.data0","c0.data1023","c1.data5","c0.prog9","c1.prog1023"}) {
+        EQ(q_read(a,path,&x),1); EQ(q_read(b,path,&y),1); EQ(x,y); different|=x;
+    }
+    EQ(different!=0,true);
+    EQ(q_read(a,"c0.t0.r0",&x),1); EQ(x,0u);
+    q_destroy(a); q_destroy(b);
+}
+
 static void random_tests() {
     for (U seed=0;seed<32;seed++) {
         Model m(2);
@@ -606,7 +619,7 @@ int main(int argc,char **argv) {
     crc(16,0x8005,0xffff,true,0xb4c8);
     crc(5,5,31,true,0x19);
     crc(15,0x4599,0,false,0x059e);
-    fabric(); conflicts(); version_one(); api(); random_tests();
+    fabric(); conflicts(); version_one(); api(); power_up(); random_tests();
     std::printf("PASS %u checks\n",checks);
     if (argc>1) for (unsigned n:{1,2}) bench(n,std::strtoul(argv[1],nullptr,10));
 }

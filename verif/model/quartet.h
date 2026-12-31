@@ -23,6 +23,8 @@ typedef struct {
 q_model *q_create(unsigned clusters, unsigned luts, unsigned cfg_words);
 void q_destroy(q_model *);
 void q_reset(q_model *);
+/* Random words in the program and data memories, as at power-up. */
+void q_scramble(q_model *, uint32_t seed);
 int q_attach(q_model *, unsigned cluster, unsigned unit, q_fabric, void *ctx);
 /* Mutable borrowed contexts need a deep copy policy for checkpoints.
    clone returns null on allocation failure. copy and drop must not throw. */

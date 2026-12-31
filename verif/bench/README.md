@@ -50,6 +50,7 @@ async def send_zero(dut):
   Call `chip.pull("uio1", rise_ns=20)` before entering the context. Timeouts use ns.
 - The chip defaults to 60 MHz. Set `hz`, `ppm`, `host_hz` or `clusters` in the constructor.
   Model-only `aperture_ps=100, seed=7` lets samples within 100 ps of an edge move by one clock.
+- `QUARTET_SEED=7` fills the memories of the model with random words, as at power-up. No program may count on zeros.
 - Await `read(cluster, address)`, `read(cluster, address, count)`, `write(cluster, address, word_or_list)`,
   `stop(thread)`, `start(thread)` and `wait_irq(timeout_ns)` on the chip. For replacement, copy the board,
   drop and add threads, then call `load` again. Pass assemblies keyed by thread or (cluster, thread)

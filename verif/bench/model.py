@@ -17,7 +17,7 @@ def library(path):
         ("q_read", c_int, ptr, c_char_p, ptr),
         ("q_create", ptr, u, u, u), ("q_destroy", None, ptr),
         ("q_attach_stateful", c_int, ptr, u, u, ptr, ptr, Ops),
-        ("engine_new", ptr, ptr), ("engine_free", None, ptr),
+        ("q_scramble", None, ptr, u), ("engine_new", ptr, ptr), ("engine_free", None, ptr),
         ("request", None, ptr, u, u), ("change", None, ptr, u, u, u),
         ("predict", u, ptr, u, c_char_p, u, u), ("commit_span", c_uint64, ptr, u),
         ("history", None, ptr, c_uint64, ptr),
@@ -38,6 +38,8 @@ class Model:
         self.handle = lib.q_create(chip.clusters, chip.luts, chip.cfg_words)
         if not self.handle:
             raise ValueError("invalid chip size")
+        if seed := int(os.getenv("QUARTET_SEED", 0)):
+            lib.q_scramble(self.handle, seed)
         self.contexts = []
         self.engine = lib.engine_new(self.handle)
         used = {(cluster, unit) for cluster, unit, _ in fabrics}

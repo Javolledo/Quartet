@@ -3,6 +3,7 @@
 #include <string_view>
 #include <charconv>
 #include <new>
+#include <random>
 
 namespace quartet {
 namespace {
@@ -642,6 +643,14 @@ q_model *q_create(unsigned n,unsigned l,unsigned w) {
 }
 void q_destroy(q_model *m) { delete m; }
 void q_reset(q_model *m) { if (m) m->reset(); }
+void q_scramble(q_model *m,uint32_t seed) {
+    if (!m) return;
+    std::mt19937 rng(seed);
+    for (unsigned j=0;j<m->clusters;j++) {
+        for (uint16_t &word : m->c[j].prog) word=uint16_t(rng());
+        for (uint16_t &word : m->c[j].data) word=uint16_t(rng());
+    }
+}
 int q_attach(q_model *m,unsigned j,unsigned i,q_fabric fn,void *ctx) {
     if (!m || j>=m->clusters || i>=2) return 0;
     ++m->generation;
