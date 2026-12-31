@@ -391,7 +391,7 @@ T = {counter `q[0]` to `q[3]`, `tc`, `crc_msb`, `rx_hunt`, `rx_last`, elements 0
 **Flip-flop.** While `FABEN` is 0 it becomes 0. Else, if `CE[e]` = 0 or the control `ce` is 1, it takes the LUT. The table is read at the address {input 3, 2, 1, 0}.
 
 **Outputs.** In this order: `line[3:0] rx_bit rx_valid tx_stall restart ev[1:0] crc_bit crc_valid rx_cut`, bit 0 of each first, are outputs 0 to 12. Selector 0 is the constant 0.
-Selectors 1 to 7 of output j are `y` of the elements (j + a) mod 16 in increasing order, with a in {0, 1, 3, 5, 9, 10, 12}. `rx_bit` also has 8 = `pin_q[0]` and 9 = `pin_q[1]`,
+Selectors 1 to 7 of output j are `y` of the elements (j + a) mod 16, with a in {0, 1, 3, 5, 9, 10, 12}, from the lowest element number to the highest. `rx_bit` also has 8 = `pin_q[0]` and 9 = `pin_q[1]`,
 and gives 0 from 10 to 15. The four lines have an inversion bit after the selector. All outputs are 0 while `FABEN` is 0.
 
 **Controls.** Each has a selector of four bits and an inversion bit. 0 is the constant 0. For `count` and `ce`, 1 to 4 are `tx_end tx_act rx_mid rx_end`. For
@@ -408,7 +408,7 @@ and gives 0 from 10 to 15. The four lines have an inversion bit after the select
 | 2e | Truth table of element e |
 | 2e + 1 | Selectors of its inputs 0 to 3, input 0 in 3:0 |
 | 32, 33 | `COMB`, `CE`, bit e for element e |
-| 34 to 36 | Outputs 0 to 11, four bits each, output 0 in 3:0 of word 34. The inversion of a line is the upper bit of its four |
+| 34 to 36 | Outputs 0 to 11, four bits each, output 0 in 3:0 of word 34. The selector of `rx_bit` has the four bits, the others the lower three. The upper bit is the inversion in the lines, and does not exist in the rest |
 | 37 | 2:0 output 12. 7:4 `LIMIT`. 8 `SAT`. 9 `CLRCNT` |
 | 38 | 4:0 `count`. 9:5 `clear`. 14:10 `ce`. The inversion is the upper bit of the five |
 
