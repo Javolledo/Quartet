@@ -38,6 +38,8 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [SPI](examples/spi_target) | A sensor with 64 registers | 3 MHz | 2, 1, 11 |
 | [SPI](examples/spi_flash) | The boot flash of a microcontroller, 1,984 bytes | 1.7 MHz, fast read 5.6 MHz | 1, 1, 14 |
 | [SPI](examples/spi_tap) | In the middle of the wire between a controller and its flash: changes bytes on the fly, keeps a log, and gives a trigger in an exact clock | 4.2 MHz, or 8.8 when it only listens | 2, 1, 16 |
+| [I2C](examples/i2c) | Controller, with stretching, lost arbitration and a memory driver | 100 kbit/s, 400 kbit/s, 1 Mbit/s | 1, 0, 0 |
+| [I2C](examples/i2c) | A sensor with 256 registers | 475 kbit/s, or 1.3 Mbit/s with a line unit | 1, 0, 0 or 1, 1, 10 |
 | [USB](examples/usb) | A keyboard, low speed. The chip answers the computer alone | 1.5 Mbit/s | 1, 1, 16 |
 | [USB](examples/usb_full) | A serial port, full speed, 64-byte packets in both directions. Needs no driver | 12 Mbit/s, 824 kB/s to the chip and 854 from it | 3, 2, 15 + 9 |
 | [JTAG](examples/jtag) | Controller, chains of several devices | 15 MHz | 1, 1, 7 |
