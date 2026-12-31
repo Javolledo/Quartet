@@ -6,6 +6,7 @@ from pathlib import Path
 import random
 
 import cocotb
+from cocotb.task import bridge, resume
 from cocotb.triggers import Lock, Timer, ValueChange, with_timeout
 from common import Report, delay, pin, set_wire, settle
 from quartet import isa, link
@@ -26,6 +27,7 @@ class Rules(Report):
 class Spi:
     def __init__(self, chip, hz):
         self.cs, self.sck, self.mosi, self.irq, self.miso = chip.host_pins
+        self.raw_miso = chip.dut.miso
         self.half = round(5e11 / hz)
         if self.half < 3 * chip.period:
             raise ValueError("host clock violates section 12")
@@ -44,6 +46,9 @@ class Spi:
                 await Timer(self.half, "ps")
                 self.sck.drive(1)
                 if read and index >= 4:
+                    if str(self.raw_miso.value) not in "01":
+                        address = ((frame[0] << 8 | frame[1]) + (index - 4) // 2) & 0xFFF
+                        raise AssertionError(f"the host reads an unknown bit at address 0x{address:03x}: nobody wrote it")
                     answer = (answer << 1) | self.miso.read()
                 await Timer(self.half, "ps")
                 self.sck.drive(0)
@@ -180,6 +185,17 @@ class Chip:
     async def write(self, cluster, address, data):
         await self._frame(link.write_frame(cluster, address, [data] if isinstance(data, int) else data))
 
+    async def host(self, function, *args):
+        """Runs blocking code of the host computer, the same as with the real chip: function(link, *args).
+
+        Its reads and writes take simulated time. Between them the simulation stands still, so waiting means reading."""
+        return await bridge(function)(link.Link(resume(self._bytes)), *args)
+
+    async def _bytes(self, frame):
+        """The transport of quartet.link: as many bytes back as it sends. What it does not mean comes back as zeros."""
+        words = await self._frame(bytes(frame))
+        return bytes(4) + link.to_bytes(words) if words and not frame[0] & 128 else bytes(len(frame))
+
     async def wait_irq(self, timeout_ns=1_000_000):
         if not await self.host_pins[3].wait_level(1, timeout_ns):
             raise AssertionError("IRQ timeout")
@@ -202,11 +218,6 @@ class Chip:
 
     async def load(self, board, sources=None, *, restart=()):
         """Async equivalent of Plan.apply. Subsequent loads use the previous board."""
-        # Section 12 starts the following read before CS rises. Give the
-        # unused lookahead word a known value through the real host, before
-        # loading any program. Never initialize the result under test.
-        if self.hardware and self.board is None and os.getenv("LOOKAHEAD_WORD"):
-            await self.write(0, int(os.environ["LOOKAHEAD_WORD"]), 0)
         plan = board.plan(previous=self.board, restart=restart)
         if await self.read(isa.CHIP, isa.CHIP_ID) != isa.ID_VALUE:
             raise AssertionError("wrong chip ID")

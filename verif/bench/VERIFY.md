@@ -58,13 +58,9 @@ actual SPI transfers. The model omits SPI, but spaces LU writes to respect the c
 port and four-clock visibility of CFG. Both paths use the board's normal load, checksum
 and start sequence.
 
-The chip starts reading the following word before select rises (§12). With unknown SRAM,
-even an unused lookahead word can put X on MISO after the final sample. For the shipped
-examples the bench writes zero to just that extra location through SPI before loading
-the board. The locations are 6 for I²C, 2 for SPI and 0x103 for UART. It leaves the
-result locations 5, 1 and 0x102 untouched. Initialize a guard word in new tests that
-end a read burst in uninitialized SRAM. An HDL monitor fails on any unknown output level,
-enable, MISO or IRQ after reset, including data for released pins.
+The chip starts reading the following word before select rises (§12), and in SRAM that nobody wrote it is unknown. So MISO is checked only in the
+bits that the host reads: one of them unknown is an error that names the address. The other outputs (level, enable, also of released pins, and IRQ) must
+never be unknown after reset, and an HDL monitor watches them.
 
 ### User fabric
 

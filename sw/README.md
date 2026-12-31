@@ -83,7 +83,7 @@ hi|lo|z p [,t] [,pair=PIN]            z releases
 waitp p,v [,to]    tstp p,v
 sync d   at d   waitt d
 waite flags [,to] [,get]    teste flags [,get]
-signal mask   signalx mask (other cluster)   notify 0..3
+signal mask   signalx mask (other cluster)   notify mask (1, 2)
 ```
 
 - `z`,`n`: set by arithmetic and logic. `cmp`: z equal, n d<s unsigned. After `waitp tstp waite teste`, z = it did

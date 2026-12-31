@@ -56,6 +56,8 @@ async def send_zero(dut):
 - For a line unit write its Verilog in the folder and give it to the board, as in [SPI](examples/spi/spi.v):
   `board.line_unit(0, fabric=Path(__file__).with_name("spi.v"), ...)`. The [compiler](../../sw/FABRIC.md) makes the 39 words and
   the bench loads them through the host port, the same way in the model, the RTL and the netlist.
+- `await chip.host(function, *args)` runs blocking code of the host computer, `function(link, *args)`, exactly as with the real chip. Load, talk and
+  check with it, so that the simulation also tests what the user will run.
 - With no folders the runner executes [UART](examples/uart/protocol.py), [I²C](examples/i2c/protocol.py)
   and [SPI](examples/spi/protocol.py) in separate processes. `-j` caps simultaneous simulators at three
   or fewer. `--bad` makes all three examples fail deliberately. `--waves` prints each FST path.

@@ -101,6 +101,7 @@ WARNING_CASES = {
     "illegal_word": ("a: .word 0x0400\n jmp a\n", 1, "0x0400 is an illegal instruction"),
     "clock_on_data": ("a: out uio0, x4, clk=uio1\n jmp a\n", 1, "the clock wins"),
     "pair_same": ("a: hi uio0, pair=uio0\n jmp a\n", 1, "the opposite level"),
+    "empty_mask": ("a: nop\n notify 0\n jmp a\n", 2, "the operand is a mask"),
 }
 
 

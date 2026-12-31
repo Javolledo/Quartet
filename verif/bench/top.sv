@@ -36,9 +36,10 @@ module bench;
 `ifdef CHECK_X
     // Include data on released pins. Check the tile outputs, before the
     // device library turns an undriven wire into a pull-up or pull-down.
-    always @(rst_n or drive or enable or irq or miso)
-        if (rst_n === 1'b1 && ^{drive,enable,irq,miso} === 1'bx)
-            $fatal(1,"unknown output after reset: drive=%b enable=%b irq=%b miso=%b",drive,enable,irq,miso);
+    // MISO is checked by the host in the bits that it reads: the chip also reads one word ahead, that may be unknown.
+    always @(rst_n or drive or enable or irq)
+        if (rst_n === 1'b1 && ^{drive,enable,irq} === 1'bx)
+            $fatal(1,"unknown output after reset: drive=%b enable=%b irq=%b",drive,enable,irq);
 `endif
     reg [63:0] edges = 0;
     always @(posedge clk) edges <= edges + 1;

@@ -69,6 +69,7 @@ WARNINGS = {
     "unused_label": "label `{name}` is never used",
     "falls_off": "the thread can run past the end: the last instruction is not `jmp`, `jr` or `ret`",
     "empty_program": "the program has no instructions",
+    "empty_mask": "`{name} 0` does nothing: the operand is a mask, where 1 is the first {what} and 2 the second",
     "jump_outside": "`{target}` is outside the program",
     "unused_outside": "{option} {name}: the source has no such name",
     "no_such_pins": "`x4` on pins 12 to 15 moves uo6 and uo7 only; the other two do not exist and set the `deny` "
@@ -778,6 +779,8 @@ class _Assembler:
                 pin, clock = values[0], options["clk"]
                 if clock == pin or ("x4" in options and clock >> 2 == pin >> 2):
                     self.warn(line, "clock_on_data")
+            if name in ("notify", "signal", "signalx") and values[0] == 0:
+                self.warn(line, "empty_mask", name=name, what="event" if name == "notify" else "flag")
             if name in ("hi", "lo", "z") and not timed and options.get("pair") == values[0]:
                 self.warn(line, "pair_same")
         if needs_deadline is not None and not sets_deadline:
