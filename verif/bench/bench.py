@@ -207,14 +207,6 @@ class Chip:
         # loading any program. Never initialize the result under test.
         if self.hardware and self.board is None and os.getenv("LOOKAHEAD_WORD"):
             await self.write(0, int(os.environ["LOOKAHEAD_WORD"]), 0)
-        # Gate simulation uses real configuration writes, covered by SUM.
-        if os.getenv("QUARTET_IMAGES"):
-            board = board.copy()
-            for c, u, words in json.loads(os.environ["QUARTET_IMAGES"]):
-                unit = board._units[c, u]
-                if unit["cfg"] and list(unit["cfg"]) != words:
-                    raise ValueError("the board already has a different fabric image")
-                board._units[c, u] = dict(unit, cfg=words)
         plan = board.plan(previous=self.board, restart=restart)
         if await self.read(isa.CHIP, isa.CHIP_ID) != isa.ID_VALUE:
             raise AssertionError("wrong chip ID")

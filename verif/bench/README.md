@@ -53,12 +53,12 @@ async def send_zero(dut):
   `stop(thread)`, `start(thread)` and `wait_irq(timeout_ns)` on the chip. For replacement, copy the board,
   drop and add threads, then call `load` again. Pass assemblies keyed by thread or (cluster, thread)
   for source diagnostics. Model-only `await chip.until("c0.data256", 5)` sets a breakpoint.
-- For a line unit add [fabric.v](examples/spi/fabric.v), module `fabric` with all §9 ports and positive-edge
-  `clk`. Use `fabric_0_1.v` for cluster 0 unit 1. Builds are cached by content in `sim_build`.
+- For a line unit write its Verilog in the folder and give it to the board, as in [SPI](examples/spi/spi.v):
+  `board.line_unit(0, fabric=Path(__file__).with_name("spi.v"), ...)`. The [compiler](../../sw/FABRIC.md) makes the 39 words and
+  the bench loads them through the host port, the same way in the model, the RTL and the netlist.
 - With no folders the runner executes [UART](examples/uart/protocol.py), [I²C](examples/i2c/protocol.py)
   and [SPI](examples/spi/protocol.py) in separate processes. `-j` caps simultaneous simulators at three
   or fewer. `--bad` makes all three examples fail deliberately. `--waves` prints each FST path.
 
-For full RTL, set `CHIP=rtl`. Use the 1.0 user module interface including `rx_last` and `rx_cut`.
-The [hardware guide](VERIFY.md) explains the slot selection, SPI image, gate models and SRAM lookahead.
+For full RTL, set `CHIP=rtl`. The [hardware guide](VERIFY.md) explains the gate models and the SRAM lookahead.
 The [Tiny Tapeout entry point](../../test/Makefile) runs all six protocol cases and merges their reports.

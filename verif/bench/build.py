@@ -41,6 +41,14 @@ def native():
     return cached("model", [*cpp, MODEL / "model.hpp", MODEL / "quartet.h"], compile_fn) / "model.so"
 
 
+def logic():
+    """The eFPGA that reads its configuration, for every slot without Verilog of its own."""
+    sources = [HERE / "logic.cpp", HERE.parent / "lockstep/fabric.h"]
+    def compile_fn(tmp):
+        check_call([*FLAGS, sources[0], "-o", tmp / "logic.so"], cwd=tmp)
+    return cached("logic", sources, compile_fn) / "logic.so"
+
+
 def lut_metrics(mod):
     # A primary input or a flop output starts a new path.
     drivers = {c["connections"]["Y"][0]: c["connections"]["A"]

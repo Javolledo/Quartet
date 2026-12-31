@@ -40,7 +40,10 @@ class Model:
             raise ValueError("invalid chip size")
         self.contexts = []
         self.engine = lib.engine_new(self.handle)
-        for cluster, unit, path in fabrics:
+        used = {(cluster, unit) for cluster, unit, _ in fabrics}
+        configured = [(c, u, os.environ["QUARTET_LOGIC"]) for c in range(chip.clusters) for u in range(2)
+                      if (c, u) not in used and chip.cfg_words == 39 and "QUARTET_LOGIC" in os.environ]
+        for cluster, unit, path in [*fabrics, *configured]:
             fab = CDLL(path)
             fab.create.restype = c_void_p
             fab.drop.argtypes = [c_void_p]

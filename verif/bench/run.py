@@ -4,13 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
-from hardware import gate_sources, rtl_sources, slots, spi_image
+from hardware import gate_sources, rtl_sources, slots
 import shutil
 import tempfile
 from xml.etree import ElementTree
 from cocotb_tools.runner import get_runner
 from cocotb_tools.check_results import get_results
-from build import HERE, BUILD, native, fabric
+from build import HERE, BUILD, native, fabric, logic
 
 ROOT = HERE.parents[1]
 DEV = HERE.parent / "devices"
@@ -40,6 +40,7 @@ def main():
     defines = {}
     if chip == "model":
         env["QUARTET_MODEL"] = str(native())
+        env["QUARTET_LOGIC"] = str(logic())
     else:
         defines["HARDWARE"] = 1
         if args.smoke:
@@ -70,8 +71,8 @@ def run_tests(args, chip, env, sources, defines, run):
     def compile_top(dest, fabrics):
         extra, flags = [], defines.copy()
         if chip == "rtl" and not args.smoke:
-            extra = rtl_sources({} if os.getenv("REAL_FABRIC") else fabrics, dest)
-            if fabrics and not os.getenv("REAL_FABRIC"):
+            extra = rtl_sources(fabrics, dest)
+            if fabrics:
                 flags["USER_SLOTS"] = 1
         get_runner("icarus").build(sources=extra + sources, hdl_toplevel="bench", build_dir=dest,
                                    includes=[dest], defines=flags, waves=args.waves, timescale=("1ns", "1ps"))
@@ -96,8 +97,9 @@ def run_tests(args, chip, env, sources, defines, run):
         job["QUARTET_PATH"] = os.pathsep.join(map(str, (folder, HERE, DEV, ROOT / "sw")))
         if chip == "model":
             job["QUARTET_FABRICS"] = json.dumps([(c,u,str(fabric(path))) for (c,u),path in fabrics.items()])
-        elif not args.smoke and (chip == "gates" or os.getenv("REAL_FABRIC")):
-            job["QUARTET_IMAGES"] = json.dumps([(c,u,spi_image(path)) for (c,u),path in fabrics.items()])
+        elif chip == "gates" and fabrics:
+            parser_error = f"{folder.name}: a netlist has its own eFPGA. Give the Verilog to the board with fabric="
+            raise SystemExit(parser_error)
         jobs.append((job, dest, build_dir))
 
     def test(pair):

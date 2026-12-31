@@ -1,5 +1,4 @@
 """Icarus sources for the full tile, per-slot user fabrics and IHP gates."""
-import hashlib
 import re
 from pathlib import Path
 
@@ -75,24 +74,3 @@ def gate_sources(root, pdk, netlist):
     return [*sorted(std.glob(prefix+"_udp.v")), std / (prefix+"_stdcell.v"),
             ram / "RM_IHPSG13_1P_core_behavioral_bm_bist.v",
             ram / "RM_IHPSG13_1P_1024x16_c2_bm_bist.v", netlist]
-
-
-def spi_image(path):
-    # Hand placement of examples/spi/fabric.v per section 10. Refuse to
-    # silently test a stale bitstream when the user circuit changes.
-    digest = hashlib.sha256(path.read_text().encode()).hexdigest()
-    if digest != "d8638015a2fc88ad9084ad6325c389e5f92f55c1298935ea9c64a19ea1e9aa7b":
-        raise ValueError(f"{path.name}: no matching gate image. Supply the real CFG through Board instead.")
-    cfg = [0]*39
-    cfg[:12] = [
-        0xaaaa, 0x0002,  # e0 = tx_bit
-        0x0f00, 0x3300,  # e1 = tx_act & !tx_half
-        0xf000, 0x3300,  # e2.Q = registered tx_act & tx_half
-        0xcccc, 0x00a0,  # e3.Q = registered e2.Q
-        0xaaaa, 0x0000,  # e4 = pin 0
-        0x00aa, 0xa00a,  # e5 = e3.Q & !e2.Q
-    ]
-    cfg[32] = 0x33
-    cfg[34] = 0x11
-    cfg[35] = 0x22
-    return cfg

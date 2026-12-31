@@ -48,7 +48,6 @@ Run the examples from the root with the project Python environment.
 
 ```sh
 CHIP=rtl .venv/bin/python -B verif/bench/run.py
-CHIP=rtl REAL_FABRIC=1 .venv/bin/python -B verif/bench/run.py verif/bench/examples/spi
 make -C test
 make -C test GATES=yes
 ```
@@ -69,23 +68,12 @@ enable, MISO or IRQ after reset, including data for released pins.
 
 ### User fabric
 
-The model uses a CXXRTL callback with the 17 inputs and 13 outputs of §10. Yosys flattens
-the module and exposes D and Q as explicit checkpoint state. The callback computes outputs
-from the old state and then advances. While disabled its outputs and state are zero.
+The board gives the Verilog of each line unit to the compiler of `sw/`, and loads the 39 words with the rest of the plan. In the RTL and the netlist
+they go through the host port into the real eFPGA. In the model, [logic.cpp](logic.cpp) evaluates them with the eFPGA of `verif/lockstep/fabric.h`, written
+from the text by another author than the RTL and compared with it clock by clock.
 
-A folder with user Verilog gets its own RTL build. The generated lu_fabric stand-in
-selects each module by cluster and unit at elaboration. Unassigned slots return zero.
-Both inputs and outputs are masked when disabled. User Verilog has no reset port, so
-arbitrary private state need not clear just from clocking zeros. Use the real fabric
-when reset behaviour of such state matters. Without a fabric file, RTL uses the full
-design and a board may supply CFG directly.
-
-Gate simulation always uses the synthesized eFPGA. [hardware.py](hardware.py) has a
-hand-placed 39-word image for the supplied SPI example. The bench adds it to a copy of
-the board plan and programs it over SPI. A source digest rejects changed circuits
-instead of exercising the wrong image. REAL_FABRIC=1 uses that path on RTL too.
-Other gate tests should provide their own CFG through the board and omit fabric files.
-This is one verified placement, not a general Verilog mapper.
+A folder with a file called `fabric.v` or `fabric_CLUSTER_UNIT.v`, with all the ports of section 9, replaces the eFPGA by that Verilog, without the compiler. The model
+runs it with CXXRTL and the RTL with a generated stand-in. This is for tests of the bench itself, and does not work with a netlist.
 
 Only --smoke uses the small port fixtures. The tile and power fixtures exercise a
 two-word write and a two-word read at 62.5 ns half-periods, including dummy data.

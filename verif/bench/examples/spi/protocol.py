@@ -13,7 +13,7 @@ def setup(bad):
     program = assemble_file(Path(__file__).with_name("send.s"), defines={"N": 7 if bad else 8})
     board = Board()
     board.thread(0, program)
-    board.line_unit(0, div=4, mid=2, ctrl=0x785, psel=0xfff8)
+    board.line_unit(0, fabric=Path(__file__).with_name("spi.v"), div=4, mid=2, ctrl=0x785, psel=0xfff8)
     board.pin("uio0", idle=1)
     board.pin("uio1", line=(0, 1), enable="always")
     board.pin("uio2", line=(0, 0), enable="always")
