@@ -37,6 +37,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [SPI](examples/spi) | Controller, modes 0 to 3, words of 8 to 32 bits. Reads and programs a flash memory | 30 MHz | 1, 1, 6 |
 | [SPI](examples/spi_target) | A sensor with 64 registers | 3 MHz | 2, 1, 11 |
 | [SPI](examples/spi_flash) | The boot flash of a microcontroller, 1,984 bytes | 1.7 MHz, fast read 5.6 MHz | 1, 1, 14 |
+| [SPI](examples/spi_tap) | In the middle of the wire between a controller and its flash: changes bytes on the fly, keeps a log, and gives a trigger in an exact clock | 4.2 MHz, or 8.8 when it only listens | 2, 1, 16 |
 | [USB](examples/usb) | A keyboard, low speed. The chip answers the computer alone | 1.5 Mbit/s | 1, 1, 16 |
 | [USB](examples/usb_full) | A serial port, full speed, 64-byte packets in both directions. Needs no driver | 12 Mbit/s, 824 kB/s to the chip and 854 from it | 3, 2, 15 + 9 |
 | [JTAG](examples/jtag) | Controller, chains of several devices | 15 MHz | 1, 1, 7 |

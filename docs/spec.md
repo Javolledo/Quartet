@@ -253,7 +253,7 @@ Offsets from the base of the unit:
 | 0 | `TXD` | W | Next word to send. Takes the current `TXC` with it |
 | 1 | `TXC` | W | 3:0 bits of the word minus one. 7:4 `tag`, four bits for the eFPGA. 8 send the CRC instead of the data. 9 which half of the CRC. 10 `MORE`: another word has to follow without a gap |
 | 2 | `RXD` | R | Last word received. The bits above the word are 0 |
-| 3 | `RXS` | R | Receive shift register as it is now |
+| 3 | `RXS` | R | Receive shift register as it is now. It goes on moving with each new bit, also after `RXF` |
 | 4 | `STAT` | R | 0 sending. 1 buffer full. 2 looking for the start pattern. 3 the word in `RXD` has not been read. 5:4 the outputs `ev` now. 11:8 bits received of the next word. 15:12 bits of the word in `RXD` minus one |
 | 5 | `CTRL` | W | 0 `TXEN`. 1 `RXEN`. 2 `MSB` first. 3 `HUNT`. 4 `CRCSYNC`. 5 `CRCINV`. 6 `ALIGN`. 7 `FABEN`. 11:8 `RXNB`, bits per received word minus one. 12 `TXSYNC` |
 | 6 | `DIV` | W | 11:0 clocks per bit |
