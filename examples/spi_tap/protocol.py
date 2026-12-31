@@ -31,15 +31,6 @@ loop:   ld    r0, [0]
 """
 
 
-class FastFlash(Flash):
-    """The flash of the devices, with 0Bh: one byte without meaning before the data."""
-
-    def next_word(self, words):
-        if words and words[0] == 0x0B and not self.busy:
-            return super().next_word([3, *words[1:4], *words[5:]]) if len(words) >= 5 else None
-        return super().next_word(words)
-
-
 def controller_side(period):
     """What the controller sees: the flash plus the chip. The first new byte of a read may use all of the half period."""
     return replace(W25Q64, output=period / 2, earliest=1.5, disable=3 * CLOCK + 8, idle=500)
@@ -66,7 +57,7 @@ async def wired(dut, *, period=300, mode=0, pages=2, ppm=0, controller_ppm=0, cu
         controller = Controller(near, Timebase(ppm=controller_ppm), fmt, period=period, lead=period / 2, lag=period / 2, idle=idle)
         await delay(100)
         await chip.load(board, sources)
-        flash = FastFlash(far, Timebase(), fmt=fmt, delay=flash_delay, disable=3, program_ns=20_000)
+        flash = Flash(far, Timebase(), fmt=fmt, delay=flash_delay, disable=3, program_ns=20_000)
         for i in range(0x1000):
             flash.mem[i] = r.randrange(256)
         near_checker = Checker(near, chip.report, fmt, controller_side(period) if cut else W25Q64)
