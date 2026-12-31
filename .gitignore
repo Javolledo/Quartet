@@ -8,3 +8,5 @@ results.xml
 runs/
 .DS_Store
 .local/
+phys/tools/
+phys/runs/
