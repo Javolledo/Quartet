@@ -120,12 +120,13 @@ Data and clock carry enable 1. `r6` shifts when the instruction executes, also i
 ### Timed actions
 
 `t` = 1 in `out`, `hi`, `lo` and `z` asks for the exact clock of the deadline, not the clock of the instruction. Then `q`, `c` and `x`
-do not count: a timed action moves one pin.
+do not count: a timed action moves one pin, and `out` shifts one bit.
 
 - If `D < 0` it becomes the pending action. It is performed in the clock in which `TIME[15:0]` equals the deadline.
 - If `D = 0` it is performed in this clock.
 - If `D > 0` it is performed in this clock and the error flag `late` is set.
-- If the deadline is stale, the same as `D > 0`, whatever `D` is.
+- If the deadline is stale, the same as `D > 0`, whatever `D` is. A `waitt` that finds it stale leaves it stale: a program that was late for so long has to
+  start again with `sync` or `at`.
 - If there was already a pending action that is not performed in this very clock, the new one replaces it and the error flag
   `lost` is set. `sync` and `at` do the same: they drop such an action and set `lost`. No other instruction touches a pending action.
 
@@ -230,7 +231,7 @@ A flag stays raised until its only consumer clears it. It does not count: two ev
 
 `waite mask` looks at eight flags. With `h` = 0: bits 1:0 the mailbox of the thread, the rest read 0. With `h` = 1: bits 3:0 the flags of its line
 unit and bits 7:4 those of the other one. It finishes if any flag of the mask is raised, if `o` = 1 (`teste`, does not wait), or if `w` = 1 and
-the deadline is due. Then it clears the flags that it found and, if `g` = 1, writes them to the low byte of `r7`, with the high byte at 0. A flag that is
+the deadline is due. Then it clears the flags that it found and, if `g` = 1, writes them to the low byte of `r7`, with the high byte at 0 (all 0 if it found none). A flag that is
 raised in the clock in which it is cleared stays raised. A flag of a line unit of another group, if the mask asks for it, reads 0 and sets
 `deny` in every clock in which the instruction executes. If two threads wait for the same flag, the first one takes it. A read of `RXD` by the host or
 by a thread of the group of the unit also clears `RXF`.

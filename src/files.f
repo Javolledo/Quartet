@@ -4,6 +4,10 @@ tech/cfg_word.sv
 reset_sync.sv
 input_sync.sv
 timebase.sv
+seq_regs.sv
+seq_alu.sv
+seq_act.sv
+seq_timed.sv
 seq.sv
 lu_fabric.sv
 lu.sv
