@@ -116,7 +116,12 @@ def test_microcontroller_modules_stay_small_python(module):
     """No MicroPython here: at least no import that it does not have, no f-string and no match."""
     with open(os.path.join(SW, "quartet", module + ".py"), encoding="utf-8") as handle:
         tree = ast.parse(handle.read())
+    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+    on_demand = {node for function in functions for node in ast.walk(function)
+                 if isinstance(node, ast.ImportFrom) and node.module == "quartet.fabric"}     # only runs for fabric=
     for node in ast.walk(tree):
+        if node in on_demand:
+            continue
         assert not isinstance(node, (ast.JoinedStr, ast.Match))
         if isinstance(node, ast.Import):
             raise AssertionError("import " + node.names[0].name)

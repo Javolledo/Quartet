@@ -1,6 +1,8 @@
 # Programming the quartet chip
 
-Four threads, each running one instruction every 4 clocks. Details: [spec](../docs/spec.md). Python 3.11 or later.
+Four threads, one instruction per thread every four clocks. [Spec](../docs/spec.md). Python 3.11+.
+[Compile Verilog](FABRIC.md) with
+`line_unit(u,fabric="spi.v")`.
 
 ## Example: a UART transmitter
 
@@ -34,8 +36,7 @@ python -m quartet.asm uart_tx.s -D BIT=6250 --pin TX=uio0 -o tx.hex --json tx.js
 python -m quartet.disasm tx.hex
 ```
 
-Send a byte. You write `transfer(data)`: select low, exchange `len(data)` bytes, select high, return the
-reply. SPI mode 0, at most 1/6 of the chip clock.
+Send a byte. Supply `transfer(data)`: select low, exchange bytes, select high, return reply. SPI mode 0, at most 1/6 of the chip clock.
 
 <!-- run -->
 ```python

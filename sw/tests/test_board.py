@@ -316,6 +316,7 @@ ERROR_CASES = {
     "unit_twice": lambda: with_calls(call("line_unit", 0), call("line_unit", 0)),
     "region_twice": lambda: with_calls(call("memory", 0, size=1), call("memory", 0, size=1)),
     "region_range": lambda: Board().memory(1023, [1, 2]),
+    "fabric": lambda: Board().line_unit(0, cfg=[1], fabric="source.v"),
     "cfg_too_long": lambda: Board().line_unit(0, cfg=[0] * 193),
     "bad_pin": lambda: Board().pin("ui3"),
     "pin_twice": lambda: with_calls(call("pin", "uio0"), call("pin", "uio0")),

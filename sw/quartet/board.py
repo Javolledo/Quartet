@@ -26,6 +26,7 @@ ERRORS = {
     "unit_twice": "line unit %d of cluster %d is already described; drop_line_unit() it first",
     "region_twice": "cluster %d already has a memory region at 0x%03X; drop_memory() it first",
     "region_range": "the memory region at 0x%03X has %d words; data memory ends at 0x3FF",
+    "fabric": "line unit %d: %s",
     "cfg_too_long": "line unit %d: %d configuration words; there is room for %d",
     "bad_pin": "`%s` is not a pin that can be driven: %s",
     "pin_twice": "pin %s is already described; drop_pin() it first",
@@ -292,9 +293,10 @@ class Board:
             "start": bool(start), "open": bool(open_mailbox), "drives": tuple(self._pin_number(p) for p in drives)}
 
     def line_unit(self, unit, group=0, cluster=0, ctrl=0, txc=0, div=0, sync=0, psel=0, poly=0, seed=0, cfg=(),
-                  mid=None):
+                  mid=None, fabric=None):
         """Registers of a line unit (docs/spec.md, section 9). poly and seed: 32 bits, aligned to bit 31.
 
+        fabric   Verilog source file to compile instead of cfg (optional, CPython only)
         mid      clocks from the start of a bit to its middle, or to where it is sampled; div // 2 if not given
         """
         cluster = self._cluster(cluster)
@@ -302,6 +304,14 @@ class Board:
         _number(group, 0, isa.N_GROUP - 1, "group")
         if (cluster, unit) in self._units:
             _fail("unit_twice", unit, cluster)
+        if fabric is not None:
+            if cfg:
+                _fail("fabric", unit, "choose either cfg or fabric")
+            from quartet.fabric import cached_words, FabricError
+            try:
+                cfg = cached_words(fabric)
+            except FabricError as exc:
+                _fail("fabric", unit, str(exc))
         if len(cfg) > isa.LU_CFG_MAX:
             _fail("cfg_too_long", unit, len(cfg), isa.LU_CFG_MAX)
         _number(ctrl, 0, 0x1FFF, "ctrl")

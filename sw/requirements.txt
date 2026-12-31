@@ -1,0 +1,2 @@
+python-sat==1.9.dev28
+yowasp-yosys==0.64.0.0.post1131
