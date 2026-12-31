@@ -52,7 +52,7 @@ async def host_spi(dut):
 
 @cocotb.test(skip=os.getenv("CHIP", "model") != "model")
 async def replace(dut):
-    async with Chip(dut, {"uio0": 2, "ui4": 2}) as chip:
+    async with Chip(dut, {"uio0": 2, "ui4": 2}, host_hz=None) as chip:
         a = assemble("hi uio0\nx: jmp x")
         b = assemble("ld r0, [0]\nloop: addi r0,1\nst r0,[0]\njmp loop")
         board = Board()
@@ -79,6 +79,16 @@ async def replace(dut):
 
 
 @cocotb.test(skip=os.getenv("CHIP", "model") != "model")
+async def host_time(dut):
+    """A transfer takes on the model what its SPI frame takes on the pins (observe() measures the same on the RTL)."""
+    async with Chip(dut, {}, host_hz=8_000_000) as chip:
+        for words, action in ((3, chip.write(0, 0x100, [1, 2])), (5, chip.read(0, 0x100, 3))):
+            start = ps()
+            await action
+            assert ps() - start == (words * 32 + 3) * 62500, (words, ps() - start)
+
+
+@cocotb.test(skip=os.getenv("CHIP", "model") != "model")
 async def sampling(dut):
     # A host read granted at edge n+2 consumes the sample at edge n.
     # Seed 0 picks bit zero for its first aperture decision, seed 1 does not.
@@ -87,7 +97,7 @@ async def sampling(dut):
         (-50, 100, 0, 1), (50, 100, 0, 0),
         (-50, 100, 1, 0), (50, 100, 1, 1),
     ]:
-        chip = Chip(dut, {"uio0": 0}, aperture_ps=window, seed=seed, ppm=120)
+        chip = Chip(dut, {"uio0": 0}, aperture_ps=window, seed=seed, ppm=120, host_hz=None)
         pad = chip.wire("uio0", 0)
         pad.drive(1)
         async with chip:

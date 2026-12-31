@@ -32,8 +32,9 @@ def ps():
 
 
 class Model:
-    def __init__(self, chip, fabrics):
+    def __init__(self, chip, fabrics, host_hz):
         self.chip = chip
+        self.half = round(5e11 / host_hz) if host_hz else 0   # half a clock of the SPI of the host
         self.lib = lib = library(os.environ["QUARTET_MODEL"])
         self.handle = lib.q_create(chip.clusters, chip.luts, chip.cfg_words)
         if not self.handle:
@@ -76,8 +77,16 @@ class Model:
     async def transfer(self, frame):
         from quartet.link import to_words
         cmd, *words = to_words(frame)
+        write = cmd & 0x8000
+        if not write and not self.half:
+            words = words[1:]
+        word_time = 32 * self.half
+        start = ps() + self.half                             # the select falls
         values = []
-        for off, data in enumerate(words if cmd & 0x8000 else words[1:]):
+        for off, data in enumerate(words):
+            # Section 12: a write is requested when its last bit arrives, a read when the word before it starts. So a read
+            # also reads the word after the last one.
+            await self._at(start + word_time * (off + (2 if write else 1)))
             self.pending = ((cmd & 0xf000) | ((cmd + off) & 4095), data)
             self.grant.clear()
             self.wake.set()
@@ -85,9 +94,14 @@ class Model:
             values.append(self.reply)
             # Even the fastest physical host separates successive writes.
             # Leave room for the LU configuration cooldown and CFG visibility.
-            if cmd & 0x8000 and 0x400 <= (self.last_cmd & 4095) < 0x600:
+            if not self.half and write and 0x400 <= (self.last_cmd & 4095) < 0x600:
                 await Timer(round(3 * self.chip.period), "ps")
-        return values
+        await self._at(start + word_time * (len(words) + 1) + 2 * self.half if self.half else 0)
+        return values[:-1] if self.half else values
+
+    async def _at(self, time):
+        if time > ps():
+            await Timer(time - ps(), "ps")
 
     async def until(self, path, value, mask):
         if self.watch:

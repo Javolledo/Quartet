@@ -48,7 +48,8 @@ async def send_zero(dut):
 - Map physical names to wires 0–18. Reuse a number to connect two pins. Omitted pins get private
   wires. Use `chip.wire("ui3", 0)` for a device driver (0–3), omit the number for a listener.
   Call `chip.pull("uio1", rise_ns=20)` before entering the context. Timeouts use ns.
-- The chip defaults to 60 MHz. Set `hz`, `ppm`, `host_hz` or `clusters` in the constructor.
+- The chip defaults to 60 MHz. Set `hz`, `ppm`, `host_hz` or `clusters` in the constructor. Each word of the host takes 2 us at the default
+  `host_hz` of 8 MHz, also on the model, where `host_hz=None` is a host without delay.
   Model-only `aperture_ps=100, seed=7` lets samples within 100 ps of an edge move by one clock.
 - `QUARTET_SEED=7` fills the memories of the model with random words, as at power-up. No program may count on zeros.
 - Await `read(cluster, address)`, `read(cluster, address, count)`, `write(cluster, address, word_or_list)`,

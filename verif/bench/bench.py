@@ -82,7 +82,7 @@ class Chip:
         if self.hardware and aperture_ps:
             raise ValueError("sampling uncertainty requires CHIP=model")
         self.transport = (Spi(self, host_hz) if self.hardware else
-                          Model(self, json.loads(os.getenv("QUARTET_FABRICS", "[]"))))
+                          Model(self, json.loads(os.getenv("QUARTET_FABRICS", "[]")), host_hz))
         self.log = deque(maxlen=16)
         self.tasks, self.source = [], {}
         self.lock = Lock()
