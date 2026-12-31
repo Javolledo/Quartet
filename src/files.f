@@ -10,6 +10,10 @@ seq_act.sv
 seq_timed.sv
 seq.sv
 lu_fabric.sv
+lu_regs.sv
+lu_crc.sv
+lu_tx.sv
+lu_rx.sv
 lu.sv
 cluster_bus.sv
 cluster_regs.sv
