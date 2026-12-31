@@ -63,7 +63,8 @@ def checks_of(status, netlist):
 def load(corner, build, layout, off, sequential):
     case = OUT / "gates/annotate" / corner
     gate.prepare(case, build, off)
-    lines = ["source checks_off.do", "set status [open status.txt w]"]
+    # As in a run: checks_off.do switches them on when rst_n rises.
+    lines = ["source checks_off.do", "force /bench/rst_n 1'b1", "run 100 ns", "set status [open status.txt w]"]
     lines += [f"puts $status [tcheck_status {{/bench/chip/{name}{' ' if name[0] == chr(92) else ''}}}]"
               for name in sequential]
     lines += ["close $status", "write timing -recursive /bench/chip -file annotated.txt", "quit -f"]

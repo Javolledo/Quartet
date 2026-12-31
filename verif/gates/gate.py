@@ -26,7 +26,7 @@ CORNERS = {"slow": ("-sdfmax", "nom_slow_1p08V_125C"), "typ": ("-sdftyp", "nom_t
 # The models say 10 ps. The delays of the layout have three decimals of a nanosecond.
 VLOG = ["-override_timescale", "1ns/1ps"]
 VIOLATION = re.compile(r"\*\* Error: [^\n]*?\$(setuphold|setup|hold|recrem|recovery|removal|width|period)\b([^\n]*)\n"
-                       r"#\s+Time: (\d+) (\w+)\s+(?:Iteration: \d+\s+)?(?:Instance|Protected): (\S+)")
+                       r"#\s+Time: (\d+) (\w+)\s+(?:Iteration: \d+\s+)?(?:Instance|Process|Protected): (\S+)")
 UNIT_PS = {"fs": 0.001, "ps": 1, "ns": 1000, "us": 1000000}
 
 
@@ -81,10 +81,19 @@ def sync_list(netlist):
 
 
 def prepare(case, build, off):
+    """The folder of one simulation. off: the cells whose checks stay off, or None for no check at all.
+
+    Checks are on only while rst_n is high. With the reset asserted the chip promises no timing: its flip-flops
+    clear in the middle of a clock, and at time zero every cell is leaving its unknown start state."""
     case.mkdir(parents=True, exist_ok=True)
     (case / "modelsim.ini").write_text("[Library]\nothers = $MODEL_TECH/../modelsim.ini\n"
                                        f"top = {(build / 'top').as_posix()}\n")
-    (case / "checks_off.do").write_text("".join(f"tcheck_set /bench/chip/{n} ALL OFF\n" for n in off))
+    every = "tcheck_set -quiet /bench/chip -r ALL"
+    lines = [f"{every} OFF"]
+    if off is not None:
+        on = "; ".join([f"{every} ON"] + [f"tcheck_set -quiet /bench/chip/{n} ALL OFF" for n in off])
+        lines += [f"when {{/bench/rst_n == 1'b1}} {{ {on} }}", f"when {{/bench/rst_n == 1'b0}} {{ {every} OFF }}"]
+    (case / "checks_off.do").write_text("\n".join(lines) + "\n")
 
 
 def sim_args(corner, sdf, case):
@@ -96,7 +105,11 @@ def sim_args(corner, sdf, case):
 
 def violations(text):
     """[(check, time in ps, instance, message)] of every timing check that fired."""
-    return [(m[1], int(m[3]) * UNIT_PS[m[4]], m[5].rstrip("."), m[2].strip()) for m in VIOLATION.finditer(text)]
+    found = [(m[1], int(m[3]) * UNIT_PS[m[4]], m[5].rstrip("."), m[2].strip()) for m in VIOLATION.finditer(text)]
+    printed = len(re.findall(r"\*\* Error: [^\n]*?\$(?:setup|hold|rec|removal|width|period)", text))
+    if printed != len(found):
+        raise SystemExit(f"{printed} violations in the log and {len(found)} understood")
+    return found
 
 
 class Result:
@@ -114,7 +127,7 @@ class Result:
 
 def run(build, case, folder, corner, layout, off, env=None, sdf=None):
     """One test folder of the bench in one simulation. Returns a Result."""
-    prepare(case, build, off)
+    prepare(case, build, off if corner else None)
     log = case / "sim.log"
     extra = {"PYTHONDONTWRITEBYTECODE": "1", "BAD": "0", "CHIP": "gates",
              "QUARTET_PATH": os.pathsep.join(map(str, (folder, BENCH, DEV, DEV.parent, ROOT / "sw"))), **(env or {})}
