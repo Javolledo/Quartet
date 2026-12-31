@@ -121,7 +121,17 @@ class Source:
             if c["type"] == "fabric_counter":
                 settings[inst], c["parameters"] = c["parameters"], {}
         (self.folder / "map.json").write_text(json.dumps(opt))
-        self.run("read_json map.json; hierarchy -top fabric; check -assert; "
+        return self.logic("read_json map.json; hierarchy -top fabric; ", settings)
+
+    def soft_counter(self):
+        # The control selectors only see first-level LUTs. Implement the whole
+        # counter in elements so its next state can use both levels.
+        self.inferred = None
+        return self.logic("read_verilog -sv -noautowire counter.v user.v; "
+                          "hierarchy -top fabric; proc -norom; flatten; opt -full; ", {})
+
+    def logic(self, read, settings):
+        self.run(read + "check -assert; "
                  "synth -top fabric -flatten -run begin:fine; opt -full; techmap; opt -full; "
                  "dfflegalize -cell $_DFF_PN0_ x -cell $_DFFE_PN0P_ x; opt -full; "
                  "simplemap; aigmap; opt_clean -purge; write_json logic.json")

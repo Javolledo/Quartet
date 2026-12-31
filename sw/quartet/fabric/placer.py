@@ -61,6 +61,20 @@ def place(mapping, st):
         else:
             clauses.append(condition + [at(v, t) for t in slots[v] if st.source(kind, t) in visible])
 
+    # Q of a shared slot in the first half is hidden from second-level
+    # readers, and from every control. Forbid just those placements.
+    for i, e in enumerate(elements):
+        if not e.get("shared"):
+            continue
+        for s in slots[i]:
+            if s >= st.first:
+                continue
+            if any(src == ("q", i) for _, (src, _) in mapping["controls"]):
+                clauses.append([-at(i, s)])
+            for j, reader in enumerate(elements):
+                if ("q", i) in reader["leaves"]:
+                    clauses.extend([-at(i, s), -at(j, t)] for t in slots[j] if t >= st.first)
+
     sets = [[frozenset(row) for row in rows] for rows in st.crossbar]
     for i, e in enumerate(elements):
         for j, src in enumerate(e["leaves"]):
@@ -110,7 +124,7 @@ def configuration(mapping, where, st):
         if kind == "c":
             return st.source("c", 5 * where["counter"][v // 5] + v % 5)
         return v if kind == "x" else st.source(kind, where["slot"][v])
-    comb = {i for i, e in enumerate(mapping["elements"]) if not e["reg"]}
+    comb = {i for i, e in enumerate(mapping["elements"]) if not e["reg"] or e.get("shared")}
     for i, e in enumerate(mapping["elements"]):
         slot, pins, word = where["slot"][i], where["pins"][i], 0
         for address in range(1 << st.k):
@@ -133,3 +147,38 @@ def configuration(mapping, where, st):
         config |= (d["LIMIT"] | d["SAT"] << 4 | d["CLR_EN"] << 5) << at["cnt"][where["counter"][c]]
     assert not config & ~st.used
     return config
+
+
+def share(mapping):
+    """Fold a directly observed LUT into an equal D input, if Q is still accessible.
+
+    COMB selects D for every output tap. A LUT always sees Q from slots 8..15,
+    but a second-level reader or control sees D from slots 0..7.
+    """
+    elements = mapping["elements"]
+    outputs = mapping["outputs"]
+    observed = {i for i, kind, _ in outputs.values() if kind == "q"}
+    internal = {leaf for e in elements for leaf in e["leaves"]}
+    internal.update(src for _, (src, _) in mapping["controls"] if src)
+    replace = {}
+    for i, e in enumerate(elements):
+        if e["reg"] or ("l", i) in internal:
+            continue
+        for j, r in enumerate(elements):
+            if r["reg"] and j not in observed and r["f"] == e["f"]:
+                replace[i] = j
+                break
+    if not replace:
+        return None
+    # Keep copies as separate alternatives if the combined tap set cannot route.
+    index = {i: n for n, i in enumerate(i for i in range(len(elements)) if i not in replace)}
+
+    def remap(src):
+        kind, i = src
+        return (kind, index[replace.get(i, i)]) if kind in ("q", "l") else src
+
+    merged = [dict(elements[i], leaves=list(map(remap, elements[i]["leaves"])),
+                   shared=i in replace.values()) for i in index]
+    taps = {j: (remap((kind, i))[1], kind, inv) for j, (i, kind, inv) in outputs.items()}
+    controls = [(k, (remap(src) if src else None, inv)) for k, (src, inv) in mapping["controls"]]
+    return dict(mapping, elements=merged, outputs=taps, controls=controls)

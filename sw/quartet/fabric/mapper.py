@@ -270,7 +270,7 @@ class Search:
         return out
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=32)
 def all_ways(roots, pool, k, needed, limit=100):
     """For each function: its ways with the smallest number of first-level functions, and the longer ways that only use functions
     that some other root also wants, because those may cost nothing."""
@@ -322,12 +322,11 @@ class Mapper:
         self.net, self.st, self.copies, self.buffers = net, st, copies, buffers
         k = st.k
         roots = []                                  # (what, function)
-        self.enables = []
         for i, (_, d, e) in enumerate(net["flops"]):
             q = var(100 + i)
             full = d if e == ONE else f_or(f_and(e, d), f_and(f_not(e), q))
             roots.append((("ff", i, None), full))
-            if st.ce and e != ONE:
+            if st.ce and e != ONE and len(e[0]) <= k:
                 roots.append((("ff", i, e), d))
         for j, f in net["outputs"]:
             roots.append((("out", j), f))
@@ -338,7 +337,7 @@ class Mapper:
             if 2 <= len(f[0]) <= k:
                 pool.add(key(f))
         self.roots = roots
-        big = sorted({f for (what, *_), f in roots if len(f[0]) > k})
+        big = sorted({f for _, f in roots if len(f[0]) > k})
         needed = {key(f) for _, f in roots + self.controls if 2 <= len(f[0]) <= k}
         self.second = all_ways(tuple(big), tuple(sorted(pool)), k, frozenset(needed))
         self.build()
@@ -370,7 +369,7 @@ class Mapper:
                 for h in hs:
                     w.append([-v, avail(h)])
                     users.setdefault(h, []).append(v)
-                w.append([-v], weight=len(prim) + len(hs))  # few inputs are easier to route
+                w.append([-v], weight=max(1, len(prim) + len(hs)))  # few inputs are easier to route
         for i in range(len(self.net["flops"])):
             if i not in ff_choices:
                 raise NoFit(f"{self.net['flops'][i][0][0]}: no two-level mapping found; "
@@ -412,7 +411,8 @@ class Mapper:
             if len(f[0]) > k:
                 for n, (prim, hs) in enumerate(self.second[f]):
                     for neg in ((False, True) if st.inverted(j) else (False,)):
-                        v = ids.id(("way2", f_not(f) if neg else f, n))
+                        # A shared second-level LUT may have no common tap.
+                        v = ids.id(("way2", f_not(f) if neg else f, n, j if self.copies else None))
                         self.ways[v] = (("comb2",), f_not(f) if neg else f, prim, hs)
                         options.append(v)
                         level2.append(v)
@@ -452,8 +452,13 @@ class Mapper:
             for i in range(limit):
                 model = solver.compute()
                 if model is None:
-                    if i == 0:
-                        raise NoFit("more second-level LUTs than the block has")
+                    # Optional output copies or control buffers can make the
+                    # level budget impossible. Other streams may still fit.
+                    if i == 0 and not (self.copies or self.buffers):
+                        what, _ = max(self.roots, key=lambda pair: len(pair[1][0]))
+                        name = OUT[what[1]] if what[0] == "out" else self.net["flops"][what[1]][0][0]
+                        raise NoFit(f"{name}: no mapping found with eight second-level LUTs and one enable; "
+                                    "simplify the logic or share an enable")
                     return
                 on = {v for v in model if v > 0}
                 yield self.elements(on)

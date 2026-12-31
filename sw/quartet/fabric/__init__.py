@@ -6,6 +6,7 @@ from importlib.metadata import version, PackageNotFoundError
 from pathlib import Path
 import shutil
 import tempfile
+from time import monotonic
 
 from .frontend import HERE, FabricError, Source
 from .pins import NAMES, OUT
@@ -45,26 +46,64 @@ def _place(net):
         return dict(elements=[], outputs={}, states=[], counters=[], controls=[], counter_names=[],
                     ports=net["ports"]), dict(slot=[], pins=[], counter=[], group=[])
     best = None
+    attempts = 0
+    timed_out = False
+    deadline = monotonic() + 4
+    for m in _mappings(net):
+        if attempts and monotonic() > deadline:
+            timed_out = True
+            break
+        for candidate in (placer.share(m), m):
+            if candidate is None:
+                continue
+            size = len(candidate["elements"])
+            if best is None or size < len(best["elements"]):
+                best = candidate
+            if size > 16:
+                continue
+            attempts += 1
+            try:
+                return candidate, placer.place(candidate, structure)
+            except placer.Unplaceable:
+                pass
+            except placer.TimedOut:
+                timed_out = True
+    costs = Counter(labels[0].removeprefix("feeds ").lstrip("~").split("[")[0] for labels in _labels(best))
+    size = len(best["elements"])
+    if timed_out:
+        reason = f"placement search timed out after {attempts} attempts"
+    elif size > 16:
+        reason = f"best mapping needs {size} LUTs of 16"
+    else:
+        reason = f"proved no placement for the {attempts} mappings tried"
+    raise mapper.NoFit(f"{costs.most_common(1)[0][0]}: {reason}; simplify " +
+                       ", ".join(f"{n} ({c} {'LUT' if c == 1 else 'LUTs'})" for n, c in costs.most_common(3)))
+
+
+def _mappings(net):
+    """Preserve the initial search order, then explore more alternatives."""
+    from . import mapper, structure
+    streams = []
     for buffers in (False, True):
         for copies in (False, True):
             model = mapper.Mapper(net, structure, buffers=buffers, copies=copies)
             if copies and not model.shared_outputs:
                 continue
-            for m in model.solutions(4):
-                size = len(m["elements"])
-                if best is None or size < len(best["elements"]):
-                    best = m
-                if size > 16:
+            stream = model.solutions(32)
+            for _ in range(4):
+                m = next(stream, None)
+                if m is None:
                     break
-                try:
-                    return m, placer.place(m, structure)
-                except (placer.Unplaceable, placer.TimedOut):
-                    continue
-    costs = Counter(labels[0].removeprefix("feeds ").lstrip("~").split("[")[0] for labels in _labels(best))
-    size = len(best["elements"])
-    reason = f"best mapping needs {size} LUTs of 16" if size > 16 else "could not route the mappings tried"
-    raise mapper.NoFit(f"{costs.most_common(1)[0][0]}: {reason}; simplify " +
-                       ", ".join(f"{n} ({c} LUTs)" for n, c in costs.most_common(3)))
+                yield m
+                if len(m["elements"]) > 16:
+                    break
+            else:
+                streams.append(stream)
+    for stream in streams:
+        for m in stream:
+            yield m
+            if len(m["elements"]) > 16:
+                break
 
 
 def _report(m, where, inferred, ones):
@@ -80,7 +119,7 @@ def _report(m, where, inferred, ones):
     else:
         lines.append("Counter unused")
     for slot, labels in sorted(zip(slots, _labels(m))):
-        lines.append(f"  E{slot:02d}  {', '.join(labels)}")
+        lines.append(f"  E{slot:02d}  {', '.join(dict.fromkeys(labels))}")
     for j, (bit, kind, _) in m["outputs"].items():
         if kind == "x":
             lines.append(f"  {OUT[j]} from {NAMES[bit]}")
@@ -93,9 +132,19 @@ def _compile(source, prove, spoil):
     from . import mapper, placer, structure
     try:
         net = mapper.functions(source.synthesize())
+        wide = next((pin for c in net["counters"] for pin in ("en", "clr") if len(c[pin][0]) > 4), None)
+        if wide:
+            counter = source.inferred[0] if source.inferred else net["counter_names"][0]
+            net = mapper.functions(source.soft_counter())
         ones = [j for j, f in net["outputs"] if j < 4 and f == mapper.ONE]
         net["outputs"] = [(j, f) for j, f in net["outputs"] if f != mapper.ZERO and j not in ones]
-        m, where = _place(net)
+        try:
+            m, where = _place(net)
+        except mapper.NoFit as exc:
+            if wide:
+                source.fail(counter, f"{wide} exceeds one 4-input control LUT; simplify it. "
+                            f"Counter in registers also failed: {exc}")
+            raise
     except mapper.NoFit as exc:
         name, sep, reason = str(exc).partition(": ")
         source.fail(name if sep else "fabric", reason if sep else name)
@@ -111,7 +160,10 @@ def _compile(source, prove, spoil):
             wrong[34] ^= 8  # invert line 0, even when the source leaves it at zero
             if proof.prove(source, m, where, wrong):
                 source.fail("fabric", "proof accepted a spoiled configuration")
-    return Image(tuple(words), _report(m, where, source.inferred, ones))
+    report = _report(m, where, source.inferred, ones)
+    if wide:
+        report += f"\n{counter} uses registers because {wide} needs more than four inputs."
+    return Image(tuple(words), report)
 
 
 def compile_file(path, *, prove=False, spoil=False):
@@ -124,7 +176,7 @@ def compile_file(path, *, prove=False, spoil=False):
 
 def _build(path, text, prove=False, spoil=False):
     try:
-        with tempfile.TemporaryDirectory(dir=HERE) as folder:
+        with tempfile.TemporaryDirectory() as folder:
             return _compile(Source(path, text, Path(folder)), prove, spoil)
     except FabricError:
         raise
@@ -168,12 +220,18 @@ def cached_words(path):
         pass
     words = _build(path, text).words
     data = b"".join(w.to_bytes(2, "little") for w in words)
+    temp = None
     try:
         CACHE.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=CACHE) as folder:
-            temp = Path(folder) / "words"
-            temp.write_bytes(hashlib.sha256(data).digest() + data)
-            temp.replace(entry)
+        # Publish in one rename. A read-only installation can skip this.
+        with tempfile.NamedTemporaryFile(dir=CACHE, delete=False) as handle:
+            temp = Path(handle.name)
+            handle.write(hashlib.sha256(data).digest() + data)
+        temp.replace(entry)
     except OSError:
-        pass
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
     return words

@@ -1,5 +1,8 @@
 # A line code from Verilog to pins
 
+The [52 study functions](fabric/) were proved equivalent to their Verilog but never
+tested on wires. See [device examples](../examples/) for protocols that talk to a device.
+
 Work in this directory with Python 3.11 or later. Install the optional compiler once.
 
 ```sh
@@ -60,6 +63,13 @@ conditional clear, request the single counter explicitly as in [CAN](fabric/can_
 Its ports are `clk, rst_n, en, clr, q[3:0], tc`. At LIMIT (default 15), tc is high.
 On enable it wraps, or holds with SAT=1. Clear wins and requires enable only
 with CLR_EN=1.
+
+Counter controls see only first-level LUTs or registers. For wider controls the compiler
+tries a counter in registers. Adding a pipeline stage would change the protocol.
+
+An output can share a LUT with a register when it needs the same input function and
+all readers can still reach the stored bit. COMB selects the LUT for every output
+tap. CE controls updates only.
 
 Every placement meets the two-level clock rule. Search is limited. If routing fails,
 simplify the reported logic or move a step to another clock.

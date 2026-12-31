@@ -1,19 +1,16 @@
 """Inductive equivalence of the source and a configured, enabled chip block."""
 import json
 from functools import lru_cache
-
-from .frontend import HERE
-from .pins import INPUTS, OUTPUTS
-
-
-from tempfile import TemporaryDirectory
 from pathlib import Path
-from .frontend import Source
+from tempfile import TemporaryDirectory
+
+from .frontend import HERE, Source
+from .pins import INPUTS, OUTPUTS
 
 
 @lru_cache(maxsize=1)
 def elaborate(tool, rtl, interface):
-    with TemporaryDirectory(dir=HERE) as folder:
+    with TemporaryDirectory() as folder:
         folder = Path(folder)
         (folder / "lu_fabric.sv").write_bytes(rtl)
         (folder / "interface.sv").write_bytes(interface)
@@ -106,6 +103,6 @@ def prove(source, mapping, where, words):
                       f"sat -tempinduct -tempinduct-inductonly -maxsteps 3 {goals} miter")
     if "proved base case" in text and "Induction step proven: SUCCESS!" in text:
         return True
-    if "model found" in text:
+    if "model found for base case: FAIL!" in text:
         return False
     source.fail("fabric", "proof inconclusive; simplify the state or check the tool version")
