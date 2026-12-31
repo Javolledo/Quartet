@@ -11,3 +11,4 @@ runs/
 .local/
 phys/tools/
 phys/runs/
+sw/quartet/fabric/tmp*/
