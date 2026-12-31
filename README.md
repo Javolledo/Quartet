@@ -39,6 +39,12 @@ CHIP=rtl .venv/bin/python -B verif/bench/run.py examples/spi     # on the RTL
 
 To write your own protocol, read [Programming the chip](sw/README.md) (threads), [From Verilog to pins](sw/FABRIC.md) (eFPGA) and [A protocol test from an empty folder](verif/bench/README.md).
 
+## How it was checked
+
+The RTL and a model in C++, written by different authors from the same text, are compared in every clock: 160 million clocks in a minute, without a difference. Each function of the eFPGA comes with a proof.
+Each protocol talks to a device that somebody else wrote from the standard. And each of these checks is tested with errors planted on purpose. [How the chip was verified](docs/verification.md) has the
+details, the faults that were found, what is not checked, and how AI was used.
+
 ## Where everything is
 
 | Folder | Content |
@@ -49,5 +55,5 @@ To write your own protocol, read [Programming the chip](sw/README.md) (threads),
 | `verif/` | Model of the chip in C++, comparison with the RTL clock by clock, test bench, device models |
 | `test/` | The entry point of the Tiny Tapeout tests |
 | `phys/` | Layout |
-| `docs/` | Architecture, specification, coding rules |
+| `docs/` | Architecture, specification, verification, coding rules |
 | `prototype/` | The first models, and the study that chose the size of the eFPGA |
