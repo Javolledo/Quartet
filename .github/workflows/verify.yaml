@@ -29,13 +29,14 @@ jobs:
         run: verif/lockstep/run.sh 1
 
   protocols:
-    name: Protocols on the model and on the RTL
+    name: Protocols
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         chip: [model, rtl]
+        half: [0, 1]
     steps:
       - uses: actions/checkout@v7
       - uses: YosysHQ/setup-oss-cad-suite@v4
@@ -47,5 +48,9 @@ jobs:
       - name: Every example
         env:
           CHIP: ${{ matrix.chip }}
+          CLUSTERS: 2                               # as in src/config.json
           QUARTET_SEED: ${{ github.run_number }}
-        run: .venv/bin/python -B verif/bench/run.py -j 2 examples/*/
+        run: |
+          all=(examples/*/protocol.py sw/demo_board/tests/protocol.py); folders=()
+          for i in "${!all[@]}"; do [ $((i % 2)) = ${{ matrix.half }} ] && folders+=("$(dirname "${all[i]}")"); done
+          .venv/bin/python -B verif/bench/run.py -j 2 "${folders[@]}"

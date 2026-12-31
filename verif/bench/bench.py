@@ -75,6 +75,8 @@ class Chip:
         dut.routes.value = sum(self.routes[k] << (5*i) for i, k in enumerate(names))
         self.host_pins = [pin(self.bus, i, 0 if i < 22 else None) for i in range(19, 24)]
         self.hardware = os.environ.get("CHIP", "model") != "model"
+        if os.environ.get("CHIP") == "rtl" and clusters > int(os.getenv("CLUSTERS", "1")):
+            raise ValueError("set CLUSTERS=2 to build the RTL with two clusters")
         if not self.hardware:
             self.dut.result.value = 0
         else:

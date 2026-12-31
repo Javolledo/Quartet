@@ -93,6 +93,9 @@ one of the test: the same bytes, in the same order, and nothing else. A run with
 **An assumption that hid mistakes.** At first a transfer of the host took 7 clocks on the model. On the wire it takes 360 at 8 MHz. Every test passed. With the true time seven of them failed: two promised more Ethernet
 frames per second than the host can fetch, and the others needed a host that answers at once. The model now takes the same time as the pins, and one test measures it.
 
+**The first hour with a real chip.** The [self-test](../sw/demo_board) for the demo board runs here first: on the model and on the RTL, with one and with two clusters, and under MicroPython. To know that it would find
+a fault, eight are planted between it and the chip, such as two crossed address lines, a thread that never runs or one wrong bit in an eFPGA. Each one fails the stages that it should, and no other.
+
 ## 7. What is not checked
 
 - No silicon and no FPGA board: everything here is simulation and proof.

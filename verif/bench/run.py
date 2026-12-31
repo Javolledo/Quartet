@@ -47,6 +47,8 @@ def main():
         env["QUARTET_LOGIC"] = str(logic())
     else:
         defines["HARDWARE"] = 1
+        if chip == "rtl":
+            defines["N_CLUSTER"] = int(os.getenv("CLUSTERS", "1"))
         if args.smoke:
             if chip == "rtl":
                 sources += [HERE / "tests/stubs.sv", TOP]
