@@ -11,15 +11,19 @@ list of selections, each containing (MOSI, MISO) pairs. The passive checker
 needs the expected Format and Timing. Pass `so_driven` (a signal handle or
 callable reporting whether MISO is driven) to verify high-impedance release
 even when the driven bit matches the bus pull, or when MISO is never released
-or driven while deselected. No framing on the wire identifies word width or
+or driven while deselected. A callable is sampled on bus events and at the
+release deadline. Use a signal to catch enable pulses between those samples.
+No framing on the wire identifies word width or
 bit order. Delays use `Timebase.wait` from `common.py`.
 
 Target is a one-word pipeline. Sensor implements the [LIS3DH][st] four-wire
 register protocol (pp. 27–29), WHO_AM_I, R/W, MS and six-bit address wrap.
-Flash implements [W25Q64JV][wb] §8.2 commands 9F, 05, 06, 04, 03, 02 and
+Flash implements [W25Q64JV][wb] §8.2 commands 9F, 05, 06, 04, 03, 0B, 02 and
 20 with 8 MiB erased to FF, WEL, BUSY, page wrap, one-to-zero programming
 and 4 KiB sector erase. Completion is delayed by configurable 0.4 ms and
-45 ms typical times. Only status is available while busy.
+45 ms typical times. Only status is available while busy. Fast Read (0B,
+figure 16) takes a 24-bit address and eight dummy clocks before data.
+It uses the 133 MHz limit and the 10 ns read deselect time at 3.0–3.6 V.
 
 ## Checks
 

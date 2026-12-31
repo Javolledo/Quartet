@@ -98,6 +98,53 @@ async def fast_flash(dut):
 
 
 @cocotb.test()
+async def callable_release(dut):
+    await settle()
+    for disable in (50, 51):
+        c, s, m, tasks = await setup(dut, target=dict(disable=disable, initial=0xff))
+        # A release at the pull level changes only the enable.
+        m.so_driven = lambda: int(s.so.driver.en.value)
+        assert await c.transfer([0]) == [0xff]
+        await stop(tasks)
+        if disable == 50:
+            m.report.clean()
+        else:
+            m.report.expect("SO-Z")
+
+
+@cocotb.test()
+async def fast_read(dut):
+    await settle()
+    for mode in (0, 3):
+        c, s, m, tasks = await setup(dut, Format(mode), W25Q64, Flash, period=7.52,
+                                     idle=9, target=dict(delay=2))
+        s.mem[-1], s.mem[0] = 0x12, 0x34
+        # The controller adds 1 ns to idle. The second select is exactly 10 ns later.
+        for dummy in (0, 0xff):
+            assert await c.transfer([0x0b, 0x7f, 255, 255, dummy, 0, 0]) == [255]*5 + [0x12, 0x34]
+        await stop(tasks)
+        m.report.clean()
+    for period, idle, rule in [(7.4, 9, "PERIOD"), (7.52, 8, "IDLE")]:
+        c, s, m, tasks = await setup(dut, Format(0), W25Q64, Flash, period=period,
+                                     idle=idle, target=dict(delay=2))
+        for _ in range(2):
+            await c.transfer([0x0b, 0, 0, 0, 0, 0])
+        await stop(tasks)
+        m.report.expect(rule)
+
+    c, s, m, tasks = await setup(dut, Format(0), W25Q64, Flash, period=8,
+                                 target=dict(delay=2, program_ns=220))
+    await c.transfer([6])
+    await c.transfer([2, 0, 0, 0, 0x55])
+    assert s.busy
+    assert (await c.transfer([0x0b, 0, 0, 0, 0, 0]))[-1] == 255
+    assert not s.busy
+    assert (await c.transfer([0x0b, 0, 0, 0, 0, 0]))[-1] == 0x55
+    await stop(tasks)
+    m.report.clean()
+
+
+@cocotb.test()
 async def negatives(dut):
     await settle()
     for rule, kw in [

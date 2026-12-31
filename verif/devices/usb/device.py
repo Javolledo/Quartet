@@ -1,6 +1,7 @@
 """Low- and full-speed USB (1.5 and 12 Mbit/s) on D+, D-. Time in ns, packet bytes exclude SYNC."""
 import struct
 from dataclasses import dataclass, field
+from math import ceil
 
 import cocotb
 from cocotb.simtime import get_sim_time
@@ -110,7 +111,7 @@ def encode(raw, fault=None, speed="low"):
     return states
 
 
-def parse(stream, report, speed="low"):
+def parse(stream, report, speed="low", dribble=True):
     sp = get_speed(speed)
     if stream[:8] != [0]*7 + [1]:
         report.add("SYNC", "expected KJKJKJKK")
@@ -126,7 +127,11 @@ def parse(stream, report, speed="low"):
             continue
         ones = ones + 1 if bit else 0
         bits.append(bit)
-    if ones == 6:
+    # Hub skew can add one apparent NRZI one, even a sixth one (§7.1.9.1).
+    # A complete octet ending in six ones still needs its stuffed zero.
+    if dribble and ones and len(bits) % 8 == 1:
+        bits.pop()
+    elif ones == 6:
         report.add("STUFF", "missing final stuff bit")
         return
     if not bits or len(bits) % 8:
@@ -194,7 +199,7 @@ async def transition(pair, timeout=None, glitch_max=210):
     return start, level, 0
 
 
-async def receive(pair, report, clock=None, timeout=None, speed="low"):
+async def receive(pair, report, clock=None, timeout=None, speed="low", dribble=True):
     """Resynchronize on each change. Each receiver uses its own interval counter."""
     sp = get_speed(speed)
     item = await transition(pair, timeout, sp.glitch_max)
@@ -225,7 +230,7 @@ async def receive(pair, report, clock=None, timeout=None, speed="low"):
             elif end - t < sp.eop_rx_min - .001:
                 report.add("EOP", "SE0 below receiver minimum")
             else:
-                ev.raw = parse(stream, report, sp)
+                ev.raw = parse(stream, report, sp) if dribble else parse(stream, report, sp, dribble=False)
             return ev
         if level == SE1 or (not ev.edges and level != sp.k) or (ev.edges and level == prev_level):
             report.add("LINE", f"unexpected state {level}")
@@ -398,9 +403,10 @@ class Keyboard(Port):
 
 
 class Host(Port):
-    def __init__(self, *args, **kw):
+    def __init__(self, *args, naks=1000, **kw):
         super().__init__(*args, **kw)
         self.address = self.toggle = self.retries = self.frame = 0
+        self.naks, self.nak_limit = 0, naks
         self.due = None
         self.interval = 10
 
@@ -424,31 +430,62 @@ class Host(Port):
                 await self.eop()
             await self.time.wait(2 * self.sp.bit)
 
-    async def transaction(self, op, ep, toggle, payload=b"", attempts=4):
+    def transaction_time(self, op, payload):
+        # §11.3.3 allows a conservative prediction. Reserve a stuffed
+        # token, data and handshake, three EOPs and both turnarounds
+        # (including the wait after a damaged response) at the slowest rate.
+        # Keep low-speed scheduling independent of the actual payload.
+        size = self.sp.max_payload if op == IN or self.sp is LOW else len(payload)
+        packet_bits = (32 + 32 + 8 * size + 16) * 7 / 6
+        bits = packet_bits + 3 * 3 + 18 + 19
+        # EOF1 and the low-speed prefix allowance are in full-speed bits.
+        guard = 41 + (20 if self.sp is LOW else 0)
+        budget = bits * self.sp.bit / (1 - self.sp.dev_tol) + guard * FULL.bit / (1 - .0005)
+        return ceil(budget / 1000) * 1000
+
+    async def transaction(self, op, ep, toggle, payload=b"", attempts=4, naks=None):
         bt = self.sp.bit
-        margin = 150000 if self.sp is LOW else 25000
-        for attempt in range(attempts):
-            if attempt:
-                self.retries += 1
+        margin = self.transaction_time(op, payload)
+        if naks is None:
+            naks = 0 if ep else self.nak_limit
+        if naks < 0:
+            raise ValueError("negative NAK limit")
+        while attempts > 0:
             if self.due is not None and now() + margin >= self.due:
+                # Raw fault injection can occupy several frame slots. Resume
+                # on the original phase instead of sending overdue SOFs in a burst.
+                if self.due < now():
+                    period = self.ms * min(self.time.scale, 1.0005)
+                    missed = ceil((now() - self.due) / period)
+                    self.due += missed * period
+                    self.frame = (self.frame + missed) & 0x7ff
                 await self.sleep_ms(1)
+                if now() + margin >= self.due:
+                    raise ValueError("transaction cannot fit in a frame")
             await self.send(token(op, self.address, ep))
             if op != IN:
                 await self.time.wait(2 * bt)
                 await self.send(data(toggle, payload))
             ev = await self.read(18)
-            if ev is None:
-                continue
-            await self.time.wait(3 * bt)
-            if not ev.raw:
-                await self.time.wait(16 * bt)
-                continue
-            pid = ev.raw[0]
+            if ev is not None:
+                await self.time.wait((3 if ev.raw else 19) * bt)
+            pid = ev.raw[0] if ev and ev.raw else None
             if pid == STALL:
                 raise ValueError("endpoint stalled")
             if pid == NAK:
-                if ep:
-                    return None
+                self.naks += 1
+                if op == SETUP:
+                    raise ValueError("SETUP cannot be NAKed")
+                if not naks:
+                    if ep:
+                        return None
+                    raise TimeoutError("USB NAK budget exhausted")
+                # Flow control leaves the error budget and toggle intact.
+                naks -= 1
+                if self.due is None:
+                    await self.time.wait(self.ms)
+                else:
+                    await self.sleep_ms(1)
                 continue
             if op != IN and pid == ACK:
                 return b""
@@ -457,14 +494,20 @@ class Host(Port):
                 await self.time.wait(2 * bt)
                 if pid == DATA[toggle]:
                     return ev.raw[1:-2]
+            attempts -= 1
+            if attempts:
+                self.retries += 1
         raise TimeoutError("USB retry budget exhausted")
 
-    async def control(self, typ, request, value, length):
-        body = struct.pack("<BBHHH", typ, request, value, 0, length)
+    async def control(self, typ, request, value, length, index=0, payload=b""):
+        reading = bool(typ & 0x80) and length > 0
+        if len(payload) != (0 if reading else length):
+            raise ValueError("control payload does not match direction or wLength")
+        body = struct.pack("<BBHHH", typ, request, value, index, length)
         await self.transaction(SETUP, 0, 0, body)
         result = b""
-        if length:
-            toggle = 1
+        toggle = 1
+        if reading:
             while len(result) < length:
                 chunk = await self.transaction(IN, 0, toggle)
                 result += chunk
@@ -472,8 +515,12 @@ class Host(Port):
                 if len(chunk) < 8:
                     break
             await self.transaction(OUT, 0, 1)
-        elif await self.transaction(IN, 0, 1) != b"":
-            raise ValueError("nonempty status")
+        else:
+            for offset in range(0, length, 8):
+                await self.transaction(OUT, 0, toggle, payload[offset:offset+8])
+                toggle ^= 1
+            if await self.transaction(IN, 0, 1) != b"":
+                raise ValueError("nonempty status")
         return result
 
     async def enumerate(self, address=5):
@@ -690,7 +737,7 @@ class Checker:
     async def run(self):
         try:
             while True:
-                self.observe(await receive(self.pair, self.report, speed=self.sp))
+                self.observe(await receive(self.pair, self.report, speed=self.sp, dribble=self.receiver))
         finally:
             if self.timer:
                 self.timer.cancel()

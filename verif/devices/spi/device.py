@@ -193,6 +193,7 @@ class Flash(Target):
         self.mem = bytearray([255]) * (1 << 23)
         self.duration = {2: program_ns, 0x20: erase_ns}
         self.busy = self.wel = False
+        self.ignored_read = False
         self._commit = None
 
     def cleanup(self):
@@ -201,17 +202,25 @@ class Flash(Target):
 
     def next_word(self, words):
         if not words:
+            self.ignored_read = False
             return None
         op = words[0]
+        if len(words) == 1 and op in (3, 0x0b):
+            # Finishing a program during the address must not revive an ignored read.
+            self.ignored_read = self.busy
         if op == 5:
             return int(self.busy) | (self.wel << 1)
-        if self.busy:
+        if self.busy or self.ignored_read:
             return None
         if op == 0x9f and len(words) <= 3:
             return [0xef, 0x40, 0x17][len(words) - 1]
-        if op == 3 and len(words) >= 4:
+        if op in (3, 0x0b):
+            # Fast Read gives the array eight more clocks before the first byte.
+            header = 5 if op == 0x0b else 4
+            if len(words) < header:
+                return None
             addr = int.from_bytes(words[1:4], 'big')
-            return self.mem[(addr + len(words) - 4) % len(self.mem)]
+            return self.mem[(addr + len(words) - header) % len(self.mem)]
         return None
 
     def finish(self, words):
@@ -337,7 +346,7 @@ class Checker:
                 r.at_least("PERIOD", shortest, limit)
                 if t.duty:
                     r.at_least("DUTY", min_pulse, round(limit * t.duty, 4))
-                idle_limit = t.read_idle if t.read_idle and op in (3, 5, 0x9f) else t.idle
+                idle_limit = t.read_idle if t.read_idle and op in (3, 5, 0x0b, 0x9f) else t.idle
                 self.transactions.append(words)
                 if self._is_driven():
                     z_deadline = end + t.disable + 0.001
@@ -361,5 +370,8 @@ class Checker:
                         r.add("SO-Z", "MISO driven while deselected")
                     elif not drv and last_drv and end >= 0:
                         z_deadline = None
-                        r.at_most("SO-Z", round(stamp - end, 3), t.disable)
+                        # A callable may first reveal an on-time release at the
+                        # deadline probe. Only a signal gives the actual edge time.
+                        if has_handle:
+                            r.at_most("SO-Z", round(stamp - end, 3), t.disable)
                 last_drv = drv

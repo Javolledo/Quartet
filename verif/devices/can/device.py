@@ -410,10 +410,14 @@ class Checker:
     def timing(self, start, end):
         t = self.clock.t
         nominal = t.tq * t.n
-        prev = start
-        # SOF through CRC only. The ACK can come from another oscillator.
+        prev = None
+        # Both ends of the interval must belong to the winner. ACK can
+        # come from another oscillator, as can any edge during arbitration.
         for edge in self.falls:
             if not start < edge < end:
+                continue
+            if prev is None:
+                prev = edge
                 continue
             elapsed = edge - prev
             n = max(1, round(elapsed / nominal))
@@ -456,12 +460,9 @@ class Checker:
                 return False
 
     async def listen(self, sof_already=False):
-        if sof_already:
-            start = self._sof_time
-        else:
-            if self.bus.read():
-                await self.bus.falling()
-            start = now()
+        if not sof_already and self.bus.read():
+            await self.bus.falling()
+        start = None
         dec = Decoder()
         if sof_already:
             dec.feed(0)
@@ -471,6 +472,10 @@ class Checker:
                 self.timing(start, now())
             b = await self.clock.bit(sof=not dec.raw)
             error = dec.feed(b)
+            # Count destuffed bits through IDE (standard vs extended)
+            # or through the extended RTR. A stuff bit must not move the boundary.
+            if start is None and len(dec.raw) >= 14 and (not dec.raw[13] or len(dec.raw) == 33):
+                start = now()
             if error:
                 self.report.add(error, f"invalid {dec.stage} at logical length {len(dec.raw)}")
                 self.errors.append(error)
@@ -491,7 +496,6 @@ class Checker:
                 else:
                     third = await self.clock.bit()
                     if not third:
-                        self._sof_time = self.clock.edge or now()
                         return True
                     return False
             count += 1
@@ -505,10 +509,7 @@ class Checker:
         try:
             sof_next = False
             while True:
-                if sof_next:
-                    self.falls = [e for e in self.falls if e >= self._sof_time]
-                else:
-                    self.falls.clear()
+                self.falls.clear()
                 sof_next = await self.listen(sof_next)
         finally:
             recorder.cancel()

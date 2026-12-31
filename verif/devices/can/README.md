@@ -39,7 +39,7 @@ Report.expect control in negatives or malformed_flags.
 
 | Rule | Limit and section | Negative stimulus |
 |---|---|---|
-| RATE | Falling-edge interval in SOF through CRC within [oscillator tolerance][osc], §§9–10 | +8000 ppm |
+| RATE | Falling-edge interval after arbitration through CRC within [oscillator tolerance][osc], §§3.2.1, 9–10 | +8000 ppm |
 | STUFF | Complement after five identical bits through CRC sequence, §6 | Inverted stuff bit |
 | CRC | Zero remainder for polynomial 4599 hex, §3.2.1 | Invert low CRC bit before stuffing |
 | CRCDEL | One recessive CRC delimiter, §3.2.1 | Dominant |
@@ -52,8 +52,10 @@ Report.expect control in negatives or malformed_flags.
 
 RATE estimates integer bit counts from adjacent falling edges with an
 allowance of twice configured jitter plus 2 ps per bit. It assumes an
-ideal bus and a common nominal rate. Multiple sources during arbitration,
-phase corrections, missing edges and propagation delay can bias this
+ideal bus and a common nominal rate. It starts with the first falling edge
+after standard IDE or extended RTR, counted without stuff bits. Earlier
+edges can come from different contenders, and receivers drive ACK.
+Phase corrections, missing edges and propagation delay can bias this
 estimate. No wire-only observer can recover each node's internal sample
 point or error counters.
 

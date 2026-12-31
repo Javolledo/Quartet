@@ -326,3 +326,31 @@ async def false_alarms(dut):
         failures.append(("sof_on_3rd_intermission_bit", (m.frames, [v.rule for v in m.report.violations[:5]])))
 
     assert not failures, f"false alarms / failures: {failures}"
+
+
+@cocotb.test()
+async def mixed_clocks(dut):
+    await settle()
+    # Both send the same ID. The faster remote requester loses at RTR.
+    # Their accumulated skew stays below one time quantum (62.5 ns).
+    for extended in (False, True):
+        (slow, fast), m, task = await setup(dut, rate=1000000, ppm=(-800, 800))
+        frame = Frame(0x155, b"winner", extended)
+        wire, last = encode(frame)
+        remote, _ = encode(Frame(frame.identifier, extended=extended, remote=True, dlc=frame.dlc))
+        wire[-9] = 0  # ACK from the receiver
+        rtr = last if extended else last - 1
+        assert remote[:rtr] == wire[:rtr] and remote[rtr] == 1 and wire[rtr] == 0
+
+        async def drive(node, seq):
+            for b in seq:
+                node.bus.open_drain(b)
+                await node.clock.time.wait(1000)
+            node.bus.release()
+
+        other = cocotb.start_soon(drive(fast, remote[:rtr+1]))
+        await drive(slow, wire + [1]*4)
+        await other
+        await stop(task)
+        assert m.frames == [frame]
+        m.report.clean()

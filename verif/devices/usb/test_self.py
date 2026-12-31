@@ -4,7 +4,7 @@ import cocotb
 from cocotb.triggers import First, Timer, with_timeout
 
 from common import Report, Timebase, pin, set_wire, settle
-from device import (ACK, BIT, CONFIG, DEVICE, FULL, HID_REPORT, IN, J, K, NAK, OUT, SE0, SE1,
+from device import (ACK, BIT, CONFIG, DATA, DEVICE, FULL, HID_REPORT, IN, J, K, NAK, OUT, SE0, SE1,
                     SETUP, SOF, STALL, Checker, Host, Keyboard, crc5, crc16, data, delay, drive,
                     encode, now, release, sof, token)
 
@@ -510,3 +510,126 @@ async def full_speed(dut):
             await h.send(sof(1), fault="CRC5")
         await stop(tasks)
         m.report.expect(rule)
+
+
+@cocotb.test()
+async def nak_flow_control(dut):
+    await settle()
+    h, k, m, tasks = await setup(dut, live=True, speed="full")
+    await h.reset()
+    reply = k.reply
+    busy = 5
+
+    def respond(raw):
+        nonlocal busy
+        if raw[0] == IN and busy:
+            busy -= 1
+            return bytes([NAK])
+        return reply(raw)
+
+    k.reply = respond
+    assert await h.control(0x80, 6, 0x100, 8) == DEVICE[:8]
+    starts = [ev.start for ev in m.events if ev.raw == token(IN)]
+    assert len(starts) == 6 and all(any(a < t < b for t in m.keeps) for a, b in zip(starts, starts[1:]))
+    assert h.retries == 0
+    busy = 3
+    try:
+        await h.transaction(IN, 0, 1, attempts=1, naks=1)
+    except TimeoutError:
+        pass
+    else:
+        raise AssertionError("exceeded NAK budget")
+    assert busy == 1 and h.retries == 0
+    k.configuration = 1
+    k.reports.append(KEY)
+    assert await h.transaction(IN, 1, 0, naks=1) == KEY
+    assert h.naks == 8
+    await stop(tasks)
+    m.report.clean()
+
+
+@cocotb.test()
+async def indexed_control_write(dut):
+    await settle()
+    h, k, m, tasks = await setup(dut, live=True, speed="full")
+    # The device NAKs the first OUT. The retry must repeat DATA1 and its payload.
+    answers = iter([bytes([ACK]), bytes([NAK]), bytes([ACK]), bytes([ACK]), data(1)])
+    k.reply = lambda raw: next(answers) if raw[0] in DATA + (IN,) else None
+    payload = bytes(range(11))
+    assert await h.control(0x41, 0x20, 0, 11, index=2, payload=payload) == b""
+    assert h.sent == [token(SETUP), data(0, bytes.fromhex("4120000002000b00")),
+                      token(OUT), data(1, payload[:8]), token(OUT), data(1, payload[:8]),
+                      token(OUT), data(0, payload[8:]), token(IN), bytes([ACK])]
+    # CDC ACM SET_LINE_CODING and GET_LINE_CODING for interface 2.
+    coding = bytes.fromhex("00c20100000008")
+    answers = iter([bytes([ACK]), bytes([ACK]), data(1), bytes([ACK]), data(1, coding), bytes([ACK])])
+    assert await h.control(0x21, 0x20, 0, 7, index=2, payload=coding) == b""
+    assert await h.control(0xa1, 0x21, 0, 7, index=2) == coding
+    assert h.sent[-12:] == [token(SETUP), data(0, bytes.fromhex("2120000002000700")),
+                            token(OUT), data(1, coding), token(IN), bytes([ACK]),
+                            token(SETUP), data(0, bytes.fromhex("a121000002000700")),
+                            token(IN), bytes([ACK]), token(OUT), data(1)]
+    for typ, length in [(0x21, 10), (0xa1, 11)]:
+        try:
+            await h.control(typ, 0x20, 0, length, index=2, payload=payload)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("inconsistent setup and data stage")
+    await stop(tasks)
+    m.report.clean()
+
+
+@cocotb.test()
+async def frame_budget(dut):
+    await settle()
+    for op in (IN, OUT):
+        h, k, m, tasks = await setup(dut, speed="full", live=True)
+        await h.reset()
+        payload = b"\xff" * 64
+        k.configuration = 1
+        k.reports.append(payload)
+        if op == OUT:
+            reply = k.reply
+            k.reply = lambda raw: bytes([ACK]) if raw == data(0, payload) else reply(raw)
+        await delay(h.due - now() - 50_000)
+        boundary = h.due
+        assert await h.transaction(op, 1, 0, payload if op == OUT else b"") == (payload if op == IN else b"")
+        assert abs(m.keeps[-1] - boundary) < .001
+        assert next(e.start for e in m.events if e.raw == token(op, 0, 1)) > boundary
+        await stop(tasks)
+        m.report.clean()
+
+
+@cocotb.test()
+async def dribble(dut):
+    await settle()
+    for speed in ("low", "full"):
+        h, k, m, tasks = await setup(dut, receiver=True, speed=speed)
+        bt = h.sp.bit
+        # The first CRC ends in five ones. Dribble can look like the sixth.
+        for toggle, payload in [(0, b"\x06\x30"), (1, KEY), (0, b"\xe7\xff")]:
+            raw = data(toggle, payload)
+            await h.send(token(OUT, 0, 1))
+            await delay(2 * bt)
+            reader = cocotb.start_soon(k.read())
+            await settle()
+            await h.send(raw, offsets={len(encode(raw)): .75 * bt}, eop=1.25 * bt)
+            assert (await reader).raw == raw
+            await delay(2 * bt)
+            await k.send(bytes([ACK]))
+            await delay(2 * bt)
+            assert m.packets[-2] == raw
+        await stop(tasks)
+        k.errors.clean()
+        m.report.clean()
+
+        for rule, payload, extra in [("SIZE", KEY, 2), ("STUFF", b"\x06\x30", 2), ("CRC16", KEY, .75)]:
+            h, k, m, tasks = await setup(dut, receiver=True, speed=speed)
+            await h.send(token(OUT, 0, 1))
+            await delay(2 * bt)
+            raw = data(0, payload)
+            fault = "CRC16" if rule == "CRC16" else None
+            await h.send(raw, fault=fault, offsets={len(encode(raw, fault)): extra * bt})
+            await stop(tasks)
+            m.report.expect(rule)

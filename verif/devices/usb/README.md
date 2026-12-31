@@ -29,6 +29,19 @@ frames after reset. The host schedules keep-alives/SOFs while these
 operations run, so an arbitrary external simulation delay can deliberately
 starve the bus.
 
+Host.control takes type, request, value, length and optional `index`
+(wIndex) and `payload` (OUT data, exactly wLength bytes). This profile
+uses eight-byte EP0 packets. Data starts at DATA1. Status uses DATA1 in
+the opposite direction, or IN without data (§§8.5.3, 9.3).
+
+NAK is flow control (§§5.3.2, 8.6.3). Host counts it in `naks`, separately
+from error retries. The `naks` argument to Host sets the EP0 retry limit
+(default 1000 per transaction). Host.transaction accepts an override for
+any endpoint. Exhaustion raises TimeoutError on EP0 and returns None on
+other endpoints, which default to a single poll. The model retries in
+the next frame, or after a frame duration without a running frame clock.
+This spacing is a host policy. SETUP must be acknowledged.
+
 ## Wire checks
 
 All section numbers refer to the [USB 2.0 specification][usb]. BT means
@@ -83,17 +96,25 @@ violate several instances of one rule.
   oscillator jitter and 99 ps skew. The ms parameter scales only long
   intervals, tested at 1000000 and 200000 ns. At the slow host frequency
   extreme, frame scheduling caps the interval at 1.0005 ms to respect the
-  separate frame limit. A transaction starts only with sufficient frame
-  time remaining. Standalone keep-alives/SOFs are a fixed-phase root-port
+  separate frame limit. Before each attempt the host budgets worst-case
+  stuffing, EOPs, turnaround and timeout at the slowest allowed rate,
+  using eight bytes at low speed and the maximum IN payload or actual OUT
+  length at full speed. It rounds up to whole microseconds and keeps
+  41 full-speed bit times before SOF plus the conservative 20-bit low-speed
+  prefix allowance (§11.3.3). Standalone keep-alives/SOFs are a fixed-phase root-port
   assumption. The specification allows other hub derivations and segmented
   resets.
 * Inject errors via Port.send fault, offsets, eop or Keyboard.faults.
   DROP and CRC16 retries preserve the report until ACK. Control support
   covers the listed descriptors, address and configuration. This is a
-  single attached keyboard without hub PRE, suspend/resume, dribble
-  compensation, disconnect, detailed HID class requests or exhaustive
+  single attached keyboard without hub PRE, suspend/resume,
+  disconnect, detailed HID class requests or exhaustive
   Chapter 9 validation. The checker does not verify descriptor contents.
   Bus contention producing X is raised by the shared Pin.
+* Endpoints and the checker in receiver mode tolerate one apparent extra
+  NRZI one at EOP (§7.1.9.1). The source checker still requires whole
+  octets. Seven consecutive ones, a missing final stuffed zero and bad
+  CRCs remain errors.
 
 ## Independent comparison
 
