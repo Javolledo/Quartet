@@ -118,6 +118,22 @@ def everything():
     return board
 
 
+def test_interrupts_of_two_protocols():
+    board = Board()
+    for t in (0, 2):
+        board.thread(t, LOOP, data={3: t})
+        board.interrupts(events=3 << 2 * t)
+    board.interrupts(errors=True)
+    irqen = lambda b: next(w.words for w in b.plan().writes() if (w.cluster, w.address) == (0, 0x603))
+    assert irqen(board) == [0x133]
+    left = board.copy()
+    left.drop_thread(0)
+    assert irqen(left) == [0x130] and irqen(board) == [0x133]
+    assert board.page(2) == {3: 2}
+    board.page(2)[3] = 7
+    assert board.page(2) == {3: 2}
+
+
 def test_every_register():
     plan = everything().plan()
     writes = {}

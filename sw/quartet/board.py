@@ -381,13 +381,21 @@ class Board:
                               "enable": enable, "invert": bool(invert), "shared": bool(shared), "idle": idle}
 
     def interrupts(self, events=0, errors=False, cluster=0):
-        """events: mask of the host events (2t and 2t + 1 of thread t). errors: interrupt on any error."""
+        """events: mask of the host events (2t and 2t + 1 of thread t). errors: interrupt on any error.
+
+        Each call adds to the earlier ones, so every protocol can ask for its own."""
         cluster = self._cluster(cluster)
         _number(events, 0, 0xFF, "events")
-        self._irq[cluster] = events | (isa.IRQEN_ERRORS if errors else 0)
+        self._irq[cluster] = self._irq.get(cluster, 0) | events | (isa.IRQEN_ERRORS if errors else 0)
+
+    def page(self, thread, cluster=0):
+        """{index: word}: what the data page of a thread starts with. A copy."""
+        return dict(self._threads[self._cluster(cluster), thread]["data"])
 
     def drop_thread(self, thread, cluster=0):
-        self._threads.pop((cluster, thread), None)
+        """Takes away the program, its data page and its interrupts."""
+        if self._threads.pop((cluster, thread), None) and cluster in self._irq:
+            self._irq[cluster] &= ~(3 << 2 * thread)
 
     def drop_line_unit(self, unit, cluster=0):
         self._units.pop((cluster, unit), None)

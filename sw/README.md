@@ -104,7 +104,7 @@ signal mask   signalx mask (other cluster)   notify mask (1, 2)
 
 `thread(t, program, data={}, group=0)`, `line_unit(u, ctrl=, div=, mid=, cfg=, ...)`,
 `memory(address, words, group=)`, `pin(name, line=(unit,n), enable=, invert=, idle=0|1|"z")`,
-`interrupts(events, errors)`.
+`interrupts(events, errors)` adds up. `page(t)`: its data.
 
 Change one protocol while others run: `new = board.copy()`, `new.drop_thread(0)`, `new.thread(...)`,
 `new.plan(previous=board).apply(link)`.
@@ -115,5 +115,5 @@ dictionary.
 ## Watch out
 
 - Registers and memory hold old or unknown values: set what you read.
-- Never run past the end: finish with `jmp` or `ret`.
+- Finish with `jmp` or `ret`.
 - Run-time errors (`late lost deny illegal`): four bits per thread in `ERR`.
