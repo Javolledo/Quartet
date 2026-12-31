@@ -143,10 +143,11 @@ def decoded(checker):
     return [[(s.head, s.data) for s in segments] for segments in checker.transactions]
 
 
-async def controller_noticed(dut, steps, right):
+async def controller_plays(dut, steps, right):
+    """The report, and whether everybody reads the right data."""
     report, checker, task = await bus(dut)
     sensor = I2cRegisterSensor(pin(dut, 0, 1), pin(dut, 1, 1), ADDRESS, mode="fast",
-                               registers=dict(enumerate(DATA, REGISTER)) if len(right[0]) > 1 else {})
+                               registers=dict(enumerate([*DATA, 0xFF], REGISTER)) if len(right[0]) > 1 else {})
     model = cocotb.start_soon(sensor.run())
     await delay(1)
     wires = {"sda": pin(dut, 0, 0), "scl": pin(dut, 1, 0)}
@@ -161,7 +162,12 @@ async def controller_noticed(dut, steps, right):
     task.cancel()
     model.cancel()
     await delay(1)
-    return bool(report.violations) or seen != (right, DATA)
+    return report, seen == (right, DATA)
+
+
+async def controller_noticed(dut, steps, right):
+    report, good = await controller_plays(dut, steps, right)
+    return bool(report.violations) or not good
 
 
 async def chip_as_target(sda, scl, levels, late_ns):
@@ -252,6 +258,16 @@ async def right_waveforms_are_not_mistakes(dut):
     for late_ns in (1, 300, 899):
         assert not await target_noticed(dut, (ACKS, late_ns), WRITTEN)
         assert not await target_noticed(dut, (READ_ANSWER, late_ns), ANSWERED)
+
+
+@cocotb.test()
+async def format_has_its_negative_controls(dut):
+    for name in ("no_start", "stop_after_the_start", "goes_on_after_a_nack"):
+        report, _ = await controller_plays(dut, CONTROLLER_WRITES[name], WRITTEN)
+        report.expect("I2C-FORMAT")
+    for name in ("last_byte_acknowledged", "first_byte_refused"):
+        report, _ = await controller_plays(dut, CONTROLLER_READS[name], READ_BACK)
+        report.expect("I2C-FORMAT")
 
 
 @cocotb.test()

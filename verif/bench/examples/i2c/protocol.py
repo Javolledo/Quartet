@@ -38,7 +38,7 @@ async def exercise(dut, bad, expect_failure=False):
         await chip.load(*setup(bad))
         pins = [chip.wire(k, 0) for k in ("uio0", "uio1")]
         sensor = I2cRegisterSensor(*pins, address=0x48, mode="fast", timebase=Timebase(),
-                                   stretch_bits={3: 3500})
+                                   stretch={3: 3500})
         checker = I2cChecker(*pins, chip.report, mode="fast")
         lows, periods = [], []
         chip.spawn(measure(pins[1], lows, periods))

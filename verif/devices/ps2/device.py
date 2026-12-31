@@ -1,591 +1,353 @@
-"""PS/2 keyboard/mouse protocol device models (Host, Device) and passive checker.
-
-Standard: IBM Personal System/2 Hardware Interface Technical Reference (Keyboard & Auxiliary
-Device Interface), open-collector CLK and DATA lines, 10 to 16.7 kHz clock (30..50 us low/high),
-11-bit Device-to-Host frames, Host-to-Device Request-to-Send (>=100 us inhibit) with ACK bit,
-and odd parity.
-"""
-from dataclasses import dataclass, field
+"""PS/2: a keyboard or mouse, a host and a checker that only listens. README.md has the source of every limit."""
+from dataclasses import dataclass
 
 from cocotb.simtime import get_sim_time
-from cocotb.triggers import First, Timer
+from cocotb.triggers import First
 
-from common import Timebase
+from common import Timebase, delay
 
-
-def _timer_ns(ns: float) -> Timer:
-    return Timer(max(round(ns * 1000.0), 1), "ps")
-
-
-# IBM PS/2 Technical Reference timing limits (ns)
-CLK_LOW_MIN_NS = 30_000.0    # 30 us -> max 16.67 kHz
-CLK_LOW_MAX_NS = 50_000.0    # 50 us -> min 10.0 kHz
-CLK_HIGH_MIN_NS = 30_000.0   # 30 us
-CLK_HIGH_MAX_NS = 50_000.0   # 50 us
-DATA_SETUP_MIN_NS = 5_000.0  # 5 us (T1)
-DATA_HOLD_MIN_NS = 5_000.0   # 5 us (T2)
-INHIBIT_MIN_NS = 100_000.0   # 100 us minimum CLK low for Host inhibit / RTS
-IDLE_MIN_NS = 50_000.0       # 50 us minimum bus idle before device transmits
+CLOCK_NS = (30e3, 50e3)                  # low and high time
+SETUP_NS = (5e3, 25e3)                   # the device moves DATA, and then CLK falls
+HOLD_NS = 5e3                            # CLK rises, and then the device moves DATA
+SAMPLE_NS = (5e3, 25e3)                  # CLK rises, and the device samples DATA of the host
+STABLE_NS = 1e3                          # CLK rises, and DATA of the host does not move any more
+GAP_NS = 50e3                            # end of a frame to the next one of the device
+REQUEST_NS = 60e3                        # CLK low before the host sends
+ABORT_NS = 100e3                         # CLK low that stops a frame for sure
+ANSWER_NS = 15e6                         # request of the host to the first clock
+REPLY_NS = 20e6                          # byte of the host to the reply
+FRAME_NS = 2e6                           # the clocks of one frame
 
 
-def odd_parity(byte: int) -> int:
-    """Return odd parity bit for an 8-bit byte (total 1s in byte + parity is odd)."""
-    return (bin(byte & 0xFF).count("1") & 1) ^ 1
+def now_ns():
+    return get_sim_time("ns")
+
+
+def odd_parity(byte):
+    return 1 ^ byte.bit_count() & 1
 
 
 @dataclass
 class Ps2Frame:
-    direction: str  # "d2h" or "h2d"
+    from_host: bool
     data: int
     parity_ok: bool = True
     stop_ok: bool = True
-    ack_ok: bool = True
-    start_ns: float = 0.0
-    end_ns: float = 0.0
+    acknowledged: bool = True            # only for a frame of the host
+
+
+def _decode(from_host, bits, acknowledged=True):
+    data = sum(bit << i for i, bit in enumerate(bits[:8]))
+    return Ps2Frame(from_host, data, bits[8] == odd_parity(data), bool(bits[9]), acknowledged)
 
 
 @dataclass
-class Ps2ErrorInjection:
-    clk_low_ns: float | None = None
-    clk_high_ns: float | None = None
-    data_setup_ns: float | None = None
-    data_hold_ns: float | None = None
-    bad_start: bool = False
-    bad_parity: bool = False
-    bad_stop: bool = False
-    no_ack: bool = False
-    inhibit_ns: float | None = None
+class Ps2DeviceBehaviour:
+    """What the device does. Give it other numbers to break a rule on purpose."""
+    low_ns: float = 40e3
+    high_ns: float = 40e3
+    setup_ns: float = 20e3
+    gap_ns: float = 55e3
+    sample_ns: float = 6e3               # when it reads a bit of the host, from the rising edge of CLK
+    answer_ns: float = 100e3             # from the request of the host to the first clock
+    reply_ns: float = 200e3
+    start_bit: int = 0
+    parity_flip: int = 0
+    stop_bit: int = 1
+    acknowledge: bool = True
 
 
 class Ps2Device:
-    """PS/2 device (keyboard/mouse) generating the 10-16.7 kHz clock for both directions."""
+    """Sends the bytes of `queue`, and takes those of the host, which are left in `received`.
 
-    def __init__(
-        self,
-        data_pin,
-        clk_pin,
-        clk_freq_hz: float = 12_500.0,
-        timebase: Timebase | None = None,
-        auto_reply: dict[int, list[int]] | None = None,
-        rx_inject: Ps2ErrorInjection | None = None,
-    ):
-        self.data = data_pin
-        self.clk = clk_pin
-        half_ns = 0.5e9 / float(clk_freq_hz)
-        self.clk_low_ns = half_ns
-        self.clk_high_ns = half_ns
-        self.time = timebase or Timebase()
-        self.auto_reply = dict(auto_reply or {})
-        self.rx_inject = rx_inject
-        self.received_from_host: list[Ps2Frame] = []
+    replies: byte of the host -> bytes that it sends back, 0xFA for the rest. After a wrong parity it asks again with 0xFE.
+    """
+
+    def __init__(self, data_pin, clk_pin, timebase=None, behaviour=None, replies=None):
+        self.data, self.clk, self.time = data_pin, clk_pin, timebase or Timebase()
+        self.behaviour, self.replies = behaviour or Ps2DeviceBehaviour(), replies or {}
+        self.queue, self.received = [], []
 
     def idle(self):
         self.data.release()
         self.clk.release()
 
-    async def _wait_bus_idle(self):
-        """Wait until CLK and DATA are continuously high for at least IDLE_MIN_NS."""
-        while True:
-            if self.clk.read() == 0:
-                await self.clk.wait_level(1)
-            if self.data.read() == 0:
-                await self.data.wait_level(1)
-            t0 = get_sim_time("ns")
-            await First(self.clk.falling(), self.data.falling(), self.time.wait(IDLE_MIN_NS))
-            if self.clk.read() == 1 and self.data.read() == 1 and (get_sim_time("ns") - t0) >= IDLE_MIN_NS * self.time.scale - 50.0:
-                return
+    async def run(self):
+        try:
+            while True:
+                if not self.clk.read():
+                    await self.clk.wait_level(1)
+                elif not self.data.read():
+                    await self._receive()
+                elif await self._quiet(self.behaviour.gap_ns) and self.queue:
+                    if await self._send(self.queue[0]):
+                        self.queue.pop(0)
+                    self.idle()
+        finally:
+            self.idle()
 
-    async def send_byte(self, value: int, inject: Ps2ErrorInjection | None = None, retry_on_inhibit: bool = True) -> bool:
-        """Send one byte Device-to-Host (11 bits). Aborts & retries if Host inhibits CLK."""
-        inj = inject or Ps2ErrorInjection()
-        t_low = self.clk_low_ns if inj.clk_low_ns is None else inj.clk_low_ns
-        t_high = self.clk_high_ns if inj.clk_high_ns is None else inj.clk_high_ns
-        p_bit = odd_parity(value) ^ (1 if inj.bad_parity else 0)
-        start_bit = 1 if inj.bad_start else 0
-        stop_bit = 0 if inj.bad_stop else 1
+    async def _quiet(self, ns):
+        """False if the host does something in this time."""
+        await First(self.clk.falling(), self.data.falling(), self.time.wait(ns))
+        return bool(self.clk.read() and self.data.read())
 
-        bits = [start_bit] + [((value >> i) & 1) for i in range(8)] + [p_bit, stop_bit]
-
-        while True:
-            await self._wait_bus_idle()
-            aborted = False
-
-            for idx, bit in enumerate(bits):
-                # Check if host inhibited CLK while high
-                if self.clk.read() == 0:
-                    aborted = True
-                    break
-
-                # Drive DATA while CLK is high, then wait setup before pulling CLK low
-                if idx == 0:
-                    self.data.open_drain(bit)
-                    setup = (0.5 * t_high) if inj.data_setup_ns is None else inj.data_setup_ns
-                    await First(self.clk.falling(), self.time.wait(setup))
-                    if self.clk.read() == 0:
-                        aborted = True
-                        break
-                else:
-                    if inj.data_hold_ns is not None and idx == 1:
-                        # Inject short hold right after previous falling edge? Note we are at CLK rising here.
-                        # Actually hold is measured from CLK falling to DATA change; handled below!
-                        pass
-                    if inj.data_setup_ns is not None and idx == 1:
-                        pre = max(t_high - inj.data_setup_ns, 1_000.0)
-                        await First(self.clk.falling(), self.time.wait(pre))
-                        if self.clk.read() == 0:
-                            aborted = True
-                            break
-                        self.data.open_drain(bit)
-                        await First(self.clk.falling(), self.time.wait(inj.data_setup_ns))
-                        if self.clk.read() == 0:
-                            aborted = True
-                            break
-                    else:
-                        half_hi = 0.5 * t_high
-                        await First(self.clk.falling(), self.time.wait(half_hi))
-                        if self.clk.read() == 0:
-                            aborted = True
-                            break
-                        self.data.open_drain(bit)
-                        await First(self.clk.falling(), self.time.wait(t_high - half_hi))
-                        if self.clk.read() == 0:
-                            aborted = True
-                            break
-
-                # Pull CLK low for t_low (Host samples DATA on falling edge)
-                self.clk.open_drain(0)
-                if inj.data_hold_ns is not None and idx == 0:
-                    # Violate hold time: change DATA right after CLK falls while CLK is still low
-                    await self.time.wait(inj.data_hold_ns)
-                    self.data.open_drain(bit ^ 1)
-                    await self.time.wait(max(t_low - inj.data_hold_ns, 1_000.0))
-                else:
-                    await self.time.wait(t_low)
-                self.clk.open_drain(1)
-
-                # Wait for CLK to rise (absorbing slow pull-up rise); if still low -> host inhibited!
-                if not await self.clk.wait_level(1, timeout_ns=5_000.0):
-                    aborted = True
-                    break
-
-            self.data.release()
-            self.clk.release()
-
-            if aborted:
-                if not retry_on_inhibit:
-                    return False
-                # Wait for host inhibit (and possible H2D transfer) to finish, then retransmit
-                await self.clk.wait_level(1)
-                continue
-
-            await self.time.wait(t_high)
-            return True
-
-    async def receive_from_host(self, inject: Ps2ErrorInjection | None = None) -> Ps2Frame:
-        """Wait for Host Request-to-Send (CLK=1, DATA=0), clock in 10 bits, and send ACK on clock 11."""
-        inj = inject or self.rx_inject or Ps2ErrorInjection()
-        t_low = self.clk_low_ns if inj.clk_low_ns is None else inj.clk_low_ns
-        t_high = self.clk_high_ns if inj.clk_high_ns is None else inj.clk_high_ns
-
-        # Wait for RTS condition: CLK == 1 and DATA == 0
-        while not (self.clk.read() == 1 and self.data.read() == 0):
-            await First(self.clk.change(), self.data.change())
-
-        start_ns = get_sim_time("ns")
-        # Brief wait before generating 1st falling edge
-        await self.time.wait(0.5 * t_high)
-
-        bits: list[int] = []
-        # 10 clocks: 8 data bits + parity + stop (Host drives DATA after CLK falls, Device samples on CLK rise)
-        for i in range(10):
-            self.clk.open_drain(0)
-            await self.time.wait(t_low)
-            self.clk.open_drain(1)
-            await self.clk.wait_level(1)
-            bits.append(self.data.read())
-            if i < 9:
-                await self.time.wait(t_high)
-            else:
-                await self.time.wait(0.5 * t_high)
-
-        data = sum((bits[i] << i) for i in range(8))
-        parity_bit = bits[8]
-        stop_bit = bits[9]
-        parity_ok = (parity_bit == odd_parity(data))
-        stop_ok = (stop_bit == 1)
-
-        # Clock 11: Device pulls DATA low (ACK = 0) mid-high, completes remaining 0.5 * t_high, then pulls CLK low
-        ack_val = 1 if inj.no_ack else 0
-        self.data.open_drain(ack_val)
-        await self.time.wait(0.5 * t_high)
+    async def _clock(self):
+        """Low period and rising edge. Returns False if the host holds CLK low."""
         self.clk.open_drain(0)
-        await self.time.wait(t_low)
-        self.clk.open_drain(1)
-        await self.clk.wait_level(1)
-        await self.time.wait(0.4 * t_high)
+        await self.time.wait(self.behaviour.low_ns)
+        self.clk.release()
+        return await self.clk.wait_level(1, 5e3)
+
+    async def _send(self, byte):
+        """Returns False if the host stops the frame, which it may do until the last clock."""
+        do = self.behaviour
+        high_ns = 0
+        bits = do.start_bit, *(byte >> i & 1 for i in range(8)), odd_parity(byte) ^ do.parity_flip, do.stop_bit
+        for number, bit in enumerate(bits):
+            if high_ns and await self.clk.wait_level(0, high_ns * self.time.scale):
+                return False
+            self.data.open_drain(bit)
+            if await self.clk.wait_level(0, do.setup_ns * self.time.scale):
+                return False
+            sent = await self._clock()
+            high_ns = do.high_ns - do.setup_ns
+            if not sent and number < 10:
+                return False
+        return True
+
+    async def _receive(self):
+        """The host has released CLK with DATA low."""
+        do = self.behaviour
+        if await self.clk.wait_level(0, do.answer_ns * self.time.scale) or self.data.read():
+            return
+        bits = []
+        while len(bits) < 10 or not bits[-1] and len(bits) < 100:      # without stop bit it goes on until DATA is high
+            if not await self._clock():
+                return
+            await self.time.wait(do.sample_ns)
+            bits.append(self.data.read())
+            if len(bits) >= 10 and bits[-1] and do.acknowledge:
+                self.data.open_drain(0)
+            await self.time.wait(do.high_ns - do.sample_ns)
+        await self._clock()
         self.data.release()
-        end_ns = get_sim_time("ns")
+        frame = _decode(True, bits)
+        self.received.append(frame)
+        again = not frame.parity_ok or not frame.stop_ok
+        self.queue[:0] = [0xFE] if again else self.replies.get(frame.data, [0xFA])
+        await self._quiet(do.reply_ns)
 
-        frame = Ps2Frame(
-            direction="h2d",
-            data=data,
-            parity_ok=parity_ok,
-            stop_ok=stop_ok,
-            ack_ok=(ack_val == 0),
-            start_ns=start_ns,
-            end_ns=end_ns,
-        )
-        self.received_from_host.append(frame)
-        return frame
 
-    async def run_responder(self):
-        """Continuously listen for Host-to-Device commands and send configured auto-replies."""
-        while True:
-            frame = await self.receive_from_host()
-            replies = self.auto_reply.get(frame.data, [])
-            for b in replies:
-                await self.send_byte(b)
+@dataclass
+class Ps2HostBehaviour:
+    """What the host does. Give it other numbers to break a rule on purpose."""
+    inhibit_ns: float = 120e3
+    change_ns: float = 10e3              # CLK falls to DATA changes
+    parity_flip: int = 0
+    stop_bit: int = 1
 
 
 class Ps2Host:
-    """PS/2 host receiving Device-to-Host frames, issuing Inhibit, and sending Host-to-Device commands."""
-
-    def __init__(self, data_pin, clk_pin, timebase: Timebase | None = None):
-        self.data = data_pin
-        self.clk = clk_pin
-        self.time = timebase or Timebase()
-        self.received: list[Ps2Frame] = []
+    def __init__(self, data_pin, clk_pin, timebase=None, behaviour=None):
+        self.data, self.clk, self.time = data_pin, clk_pin, timebase or Timebase()
+        self.behaviour = behaviour or Ps2HostBehaviour()
 
     def idle(self):
         self.data.release()
         self.clk.release()
 
-    async def inhibit(self, duration_ns: float = 120_000.0):
-        """Pull CLK low for duration_ns to inhibit device transmission, then release."""
+    async def inhibit(self, ns=120e3):
+        """Stops the device, also in the middle of a frame if ns is 100 us or more."""
+        await self.time.wait(1e3)                      # not at the same instant as the last edge of the device
         self.clk.open_drain(0)
-        await self.time.wait(duration_ns)
-        self.clk.open_drain(1)
+        await self.time.wait(ns)
+        self.clk.release()
+        await self._level(self.clk, 1, FRAME_NS, "CLK stays low")
 
-    async def receive_byte(self, timeout_ns: float | None = None) -> Ps2Frame | None:
-        """Receive one 11-bit Device-to-Host byte (sampling DATA on CLK falling edges)."""
-        bits: list[int] = []
-        start_ns = 0.0
-        for idx in range(11):
-            if timeout_ns is None:
-                await self.clk.falling()
-            else:
-                await First(self.clk.falling(), _timer_ns(timeout_ns))
-                if self.clk.read() != 0:
-                    return None
-            if idx == 0:
-                start_ns = get_sim_time("ns")
+    async def _level(self, wire, level, timeout_ns, what):
+        if not await wire.wait_level(level, timeout_ns):
+            raise TimeoutError(what)
+
+    async def receive(self, timeout_ns=REPLY_NS):
+        """The next frame of the device. Raises TimeoutError if it does not begin in this time, or if it does not end."""
+        bits = []
+        for number in range(11):
+            await self._level(self.clk, 0, FRAME_NS if number else timeout_ns, f"no clock {number + 1}")
             bits.append(self.data.read())
-            await self.clk.rising()
+            await self._level(self.clk, 1, FRAME_NS, "CLK stays low")
+        return _decode(False, bits[1:])
 
-        data = sum((bits[1 + i] << i) for i in range(8))
-        frame = Ps2Frame(
-            direction="d2h",
-            data=data,
-            parity_ok=(bits[9] == odd_parity(data)),
-            stop_ok=(bits[10] == 1),
-            ack_ok=True,
-            start_ns=start_ns,
-            end_ns=get_sim_time("ns"),
-        )
-        self.received.append(frame)
-        return frame
+    async def send(self, byte):
+        """Returns True if the device acknowledges. Raises TimeoutError if it does not give all the clocks."""
+        do = self.behaviour
+        try:
+            await self.time.wait(1e3)
+            self.clk.open_drain(0)
+            await self.time.wait(do.inhibit_ns)
+            self.data.open_drain(0)
+            await self.time.wait(5e3)
+            self.clk.release()
+            await self._level(self.clk, 1, FRAME_NS, "CLK stays low")
+            timeout_ns = ANSWER_NS
+            for bit in (*(byte >> i & 1 for i in range(8)), odd_parity(byte) ^ do.parity_flip,
+                        *([1] if do.stop_bit else [0, 1])):
+                await self._level(self.clk, 0, timeout_ns, "the device does not give clocks")
+                await self.time.wait(do.change_ns)
+                self.data.open_drain(bit)
+                await self._level(self.clk, 1, FRAME_NS, "CLK stays low")
+                timeout_ns = FRAME_NS
+            await self._level(self.clk, 0, FRAME_NS, "no clock 11")
+            self.data.release()
+            await delay(1)
+            acknowledged = not self.data.read()
+            await self._level(self.clk, 1, FRAME_NS, "CLK stays low")
+            await self._level(self.data, 1, FRAME_NS, "DATA stays low")
+            return acknowledged
+        finally:
+            self.idle()
 
-    async def send_byte(self, value: int, inject: Ps2ErrorInjection | None = None) -> bool:
-        """Send one byte Host-to-Device via Request-to-Send. Returns True if device ACKed."""
-        inj = inject or Ps2ErrorInjection()
-        inh_ns = 120_000.0 if inj.inhibit_ns is None else inj.inhibit_ns
-        p_bit = odd_parity(value) ^ (1 if inj.bad_parity else 0)
-        stop_bit = 0 if inj.bad_stop else 1
-        bits = [((value >> i) & 1) for i in range(8)] + [p_bit, stop_bit]
 
-        # 1. Inhibit CLK for >= 100 us
-        self.clk.open_drain(0)
-        await self.time.wait(inh_ns)
-        # 2. Request-to-Send: pull DATA low (Start bit), then release CLK
-        self.data.open_drain(0)
-        await self.time.wait(10_000.0)
-        self.clk.open_drain(1)
-
-        # 3. For each of 10 bits (D0..D7, Parity, Stop): update DATA while CLK is low
-        for idx, bit in enumerate(bits):
-            await self.clk.falling()
-            if inj.data_hold_ns is not None and idx == 1:
-                # Violate hold? Actually in H2D, hold is after CLK rising; handled after rising below
-                await self.time.wait(10_000.0)
-            elif inj.data_setup_ns is not None and idx == 0:
-                # Wait almost the entire low pulse before driving DATA -> short setup before CLK rising
-                await self.time.wait(max(38_000.0 - inj.data_setup_ns, 5_000.0))
-            else:
-                await self.time.wait(10_000.0)
-            self.data.open_drain(bit)
-            await self.clk.rising()
-            if inj.data_hold_ns is not None and idx == 0:
-                await self.time.wait(inj.data_hold_ns)
-                self.data.open_drain(bit ^ 1)
-
-        # Release DATA for ACK (already released if stop_bit == 1)
-        self.data.release()
-
-        # 4. Clock 11: sample ACK on falling edge
-        await self.clk.falling()
-        ack = (self.data.read() == 0)
-        await self.clk.rising()
-        await self.data.wait_level(1)
-        return ack
+class _Stopped(Exception):
+    """The clocks of a frame do not go on."""
 
 
 class Ps2Checker:
-    """Passive PS/2 bus decoder and IBM PS/2 Technical Reference timing/protocol checker.
-
-    Rules checked:
-    - PS2-CLK-LO:  clock low duration outside [30, 50] us
-    - PS2-CLK-HI:  clock high duration outside [30, 50] us
-    - PS2-SETUP:   data setup time before sampling edge < 5 us
-    - PS2-HOLD:    data hold time after sampling edge < 5 us
-    - PS2-START:   start bit != 0 (D2H)
-    - PS2-PARITY:  odd parity mismatch
-    - PS2-STOP:    stop bit != 1
-    - PS2-ACK:     H2D acknowledge bit != 0
-    - PS2-INHIBIT: Host RTS CLK-low inhibit duration < 100 us
-    """
+    """Checks the rules of README.md. Start run() with the bus idle. `frames` keeps what was decoded, `aborted` counts."""
 
     def __init__(self, data_pin, clk_pin, report):
-        self.data = data_pin
-        self.clk = clk_pin
-        self.report = report
-        self.frames: list[Ps2Frame] = []
+        self.data, self.clk, self.report = data_pin, clk_pin, report
+        self.frames, self.aborted = [], 0
+
+    async def _edge(self, timeout_ns=None):
+        """Waits for the next edge and returns "clk" or "data", or None after timeout_ns. With both, CLK is the first."""
+        end = float("inf") if timeout_ns is None else now_ns() + timeout_ns
+        while True:
+            if self.clk.read() != self.clk_level:
+                self.clk_level ^= 1
+                self.clk_time = now_ns()
+                return "clk"
+            if self.data.read() != self.data_level:
+                self.data_level ^= 1
+                self.data_time = now_ns()
+                return "data"
+            left = end - now_ns()
+            if left <= 0:
+                return None
+            await First(self.clk.change(), self.data.change(), *([] if timeout_ns is None else [delay(left)]))
+            await delay(0.001)                         # both wires may move at the same instant
+
+    def _between(self, rule, measured, limits):
+        """1 ns of margin for limits that are microseconds."""
+        self.report.at_least(rule, measured + 1, limits[0])
+        self.report.at_most(rule, measured - 1, limits[1])
 
     async def run(self):
-        eps = 50.0  # 50 ns tolerance for float rounding
-        last_data_change: float = 0.0
-
-        # Track DATA changes continuously in a helper coroutine? Or track inline using First!
-        # Tracking inline inside our event loop guarantees exact timestamps with zero races.
-        prev_clk = self.clk.read()
-        prev_data = self.data.read()
-        clk_fall_ns: float | None = None
-        clk_rise_ns: float | None = None
-
-        mode = "idle"  # "idle", "maybe_d2h", "d2h", "h2d"
-        bit_idx = 0
-        bits: list[int] = []
-        frame_start_ns = 0.0
-        last_sample_edge_ns: float | None = None
-        check_hold_next = False
-        pending_d2h_hi: float | None = None
-
+        self.clk_level, self.data_level = self.clk.read(), self.data.read()
+        self.clk_time = self.data_time = -1e12
+        self.command_time = None                       # of a byte of the host without reply
         while True:
-            await First(self.clk.change(), self.data.change())
-            now = get_sim_time("ns")
-            cur_clk = self.clk.read()
-            cur_data = self.data.read()
-            clk_changed = (cur_clk != prev_clk)
-            data_changed = (cur_data != prev_data)
+            left = None if self.command_time is None else self.command_time + REPLY_NS - now_ns()
+            edge = await self._edge(left)
+            if edge is None:
+                self.report.add("PS2-REPLY", "no reply to the byte of the host")
+                self.command_time = None
+            elif edge == "clk":
+                await self._host_holds_clk()
+            elif not self.data_level:
+                await self._frame(self._device_frame)
 
-            if data_changed:
-                # Check data hold time after previous sampling edge
-                if check_hold_next and last_sample_edge_ns is not None:
-                    hold = now - last_sample_edge_ns
-                    if hold < DATA_HOLD_MIN_NS - eps:
-                        self.report.add(
-                            "PS2-HOLD",
-                            f"data hold {hold / 1000:.2f} us < min 5.0 us ({mode})",
-                        )
-                    check_hold_next = False
-                last_data_change = now
+    async def _host_holds_clk(self):
+        """CLK has fallen with DATA high and nothing going on. It is the host, or a device without start bit."""
+        fall, self.command_time = self.clk_time, None
+        while not self.clk_level:
+            await self._edge()
+        low = self.clk_time - fall
+        if not self.data_level:
+            self.report.at_least("PS2-INHIBIT", low, REQUEST_NS)
+            await self._frame(self._host_frame)
+        elif low <= CLOCK_NS[1] + 1 and await self._edge(CLOCK_NS[1] + 1) == "clk":
+            self.report.add("PS2-START", "clocks without start bit")
+            while await self._edge(ABORT_NS) is not None or not self.clk_level:
+                pass
 
-                # Detect RTS: DATA pulled low while CLK is held low!
-                if mode == "inhibit" and cur_clk == 0 and cur_data == 0:
-                    pass  # will measure inhibit duration when CLK rises!
+    async def _frame(self, kind):
+        try:
+            while await kind():                        # the host stopped it to send something itself
+                kind = self._host_frame
+        except _Stopped as error:
+            self.report.add("PS2-CLK-HI", str(error))
 
-            if clk_changed:
-                if cur_clk == 0:
-                    # CLK falling edge
-                    # Check CLK high time if mid-frame (bit_idx > 0); defer for d2h in case this is a Host Inhibit
-                    if mode == "h2d" and bit_idx > 0 and clk_rise_ns is not None:
-                        t_hi = now - clk_rise_ns
-                        if t_hi < CLK_HIGH_MIN_NS - eps or t_hi > CLK_HIGH_MAX_NS + eps:
-                            self.report.add(
-                                "PS2-CLK-HI",
-                                f"CLK high {t_hi / 1000:.2f} us outside [30.0, 50.0] us ({mode})",
-                            )
-                    elif mode == "d2h" and bit_idx > 0 and clk_rise_ns is not None:
-                        pending_d2h_hi = now - clk_rise_ns
-                    else:
-                        pending_d2h_hi = None
+    async def _clock(self, number, from_host):
+        """From CLK high to its next rising edge. Returns the bit, or None if the host stops the frame."""
+        rise, first = self.clk_time, number == 1
+        begin = self.data_time if first else rise      # in the first clock the bit is already there
+        bit, wrong = self.data_level, []
+        while True:
+            left = (ANSWER_NS if from_host and first else 4 * CLOCK_NS[1]) - (now_ns() - begin)
+            edge = await self._edge(max(left, 0))
+            if edge is None:
+                raise _Stopped(f"no clock {number}")
+            if edge == "clk":
+                break
+            high = self.data_time - rise
+            if from_host:
+                if high < SAMPLE_NS[0] - 1:
+                    bit = self.data_level
+                elif number >= 11 and bit:             # after the stop bit it is the acknowledge of the device
+                    continue
+                if high > STABLE_NS + 1:
+                    wrong.append(("PS2-STABLE", high, 0, STABLE_NS))
+            elif not first:
+                wrong.append(("PS2-HOLD", high, HOLD_NS, CLOCK_NS[1]))
+        fall = self.clk_time
+        if not from_host:
+            bit = self.data_level
+            if self.data_time > rise:
+                wrong.append(("PS2-SETUP", fall - self.data_time, *SETUP_NS))
+        if not first:
+            wrong.append(("PS2-CLK-HI", fall - rise, *CLOCK_NS))
+        self.acknowledged = not self.data_level
+        while not self.clk_level:
+            if await self._edge() == "data" and not from_host:
+                wrong.append(("PS2-HOLD", 0, HOLD_NS, 0))
+        low = self.clk_time - fall
+        if low + 1 >= ABORT_NS:
+            if number < 11:
+                self.aborted += 1
+                return None
+        else:
+            wrong.append(("PS2-CLK-LO", low, *CLOCK_NS))
+        for rule, measured, *limits in wrong:
+            self._between(rule, measured, limits)
+        return bit
 
-                    clk_fall_ns = now
-                    if mode == "idle":
-                        # Could be either D2H start (CLK low 30..50 us) OR Host Inhibit (>= 100 us)
-                        # Sample DATA now in case it's D2H!
-                        d2h_start_bit = cur_data
-                        d2h_setup = now - last_data_change
-                        frame_start_ns = now
-                        mode = "maybe_d2h"
-                        bits = [d2h_start_bit]
-                        bit_idx = 0
-                        # Record tentative sample edge for D2H bit 0
-                        last_sample_edge_ns = now
-                        check_hold_next = True
-                        # Defer setup check until we know it's D2H (not host inhibit!)
-                        maybe_d2h_setup = d2h_setup
-                    elif mode == "d2h":
-                        # Sample next D2H bit on CLK falling edge
-                        if last_data_change > 0 and clk_rise_ns is not None and last_data_change >= clk_rise_ns - eps:
-                            setup = now - last_data_change
-                            if setup < DATA_SETUP_MIN_NS - eps:
-                                self.report.add(
-                                    "PS2-SETUP",
-                                    f"D2H data setup {setup / 1000:.2f} us < min 5.0 us",
-                                )
-                        bits.append(cur_data)
-                        last_sample_edge_ns = now
-                        check_hold_next = True
-                    elif mode == "h2d":
-                        if bit_idx == 10:
-                            # Clock 11 falling edge: ACK bit driven by device!
-                            bits.append(cur_data)
-                            last_sample_edge_ns = now
-                            check_hold_next = True
-                        else:
-                            check_hold_next = False
-                else:
-                    # CLK rising edge
-                    clk_rise_ns = now
-                    low_dur = (now - clk_fall_ns) if clk_fall_ns is not None else 0.0
+    async def _device_frame(self):
+        gap = self.data_time - self.clk_time
+        bits = []
+        for number in range(1, 12):
+            bit = await self._clock(number, from_host=False)
+            if bit is None:
+                return not self.data_level
+            bits.append(bit)
+        self.report.at_least("PS2-GAP", gap + 1, GAP_NS)
+        if bits[0]:
+            self.report.add("PS2-START", "the start bit ends before the first clock")
+        self._add(_decode(False, bits[1:]))
+        self.command_time = None
 
-                    if mode == "maybe_d2h":
-                        if cur_data == 0 and bits[0] == 1:
-                            # Host pulled CLK low while DATA was high, then pulled DATA low (RTS) -> H2D!
-                            check_hold_next = False
-                            if low_dur < INHIBIT_MIN_NS - eps:
-                                self.report.add(
-                                    "PS2-INHIBIT",
-                                    f"Host RTS inhibit {low_dur / 1000:.2f} us < min 100.0 us",
-                                )
-                            mode = "h2d"
-                            bits = []
-                            bit_idx = 0
-                            frame_start_ns = now
-                        elif low_dur >= INHIBIT_MIN_NS - eps and cur_data == 1:
-                            # Pure Host Inhibit (without RTS) -> bus returns to idle cleanly
-                            check_hold_next = False
-                            mode = "idle"
-                            bits = []
-                            bit_idx = 0
-                        else:
-                            # Normal Device-to-Host bit 0!
-                            mode = "d2h"
-                            if bits[0] != 0:
-                                self.report.add("PS2-START", f"D2H start bit is {bits[0]}, expected 0")
-                            elif last_data_change > 0 and maybe_d2h_setup < DATA_SETUP_MIN_NS - eps:
-                                self.report.add(
-                                    "PS2-SETUP",
-                                    f"D2H start setup {maybe_d2h_setup / 1000:.2f} us < min 5.0 us",
-                                )
-                            if low_dur < CLK_LOW_MIN_NS - eps or low_dur > CLK_LOW_MAX_NS + eps:
-                                self.report.add(
-                                    "PS2-CLK-LO",
-                                    f"CLK low {low_dur / 1000:.2f} us outside [30.0, 50.0] us (d2h)",
-                                )
-                            bit_idx = 1
+    async def _host_frame(self):
+        bits, number = [], 0
+        while len(bits) < 11 or not bits[-1]:
+            number += 1
+            bit = await self._clock(number, from_host=True)
+            if bit is None:
+                return not self.data_level
+            bits.append(bit)
+        self._add(_decode(True, bits[1:], self.acknowledged))
+        self.command_time = self.clk_time
 
-                    elif mode == "d2h":
-                        # Check if Host inhibited mid-frame (CLK held low >= 100 us)
-                        if low_dur >= INHIBIT_MIN_NS - eps:
-                            check_hold_next = False
-                            pending_d2h_hi = None
-                            if cur_data == 0:
-                                # Mid-frame inhibit transitioned straight into RTS!
-                                mode = "h2d"
-                                bits = []
-                                bit_idx = 0
-                                frame_start_ns = now
-                            else:
-                                # Mid-frame inhibit aborted D2H frame cleanly
-                                mode = "idle"
-                                bits = []
-                                bit_idx = 0
-                        else:
-                            if pending_d2h_hi is not None:
-                                if pending_d2h_hi < CLK_HIGH_MIN_NS - eps or pending_d2h_hi > CLK_HIGH_MAX_NS + eps:
-                                    self.report.add(
-                                        "PS2-CLK-HI",
-                                        f"CLK high {pending_d2h_hi / 1000:.2f} us outside [30.0, 50.0] us (d2h)",
-                                    )
-                                pending_d2h_hi = None
-                            if low_dur < CLK_LOW_MIN_NS - eps or low_dur > CLK_LOW_MAX_NS + eps:
-                                self.report.add(
-                                    "PS2-CLK-LO",
-                                    f"CLK low {low_dur / 1000:.2f} us outside [30.0, 50.0] us (d2h)",
-                                )
-                            bit_idx += 1
-                            if bit_idx == 11:
-                                # Complete 11-bit D2H frame!
-                                check_hold_next = False
-                                data = sum((bits[1 + i] << i) for i in range(8))
-                                p_ok = (bits[9] == odd_parity(data))
-                                s_ok = (bits[10] == 1)
-                                if not p_ok:
-                                    self.report.add("PS2-PARITY", f"D2H parity error on 0x{data:02X}")
-                                if not s_ok:
-                                    self.report.add("PS2-STOP", f"D2H stop bit 0 on 0x{data:02X}")
-                                self.frames.append(
-                                    Ps2Frame(
-                                        direction="d2h", data=data, parity_ok=p_ok, stop_ok=s_ok,
-                                        ack_ok=True, start_ns=frame_start_ns, end_ns=now,
-                                    )
-                                )
-                                mode = "idle"
-                                bits = []
-                                bit_idx = 0
-
-                    elif mode == "h2d":
-                        if low_dur < CLK_LOW_MIN_NS - eps or low_dur > CLK_LOW_MAX_NS + eps:
-                            self.report.add(
-                                "PS2-CLK-LO",
-                                f"CLK low {low_dur / 1000:.2f} us outside [30.0, 50.0] us (h2d)",
-                            )
-                        if bit_idx < 10:
-                            # Device samples H2D bits (D0..D7, Parity, Stop) on CLK rising edge
-                            if clk_fall_ns is not None and last_data_change >= clk_fall_ns - eps:
-                                setup = now - last_data_change
-                                if setup < DATA_SETUP_MIN_NS - eps:
-                                    self.report.add(
-                                        "PS2-SETUP",
-                                        f"H2D data setup {setup / 1000:.2f} us < min 5.0 us",
-                                    )
-                            bits.append(cur_data)
-                            last_sample_edge_ns = now
-                            check_hold_next = True
-                            bit_idx += 1
-                        else:
-                            # End of clock 11 (ACK clock) -> finish H2D frame!
-                            check_hold_next = False
-                            data = sum((bits[i] << i) for i in range(8))
-                            p_ok = (bits[8] == odd_parity(data))
-                            s_ok = (bits[9] == 1)
-                            a_ok = (bits[10] == 0)
-                            if not p_ok:
-                                self.report.add("PS2-PARITY", f"H2D parity error on 0x{data:02X}")
-                            if not s_ok:
-                                self.report.add("PS2-STOP", f"H2D stop bit 0 on 0x{data:02X}")
-                            if not a_ok:
-                                self.report.add("PS2-ACK", f"H2D missing ACK on 0x{data:02X}")
-                            self.frames.append(
-                                Ps2Frame(
-                                    direction="h2d", data=data, parity_ok=p_ok, stop_ok=s_ok,
-                                    ack_ok=a_ok, start_ns=frame_start_ns, end_ns=now,
-                                )
-                            )
-                            mode = "idle"
-                            bits = []
-                            bit_idx = 0
-
-            prev_clk = cur_clk
-            prev_data = cur_data
+    def _add(self, frame):
+        self.frames.append(frame)
+        for rule, good in (("PS2-PARITY", frame.parity_ok), ("PS2-STOP", frame.stop_ok), ("PS2-ACK", frame.acknowledged)):
+            if not good:
+                self.report.add(rule, f"0x{frame.data:02X} of the {'host' if frame.from_host else 'device'}")

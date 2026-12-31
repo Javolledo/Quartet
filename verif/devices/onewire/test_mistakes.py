@@ -135,7 +135,8 @@ def decoded(checker):
     return [(m.presence, m.rom_command, m.command, list(m.data)) for m in checker.messages]
 
 
-async def controller_noticed(dut, pulses, device, right):
+async def controller_plays(dut, pulses, device, right):
+    """The report, and whether the checker reads the right messages."""
     report, checker, task = await bus(dut)
     model = cocotb.start_soon(device.run())
     await delay(1)
@@ -148,18 +149,20 @@ async def controller_noticed(dut, pulses, device, right):
     task.cancel()
     model.cancel()
     await delay(1)
-    return bool(report.violations) or decoded(checker) != right
+    return report, decoded(checker) == right
 
 
 async def thermometer_noticed(dut, pulses):
     right = [(True, 0xCC, 0x4E, SETTINGS), (True, 0xCC, 0xBE, SCRATCHPAD)]
-    return await controller_noticed(dut, pulses, Ds18b20(pin(dut, 0, 1)), right)
+    report, good = await controller_plays(dut, pulses, Ds18b20(pin(dut, 0, 1)), right)
+    return bool(report.violations) or not good
 
 
 async def memory_noticed(dut, pulses):
     row = ROW + list(crc16([0x0F, *ROW]))
     right = [(True, 0x3C, None, []), (True, 0xCC, 0x0F, row), (True, None, None, [])]
-    return await controller_noticed(dut, pulses, Ds2431(pin(dut, 0, 1)), right)
+    report, good = await controller_plays(dut, pulses, Ds2431(pin(dut, 0, 1)), right)
+    return bool(report.violations) or not good
 
 
 async def chip_as_device(wire, high=30, low=120, first=8, data=ROM, hold=30, late=0):
@@ -221,6 +224,16 @@ async def every_controller_mistake_is_noticed(dut):
 async def every_overdrive_mistake_is_noticed(dut):
     missed = await unnoticed(memory_noticed, dut, OVERDRIVE_MISTAKES)
     assert not missed, missed
+
+
+@cocotb.test()
+async def search_and_presence_have_their_negative_controls(dut):
+    thermometer = Ds18b20(pin(dut, 0, 1))
+    wrong_way = reset() + write(0xF0) + read(1)[:2] + bits([1])      # the first bit of the family 0x28 is 0
+    report, _ = await controller_plays(dut, wrong_way, thermometer, [])
+    report.expect("OW-SEARCH")
+    report, _ = await controller_plays(dut, write(0xCC), thermometer, [])
+    report.expect("OW-PRESENCE")
 
 
 @cocotb.test()

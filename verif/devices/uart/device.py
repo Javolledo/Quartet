@@ -5,7 +5,7 @@ import cocotb
 from cocotb.simtime import get_sim_time
 from cocotb.triggers import First
 
-from common import Timebase, delay
+from common import Timebase
 
 FASTEST, SLOWEST = 1.023, 0.975      # legal rate of the sender divided by the nominal rate (V.14 clause 3)
 EDGE_TOLERANCE = 1 / 16              # bits that one edge may be out of place: one tick of a 16x receiver
