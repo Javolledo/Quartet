@@ -1,0 +1,51 @@
+# What takes longer than the tests of every push: strict lint, comparison of the RTL with the model clock by clock, and every protocol.
+name: verify
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rtl:
+    name: Lint and comparison with the model
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: YosysHQ/setup-oss-cad-suite@v4
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Python packages
+        run: python -m venv .venv && .venv/bin/pip install -r test/requirements.txt
+      - name: Strict lint
+        run: verif/lint.sh
+      - name: RTL against the model, one minute
+        run: verif/lockstep/run.sh 1
+
+  protocols:
+    name: Protocols on the model and on the RTL
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        chip: [model, rtl]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: YosysHQ/setup-oss-cad-suite@v4
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Python packages
+        run: python -m venv .venv && .venv/bin/pip install -r test/requirements.txt
+      - name: Every example
+        env:
+          CHIP: ${{ matrix.chip }}
+          QUARTET_SEED: ${{ github.run_number }}
+        run: .venv/bin/python -B verif/bench/run.py -j 2 examples/*/
