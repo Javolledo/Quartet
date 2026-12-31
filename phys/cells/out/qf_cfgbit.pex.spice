@@ -1,0 +1,32 @@
+* NGSPICE file created from qf_cfgbit.ext - technology: ihp-sg13cmos5l
+
+.subckt qf_cfgbit VSS VDD BL X Q WL WLB
+X0 X WLB BL VDD sg13_lv_pmos ad=0.15825p pd=1.31u as=0.306p ps=2.48u w=0.9u l=0.13u
+X1 VSS Q X VSS sg13_lv_nmos ad=56.25f pd=0.71u as=56.25f ps=0.71u w=0.15u l=0.4u
+X2 Q X VSS VSS sg13_lv_nmos ad=0.102p pd=1.28u as=56.25f ps=0.71u w=0.3u l=0.13u
+X3 Q X VDD VDD sg13_lv_pmos ad=0.306p pd=2.48u as=0.15825p ps=1.31u w=0.9u l=0.13u
+X4 VDD Q X VDD sg13_lv_pmos ad=0.15825p pd=1.31u as=0.15825p ps=1.31u w=0.15u l=0.4u
+X5 X WL BL VSS sg13_lv_nmos ad=56.25f pd=0.71u as=0.102p ps=1.28u w=0.3u l=0.13u
+C0 VDD WLB 0.16362f
+C1 VDD BL 0.02066f
+C2 VDD X 0.12817f
+C3 VDD Q 0.30024f
+C4 VDD WL 0.00433f
+C5 WLB BL 0.02493f
+C6 WLB X 0.02493f
+C7 WLB Q 0.01241f
+C8 WLB WL 0.00862f
+C9 BL X 0.18353f
+C10 BL Q 0.00118f
+C11 BL WL 0.01976f
+C12 X Q 0.29984f
+C13 X WL 0.01976f
+C14 Q WL 0.01241f
+C15 WL VSS 0.18214f
+C16 Q VSS 0.27034f
+C17 X VSS 0.19909f
+C18 BL VSS 0.09625f
+C19 WLB VSS 0.03031f
+C20 VDD VSS 0.12577f
+.ends
+

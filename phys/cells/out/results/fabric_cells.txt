@@ -1,0 +1,1 @@
+qf_cfgbit:552 qf_mux16:80 sg13cmos5l_and2_1:12 sg13cmos5l_buf_1:80 sg13cmos5l_buf_2:35 sg13cmos5l_buf_4:40 sg13cmos5l_dfrbpq_1:16 sg13cmos5l_inv_2:35 sg13cmos5l_inv_4:16 sg13cmos5l_mux2_1:8 sg13cmos5l_mux4_1:12 sg13cmos5l_tielo:1

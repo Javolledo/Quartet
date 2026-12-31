@@ -1,0 +1,9 @@
+* qf_cfgbit: schematic netlist, no parasitics
+.subckt qf_cfgbit BL X Q WL WLB VDD VSS
+Xn0 BL WL X VSS sg13_lv_nmos w=0.3u l=0.13u ng=1 m=1
+Xp1 BL WLB X VDD sg13_lv_pmos w=0.9u l=0.13u ng=1 m=1
+Xn2 X Q VSS VSS sg13_lv_nmos w=0.15u l=0.4u ng=1 m=1
+Xp3 X Q VDD VDD sg13_lv_pmos w=0.15u l=0.4u ng=1 m=1
+Xn4 Q X VSS VSS sg13_lv_nmos w=0.3u l=0.13u ng=1 m=1
+Xp5 Q X VDD VDD sg13_lv_pmos w=0.9u l=0.13u ng=1 m=1
+.ends

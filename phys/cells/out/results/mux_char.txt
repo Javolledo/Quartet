@@ -1,0 +1,103 @@
+== NMOS-only pass tree (4 in series) into an inverter: why the multiplexer uses transmission gates ==
+point          keeper  level reached V  inverter out V  inverter current uA
+ss -40 1.08 V  no                0.515           1.033                 0.80
+ss -40 1.08 V  yes               0.515           1.035                 0.79
+ss+125 1.08 V  no                0.585           0.090                 5.01
+ss+125 1.08 V  yes               1.080           0.000                 0.00
+tt +27 1.20 V  no                0.717           0.020                 5.34
+tt +27 1.20 V  yes               1.200           0.000                 0.00
+
+== static: selected input at a rail, all others at the opposite rail ==
+netlist     point           worst |V(Y)-rail| mV  worst buffer current nA  worst total nA
+schematic   ss+125 1.08 V                 0.014                    0.525           4.492  ok
+schematic   ss -40 1.08 V                 0.000                    0.006           0.075  ok
+schematic   ff+125 1.32 V                 0.312                   20.610          71.877  ok
+extracted   ss+125 1.08 V                 0.014                    0.525           4.492  ok
+extracted   ss -40 1.08 V                 0.000                    0.006           0.075  ok
+extracted   ff+125 1.32 V                 0.312                   20.610          71.877  ok
+
+== data delay: buf_1 -> input pin -> Y (3 fF) -> buf_1 (5 fF). Times in ps from the input pin ==
+netlist     point           in     to Y r/f  to buffer out r/f   Y slew r/f   Y high/low V
+schematic   ss+125 1.08 V   0   413/411        656/642        793/723     1.080/0.000
+schematic   ss+125 1.08 V  15   424/399        668/630        801/715     1.080/0.000
+schematic   ss -40 1.08 V   0   439/426        722/689        780/693     1.080/0.000
+schematic   ss -40 1.08 V  15   451/413        733/675        788/683     1.080/0.000
+schematic   tt +27 1.20 V   0   250/239        398/375        512/429     1.200/0.000
+schematic   tt +27 1.20 V  15   257/231        405/367        517/424     1.200/0.000
+schematic   ff -40 1.32 V   0   152/153        244/239        327/298     1.320/0.000
+schematic   ff -40 1.32 V  15   157/148        248/234        331/295     1.320/0.000
+extracted   ss+125 1.08 V   0   593/590        852/834       1027/936     1.080/0.000
+extracted   ss+125 1.08 V  15   485/457        733/691        875/781     1.080/0.000
+extracted   ss -40 1.08 V   0   650/629        946/902       1019/907     1.080/0.000
+extracted   ss -40 1.08 V  15   523/480        809/744        867/753     1.080/0.000
+extracted   tt +27 1.20 V   0   359/341        518/486        665/556     1.200/0.000
+extracted   tt +27 1.20 V  15   295/266        447/405        568/466     1.200/0.000
+extracted   ff -40 1.32 V   0   217/216        316/309        425/386     1.320/0.000
+extracted   ff -40 1.32 V  15   181/170        275/259        365/325     1.320/0.000
+5 x mux4_1  ss+125 1.08 V   0   525/590        643/711        108/111     1.080/0.000
+5 x mux4_1  ss+125 1.08 V  15   511/600        629/720        108/111     1.080/0.000
+5 x mux4_1  ss -40 1.08 V   0   526/611        645/733         93/97      1.080/0.000
+5 x mux4_1  ss -40 1.08 V  15   510/620        629/743         92/97      1.080/0.000
+5 x mux4_1  tt +27 1.20 V   0   318/368        392/444         71/71      1.200/0.000
+5 x mux4_1  tt +27 1.20 V  15   309/374        383/450         71/71      1.200/0.000
+5 x mux4_1  ff -40 1.32 V   0   212/233        260/281         50/49      1.320/0.000
+5 x mux4_1  ff -40 1.32 V  15   206/237        254/286         50/49      1.320/0.000
+
+== select delay (the cell used as look-up table): buf_1 -> select pin -> Y -> buf_1. ps from the select pin ==
+netlist     point          sel  to buffer out r/f
+schematic   ss+125 1.08 V   0      739/720     
+schematic   ss+125 1.08 V   3      434/422     
+schematic   ss -40 1.08 V   0      797/767     
+schematic   ss -40 1.08 V   3      485/459     
+schematic   tt +27 1.20 V   0      448/428     
+schematic   tt +27 1.20 V   3      267/249     
+extracted   ss+125 1.08 V   0      975/955     
+extracted   ss+125 1.08 V   3      444/408     
+extracted   ss -40 1.08 V   0     1055/1022    
+extracted   ss -40 1.08 V   3      497/451     
+extracted   tt +27 1.20 V   0      591/567     
+extracted   tt +27 1.20 V   3      272/241     
+5 x mux4_1  ss+125 1.08 V   0      696/735     
+5 x mux4_1  ss+125 1.08 V   3      284/303     
+5 x mux4_1  ss -40 1.08 V   0      709/768     
+5 x mux4_1  ss -40 1.08 V   3      290/318     
+5 x mux4_1  tt +27 1.20 V   0      428/456     
+5 x mux4_1  tt +27 1.20 V   3      176/189     
+
+== kickback: an extracted bit drives the first-level select, all 16 inputs switch together ==
+   X is the storage node, Q the output that drives the select. 'ideal': 50 ps edges from ideal sources;
+   'buf_4': each input from its own library buffer, all switching at the same instant.
+drive  point            x      X min..max      Q min..max  X move mV  Q move mV state kept
+ideal  ss -40 1.08 V   0  -0.059.. 0.044   0.811.. 1.303       59.2      269.1        yes  ok
+ideal  ss -40 1.08 V   1   1.008.. 1.173  -0.281.. 0.316       92.5      315.9        yes  ok
+ideal  ss+125 1.08 V   0  -0.079.. 0.061   0.791.. 1.330       79.1      289.0        yes  ok
+ideal  ss+125 1.08 V   1   0.987.. 1.185  -0.317.. 0.340      105.4      339.5        yes  ok
+ideal  ff+125 1.32 V   0  -0.073.. 0.060   1.009.. 1.584       73.5      310.7        yes  ok
+ideal  ff+125 1.32 V   1   1.209.. 1.430  -0.398.. 0.413      110.8      413.3        yes  ok
+ideal  ff -40 1.32 V   0  -0.045.. 0.043   1.042.. 1.549       44.5      278.2        yes  ok
+ideal  ff -40 1.32 V   1   1.243.. 1.415  -0.330.. 0.360       94.9      360.1        yes  ok
+buf_4  ss -40 1.08 V   0  -0.078.. 0.058   0.790.. 1.314       78.3      289.5        yes  ok
+buf_4  ss -40 1.08 V   1   0.987.. 1.173  -0.309.. 0.306       93.0      308.9        yes  ok
+buf_4  ss+125 1.08 V   0  -0.087.. 0.069   0.791.. 1.320       86.9      289.4        yes  ok
+buf_4  ss+125 1.08 V   1   0.979.. 1.176  -0.320.. 0.311      100.5      320.4        yes  ok
+buf_4  ff+125 1.32 V   0  -0.125.. 0.102   0.943.. 1.637      124.5      376.8        yes  ok
+buf_4  ff+125 1.32 V   1   1.174.. 1.450  -0.446.. 0.425      145.8      445.7        yes  ok
+buf_4  ff -40 1.32 V   0  -0.115.. 0.093   0.940.. 1.639      114.6      380.1        yes  ok
+buf_4  ff -40 1.32 V   1   1.181.. 1.450  -0.430.. 0.413      139.1      430.4        yes  ok
+
+== look-up table read: 16 extracted bits -> extracted multiplexer, selects count through 16 addresses (3 ns each) ==
+point            table wrong outputs  largest X move mV  largest Q move mV  bits that lost state
+ss -40 1.08 V  0x6996             0               28.0              106.5                     0  ok
+ss -40 1.08 V  0xAAAA             0               31.0              122.8                     0  ok
+ss -40 1.08 V  0x8001             0               26.3              106.1                     0  ok
+ss+125 1.08 V  0x6996             0               34.5              124.8                     0  ok
+ss+125 1.08 V  0xAAAA             0               39.0              144.8                     0  ok
+ss+125 1.08 V  0x8001             0               32.2              125.3                     0  ok
+ff+125 1.32 V  0x6996             0               56.4              213.5                     0  ok
+ff+125 1.32 V  0xAAAA             0               64.0              245.0                     0  ok
+ff+125 1.32 V  0x8001             0               53.2              208.8                     0  ok
+ff -40 1.32 V  0x6996             0               48.0              182.3                     0  ok
+ff -40 1.32 V  0xAAAA             0               54.1              201.1                     0  ok
+ff -40 1.32 V  0x8001             0               45.3              180.4                     0  ok
+
+RESULT: all checks pass

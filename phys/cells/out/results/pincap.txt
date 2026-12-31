@@ -1,0 +1,10 @@
+qf_cfgbit BL  (word line closed)       1.31 fF
+qf_cfgbit WL                           0.76 fF
+qf_cfgbit WLB                          1.13 fF
+qf_mux16 I0 selected, to Y + 3 fF     21.04 fF
+qf_mux16 I0 not selected               1.13 fF
+qf_mux16 I15 selected, to Y + 3 fF    16.69 fF
+qf_mux16 S0                           16.08 fF
+qf_mux16 S1A + S1B                    11.46 fF
+qf_mux16 S2                            5.74 fF
+qf_mux16 S3                            4.00 fF

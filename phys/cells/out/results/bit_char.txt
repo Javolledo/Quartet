@@ -1,0 +1,69 @@
+== write, 1.08 V, buf_2 drivers, 30 fF bit line, 16 fF on Q ==
+netlist    corner  write 1 ns write 0 ns  X/Q after 1      X/Q after 0
+schematic  ss -40        0.37       0.25  1.080/0.000      0.000/1.080  ok
+schematic  ss+125        0.35       0.24  1.080/0.000      0.000/1.080  ok
+schematic  worst         0.37       0.25  (ss-40 / ss-40)
+extracted  ss -40        0.40       0.27  1.080/0.000      0.000/1.080  ok
+extracted  ss+125        0.38       0.26  1.080/0.000      0.000/1.080  ok
+extracted  worst         0.40       0.27  (ss-40 / ss-40)
+
+== write trip point and hold noise margin, schematic, no mismatch (V) ==
+vdd    trip1 max  margin  trip0 min  margin  SNM x=0 min  SNM x=1 min
+1.08   0.855  fs-40   0.225  0.281  ss-40   0.281  0.478 fs+125  0.258 ff+125
+1.32   0.811 ff+125   0.509  0.737 ff+125   0.737  0.571 ff+125  0.300 ff+125
+
+== the same with device mismatch, 400 cells per line (V) ==
+quantity                     corner    mean  sigma  worst  mean-6s missing
+write 1 margin (1.08-trip)   fs -40   0.224  0.009  0.197    0.169       0  ok
+write 0 margin (trip)        ss -40   0.280  0.016  0.234    0.182       0  ok
+hold SNM x=0, 1.08 V         fs+125   0.480  0.009  0.453    0.425       0  ok
+hold SNM x=1, 1.08 V         ff+125   0.260  0.008  0.232    0.210       0  ok
+hold SNM x=0, 1.32 V         ff+125   0.573  0.009  0.547    0.517       0  ok
+hold SNM x=1, 1.32 V         ff+125   0.302  0.009  0.274    0.250       0  ok
+
+== hold with leakage: word line closed, bit line at the opposite value ==
+netlist    point            x  I(VDD) nA  I(BL) nA    V(X)    V(Q)
+schematic  ff+125 1.32 V   0      3.421    15.722  0.0002  1.3200  ok
+schematic  ff+125 1.32 V   1     46.515    15.558  1.3190  0.0000  ok
+schematic  tt +27 1.20 V   0      0.068     0.049  0.0000  1.2000  ok
+schematic  tt +27 1.20 V   1      0.132     0.049  1.2000  0.0000  ok
+extracted  ff+125 1.32 V   0      3.421    15.722  0.0002  1.3200  ok
+extracted  ff+125 1.32 V   1     46.515    15.558  1.3190  0.0000  ok
+extracted  tt +27 1.20 V   0      0.068     0.049  0.0000  1.2000  ok
+extracted  tt +27 1.20 V   1      0.132     0.049  1.2000  0.0000  ok
+
+== disturb: word line closed, bit line toggles rail to rail, 50 ps edges, 60 MHz ==
+netlist    point            x      X min..max      Q min..max  largest move mV
+schematic  ff+125 1.32 V   0  -0.000.. 0.000   1.320.. 1.320              0.2  ok
+schematic  ff+125 1.32 V   1   1.319.. 1.321  -0.000.. 0.000              1.0  ok
+schematic  ss -40 1.08 V   0  -0.000.. 0.000   1.080.. 1.080              0.1  ok
+schematic  ss -40 1.08 V   1   1.080.. 1.081  -0.000.. 0.000              1.0  ok
+schematic  fs+125 1.08 V   0  -0.000.. 0.000   1.080.. 1.080              0.1  ok
+schematic  fs+125 1.08 V   1   1.080.. 1.086  -0.000.. 0.000              5.8  ok
+schematic  sf+125 1.08 V   0  -0.000.. 0.000   1.080.. 1.080              0.2  ok
+schematic  sf+125 1.08 V   1   1.080.. 1.084  -0.000.. 0.000              3.9  ok
+extracted  ff+125 1.32 V   0  -0.031.. 0.032   1.318.. 1.322             31.5  ok
+extracted  ff+125 1.32 V   1   1.276.. 1.362  -0.003.. 0.003             43.9  ok
+extracted  ss -40 1.08 V   0  -0.023.. 0.023   1.078.. 1.082             23.5  ok
+extracted  ss -40 1.08 V   1   1.045.. 1.115  -0.003.. 0.003             35.3  ok
+extracted  fs+125 1.08 V   0  -0.028.. 0.028   1.077.. 1.083             27.8  ok
+extracted  fs+125 1.08 V   1   1.042.. 1.118  -0.003.. 0.003             37.8  ok
+extracted  sf+125 1.08 V   0  -0.028.. 0.029   1.078.. 1.082             28.7  ok
+extracted  sf+125 1.08 V   1   1.043.. 1.117  -0.004.. 0.003             37.2  ok
+
+== power-up: supply ramp with mismatch, word line closed, 50 cells per line ==
+netlist    corner    ramp cells at X=1 not at a rail  I(VDD) end nA/cell
+schematic  tt +27      1u            0             0               0.072  ok
+schematic  tt +27   1000u            0             0               0.072  ok
+schematic  ss -40      1u            0             0               0.010  ok
+schematic  ss -40   1000u            0             0               0.010  ok
+schematic  ff+125      1u            0             0               4.000  ok
+schematic  ff+125   1000u            0             0               4.000  ok
+extracted  tt +27      1u            0             0               0.071  ok
+extracted  tt +27   1000u            0             0               0.071  ok
+extracted  ss -40      1u            0             0               0.010  ok
+extracted  ss -40   1000u            0             0               0.010  ok
+extracted  ff+125      1u            0             0               3.576  ok
+extracted  ff+125   1000u            0             0               3.576  ok
+
+RESULT: all checks pass

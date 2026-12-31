@@ -1,0 +1,8 @@
+.SUBCKT qf_cfgbit BL X Q WL WLB VDD VSS
+MN0 BL WL X VSS sg13_lv_nmos m=1 w=0.3u l=0.13u ng=1
+MP1 BL WLB X VDD sg13_lv_pmos m=1 w=0.9u l=0.13u ng=1
+MN2 X Q VSS VSS sg13_lv_nmos m=1 w=0.15u l=0.4u ng=1
+MP3 X Q VDD VDD sg13_lv_pmos m=1 w=0.15u l=0.4u ng=1
+MN4 Q X VSS VSS sg13_lv_nmos m=1 w=0.3u l=0.13u ng=1
+MP5 Q X VDD VDD sg13_lv_pmos m=1 w=0.9u l=0.13u ng=1
+.ENDS

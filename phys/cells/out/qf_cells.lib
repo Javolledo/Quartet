@@ -1,0 +1,162 @@
+library (qf_cells) {
+  comment : "placeholder timing, see layout/views.py";
+  delay_model : table_lookup;
+  capacitive_load_unit (1,pf);
+  current_unit : "1uA";
+  leakage_power_unit : "1pW";
+  pulling_resistance_unit : "1kohm";
+  time_unit : "1ns";
+  voltage_unit : "1V";
+  default_cell_leakage_power : 0;
+  default_fanout_load : 1;
+  default_inout_pin_cap : 0.006;
+  default_input_pin_cap : 0.006;
+  default_leakage_power_density : 0;
+  default_max_capacitance : 0.3;
+  default_max_transition : 2.5074;
+  default_output_pin_cap : 0;
+  input_threshold_pct_fall : 50;
+  input_threshold_pct_rise : 50;
+  nom_process : 1;
+  nom_temperature : 25;
+  nom_voltage : 1.2;
+  output_threshold_pct_fall : 50;
+  output_threshold_pct_rise : 50;
+  slew_derate_from_library : 1;
+  slew_lower_threshold_pct_fall : 20;
+  slew_lower_threshold_pct_rise : 20;
+  slew_upper_threshold_pct_fall : 80;
+  slew_upper_threshold_pct_rise : 80;
+  cell (qf_cfgbit) {
+    area : 9.072;
+    dont_use : true;
+    dont_touch : true;
+    pin (BL) {
+      direction : "input";
+      capacitance : 0.0013;
+    }
+    pin (WL) {
+      direction : "input";
+      capacitance : 0.0008;
+    }
+    pin (WLB) {
+      direction : "input";
+      capacitance : 0.0011;
+    }
+    pin (Q) {
+      direction : "output";
+      max_capacitance : 0.05;
+    }
+  }
+  cell (qf_mux16) {
+    area : 107.0496;
+    dont_use : true;
+    dont_touch : true;
+    pin (I0) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I1) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I2) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I3) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I4) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I5) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I6) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I7) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I8) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I9) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I10) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I11) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I12) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I13) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I14) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (I15) {
+      direction : "input";
+      capacitance : 0.021;
+    }
+    pin (S0) {
+      direction : "input";
+      capacitance : 0.0161;
+    }
+    pin (S1A) {
+      direction : "input";
+      capacitance : 0.0057;
+    }
+    pin (S1B) {
+      direction : "input";
+      capacitance : 0.0057;
+    }
+    pin (S2) {
+      direction : "input";
+      capacitance : 0.0057;
+    }
+    pin (S3) {
+      direction : "input";
+      capacitance : 0.004;
+    }
+    pin (Y) {
+      direction : "output";
+      max_capacitance : 0.02;
+      timing () {
+        related_pin : "I0 I1 I2 I3 I4 I5 I6 I7 I8 I9 I10 I11 I12 I13 I14 I15";
+        timing_sense : positive_unate;
+        timing_type : combinational;
+        cell_rise (scalar) { values ("0.55"); }
+        rise_transition (scalar) { values ("0.6"); }
+        cell_fall (scalar) { values ("0.55"); }
+        fall_transition (scalar) { values ("0.6"); }
+      }
+      timing () {
+        related_pin : "S0 S1A S1B S2 S3";
+        timing_sense : non_unate;
+        timing_type : combinational;
+        cell_rise (scalar) { values ("0.7"); }
+        rise_transition (scalar) { values ("0.6"); }
+        cell_fall (scalar) { values ("0.7"); }
+        fall_transition (scalar) { values ("0.6"); }
+      }
+    }
+  }
+}

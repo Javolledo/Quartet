@@ -1,0 +1,20 @@
+fabric_hyb_70.gds
+   DRC precheck     0 violations 
+   DRC maximal      0 violations 
+   DRC pinned       0 violations 
+fabric_hyb_80.gds
+   DRC precheck     0 violations 
+   DRC maximal      0 violations 
+   DRC pinned       0 violations 
+fabric_qf_55.gds
+   DRC precheck     0 violations 
+   DRC maximal      0 violations 
+   DRC pinned       0 violations 
+fabric_qf_62.gds
+   DRC precheck   131 violations M2.a:1 M2.b:128 M3.b:1 M4.b:1
+   DRC maximal      0 violations 
+   DRC pinned     131 violations M2.a:1 M2.b:128 M3.b:1 M4.b:1
+fabric_qf_70.gds
+   DRC precheck   676 violations M2.a:12 M2.b:641 M3.b:18 M4.b:5
+   DRC maximal      0 violations 
+   DRC pinned     676 violations M2.a:12 M2.b:641 M3.b:18 M4.b:5

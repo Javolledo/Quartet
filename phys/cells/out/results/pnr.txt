@@ -1,0 +1,44 @@
+ref util 70%: die 67312.3 um2, core 56810.7 um2, cells 43346 um2 (2423), route DRC 0, wire 110771 um, antenna nets 0, KLayout DRC 0, LVS 0, last step 71-misc-reportmanufacturability
+   cells: buffers/inverters 850 / 8201 um2; fill/decap 2097 / 13465 um2; flip-flop 16 / 784 um2; latch/bit 544 / 14806 um2; mux 427 / 13829 um2; other logic 586 / 5726 um2; total without fill 43346 um2
+   DRC precheck     0 violations 
+   DRC maximal      0 violations 
+   LVS fabric | Status | PASS |
+   LVS fabric | Outcome | Comparison mode: PASS (netlists match). |
+ref util 80%: die 59546 um2, core 49778.1 um2, cells 43317 um2 (2419), route DRC 0, wire 112427 um, antenna nets 0, KLayout DRC 0, LVS 0, last step 71-misc-reportmanufacturability
+   cells: buffers/inverters 846 / 8172 um2; fill/decap 1318 / 6461 um2; flip-flop 16 / 784 um2; latch/bit 544 / 14806 um2; mux 427 / 13829 um2; other logic 586 / 5726 um2; total without fill 43316 um2
+   DRC precheck     0 violations 
+   DRC maximal      0 violations 
+   LVS fabric | Status | PASS |
+   LVS fabric | Outcome | Comparison mode: PASS (netlists match). |
+hyb util 70%: die 50834.8 um2, core 41738.5 um2, cells 32606.6 um2 (2434), route DRC 0, wire 102659 um, antenna nets 0, KLayout DRC 0, LVS 0, last step 71-misc-reportmanufacturability
+   cells: antenna diode 1 / 5 um2; buffers/inverters 868 / 7434 um2; fill/decap 1719 / 9132 um2; flip-flop 16 / 784 um2; latch/bit 544 / 4935 um2; mux 436 / 13984 um2; other logic 569 / 5465 um2; total without fill 32606 um2
+   DRC precheck     0 violations 
+   DRC maximal      0 violations 
+   LVS fabric_hyb | Status | PASS |
+   LVS fabric_hyb | Outcome | Comparison mode: PASS (netlists match). |
+hyb util 80%: die 45041 um2, core 36197.3 um2, cells 32612 um2 (2435), route DRC 0, wire 104242 um, antenna nets 0, KLayout DRC 0, LVS 0, last step 71-misc-reportmanufacturability
+   cells: antenna diode 2 / 11 um2; buffers/inverters 868 / 7434 um2; fill/decap 988 / 3585 um2; flip-flop 16 / 784 um2; latch/bit 544 / 4935 um2; mux 436 / 13984 um2; other logic 569 / 5465 um2; total without fill 32612 um2
+   DRC precheck     0 violations 
+   DRC maximal      0 violations 
+   LVS fabric_hyb | Status | PASS |
+   LVS fabric_hyb | Outcome | Comparison mode: PASS (netlists match). |
+qf util 55%: die 38560 um2, core 30547.2 um2, cells 20597.1 um2 (1359), route DRC 1, wire 79684 um, antenna nets 0, KLayout DRC 0, LVS 0, last step 71-misc-reportmanufacturability
+   cells: buffers/inverters 667 / 5443 um2; fill/decap 1361 / 9950 um2; flip-flop 16 / 784 um2; latch/bit 552 / 5008 um2; mux 100 / 9166 um2; other logic 24 / 196 um2; total without fill 20597 um2
+   DRC precheck     0 violations 
+   DRC maximal      0 violations 
+   LVS fabric_qf | Status | PASS |
+   LVS fabric_qf | Outcome | Comparison mode: PASS (netlists match). |
+flow ended with an error, see qf_62.4YSc5D/flow.log
+qf util 62%: die 34648 um2, core 26838.6 um2, cells 20626.1 um2 (1363), route DRC 200, wire 83379 um, antenna nets 0, KLayout DRC 170, LVS 172, last step 71-misc-reportmanufacturability
+   cells: buffers/inverters 671 / 5472 um2; fill/decap 1004 / 6213 um2; flip-flop 16 / 784 um2; latch/bit 552 / 5008 um2; mux 100 / 9166 um2; other logic 24 / 196 um2; total without fill 20626 um2
+   DRC precheck   131 violations M2.a:1 M2.b:128 M3.b:1 M4.b:1
+   DRC maximal      0 violations 
+   LVS fabric_qf | Status | FAIL |
+   LVS fabric_qf | Outcome | Comparison mode: FAIL (netlists do not match). |
+flow ended with an error, see qf_70.giPYAS/flow.log
+qf util 70%: die 31110.5 um2, core 24102.5 um2, cells 20666 um2 (1369), route DRC 1031, wire 82502 um, antenna nets 0, KLayout DRC 879, LVS 123, last step 71-misc-reportmanufacturability
+   cells: antenna diode 2 / 11 um2; buffers/inverters 675 / 5501 um2; fill/decap 718 / 3436 um2; flip-flop 16 / 784 um2; latch/bit 552 / 5008 um2; mux 100 / 9166 um2; other logic 24 / 196 um2; total without fill 20666 um2
+   DRC precheck   676 violations M2.a:12 M2.b:641 M3.b:18 M4.b:5
+   DRC maximal      0 violations 
+   LVS fabric_qf | Status | FAIL |
+   LVS fabric_qf | Outcome | Comparison mode: FAIL (netlists do not match). |

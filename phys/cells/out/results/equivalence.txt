@@ -1,0 +1,3 @@
+8000 checks, 7821 output changes, 0 errors
+EQUIVALENCE PASS
+/cells/fabric/tb.v:39: $finish called at 21600900 (10ps)
