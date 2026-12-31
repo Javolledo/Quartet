@@ -419,8 +419,11 @@ async def limits(dut):
 
 
 async def edges_of(dut, crowded):
-    """Times of the edges of a conversation, from the first one of each frame, with or without neighbours."""
-    async with Rig(dut) as rig:
+    """What the chip does on its transmit pin in a conversation, with or without neighbours.
+
+    The times are clocks of the chip from the first edge of the frame that it can see. The rest of the wire is of the other node, whose
+    clock has another phase in each run."""
+    async with Rig(dut, pins=("ui3", "uio5")) as rig:
         if crowded:
             hog = assemble("again: ld r0, [1]\n st r0, [2]\n ld r1, SYS.TIMEL\n ld r0, LUX.STAT\n jmp again")
             noisy = rig.board.copy()
@@ -432,19 +435,19 @@ async def edges_of(dut, crowded):
                 while True:
                     await rig.chip.read(0, 0, 64)
             rig.chip.spawn(reads())
-        wire, edges = rig.chip.wire(rig.pins[0]), []
+        bus, transmit = (rig.chip.wire(pin) for pin in rig.pins)
+        starts, edges, result = [], [], []
 
-        async def watch():
+        async def watch(wire, clocks):
             while True:
                 await wire.change()
-                edges.append((get_sim_time("ns"), wire.read()))
+                clocks.append((rig.chip.clock, wire.read()))
         node = rig.nodes[0]
-        result = []
-        watcher = rig.chip.spawn(watch())
+        watchers = [rig.chip.spawn(watch(bus, starts)), rig.chip.spawn(watch(transmit, edges))]
 
         def group():
-            """Relative to the first edge, because the host decides when a frame starts."""
-            result.append([(round(t - edges[0][0], 2), level) for t, level in edges])
+            result.append([(clock - starts[0][0], level) for clock, level in edges])
+            starts.clear()
             edges.clear()
         for frame in SAMPLES[:6]:
             listen = rig.chip.spawn(node.attempt())
@@ -455,7 +458,8 @@ async def edges_of(dut, crowded):
             assert await node.attempt(frame) == "sent"
             await delay(20 * rig.bit)
             group()
-        watcher.cancel()
+        for watcher in watchers:
+            watcher.cancel()
         rig.chip.report.clean()
         assert await rig.chip.read(0, ERR2) == 0 and not await rig.chip.read(0, ERR) & 15
         return result
@@ -465,9 +469,9 @@ async def edges_of(dut, crowded):
 async def neighbours(dut):
     """The other three threads use the bus of the chip in every instruction, in another group, and the host reads without pause."""
     alone, crowded = await edges_of(dut, False), await edges_of(dut, True)
-    assert len(alone) == 12
+    assert len(alone) == 12 and all(alone)
     for a, b in zip(alone, crowded):
-        assert a == b, next(pair for pair in zip(a, b) if pair[0] != pair[1])
+        assert a == b, (a, b)
 
 
 @cocotb.test()

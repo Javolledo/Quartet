@@ -19,6 +19,7 @@ ERR, ERR2 = isa.sys_address("ERR"), isa.sys_address("ERR2")
 OURS, THEIRS = bytes.fromhex("020000000001"), bytes.fromhex("020000000002")
 OUR_IP, THEIR_IP = bytes((10, 0, 0, 1)), bytes((10, 0, 0, 2))
 BIT = 100                                       # ns
+SHORT = eth10.SHORTEST
 SHIFT = 8                                       # ns: the receiver sees the wire every 16.7 ns, so 8.3 at most for any pattern
 
 
@@ -30,15 +31,16 @@ def message(size, seed=0, to=OURS, source=THEIRS):
 class Rig:
     """A chip with the interface, a station at the other end of the cable and a checker that only listens."""
 
-    def __init__(self, dut, chip_ppm=0, ppm=0, jitter=0.0, thread=0, wrong_div=None, **settings):
+    def __init__(self, dut, chip_ppm=0, ppm=0, jitter=0.0, thread=0, wrong_div=None, host_hz=8_000_000, **settings):
         pins = {"ui3": 0, "ui4": 1, "uio0": 2, "uio1": 3}       # ui4 is only a name for the negative wire. The chip ignores it
-        self.chip = Chip(dut, pins, ppm=chip_ppm)
+        self.chip = Chip(dut, pins, ppm=chip_ppm, host_hz=host_hz)
         self.thread = thread
         self.board = Board()
         self.port = eth10.add(self.board, threads=(thread,), **settings)
         if wrong_div:
             self.board._units[0, thread // 2]["div"] = wrong_div
         self.board.interrupts(events=3 << 2 * thread)
+        self.net = eth10.Ethernet(None, self.port)
         self.time = Timebase(ppm, jitter, seed=1)
 
     async def __aenter__(self):
@@ -59,14 +61,25 @@ class Rig:
 
     async def host(self, name, *args, **settings):
         """One call of the class that the user has."""
-        return await self.chip.host(lambda link: getattr(eth10.Ethernet(link, self.port), name)(*args, **settings))
+        return await self.run(lambda net: getattr(net, name)(*args, **settings))
+
+    async def run(self, function):
+        """function(net), in the computer of the user."""
+        def call(link):
+            self.net.link = link
+            return function(self.net)
+        return await self.chip.host(call)
 
     async def sent(self, limit_us=2000):
+        """Until the frame is out."""
+        while not await self.host("ready"):
+            pass
+        await delay(100 * BIT)
         for _ in range(limit_us // 5):
-            await delay(5000)
-            if not await self.host("sending"):
+            if not self.checker.active[1]:
                 await delay(100 * BIT)
                 return
+            await delay(5000)
         raise AssertionError(f"not sent\n{self.chip.describe()}")
 
     async def taken(self):
@@ -86,7 +99,7 @@ async def exchange(rig, sizes):
     """A frame of each size in each direction, one after the other."""
     for n, size in enumerate(sizes):
         frame = message(size, n, THEIRS, OURS)
-        await rig.host("start", frame[:-4])
+        await rig.host("send", frame[:-4])
         await rig.sent()
         assert rig.station.received == [frame], (size, rig.station.received)
         rig.station.received.clear()
@@ -98,7 +111,7 @@ async def exchange(rig, sizes):
 async def quiet_end(rig, damaged=0):
     rig.chip.report.clean()
     status = await rig.host("status")
-    assert status == (True, damaged, False), status
+    assert status == (True, damaged), status
     await rig.healthy()
 
 
@@ -119,7 +132,7 @@ async def ping(dut):
         rig.chip.spawn(rig.station.run())
 
         async def ask(to, kind, payload):
-            await rig.host("start", to + OURS + kind + payload)
+            await rig.host("send", to + OURS + kind + payload)
             for _ in range(100):
                 await delay(5000)
                 if frame := await rig.host("receive"):
@@ -133,66 +146,140 @@ async def ping(dut):
         await quiet_end(rig)
 
 
-async def stream(rig, count, size):
-    """Frames in both directions at the same time, the station with the shortest gap."""
-    theirs = [message(size - n % 2, n) for n in range(count)]
-    ours = [message(size - n % 2, 100 + n, THEIRS, OURS) for n in range(count)]
-    got = []
-
-    async def send():
-        for frame in theirs:
-            await rig.station.send(frame)
-
-    async def take():
-        for _ in range(count * 60):                             # 1.5 times what the frames last
-            await delay((size + 20) * 20)
-            while (frame := await rig.host("receive")) is not None:
-                got.append(frame)
-            if len(got) >= count:
-                break
-    tasks = [rig.chip.spawn(rig.station.run()), rig.chip.spawn(send()), rig.chip.spawn(take())]
-    for frame in ours:
-        await rig.host("start", frame[:-4])
-        while await rig.host("sending"):
-            await delay(500)
-    await tasks[2]
-    await delay(200 * BIT)
-    assert got == [frame[:-4] for frame in theirs], (size, len(got), [n for n, frame in enumerate(theirs) if frame[:-4] not in got], await rig.host("status"))
-    assert rig.station.received == ours, len(rig.station.received)
+def line_time(size):
+    """ns of a frame with its preamble and the shortest gap."""
+    return (size + 8 + 12) * 8 * BIT
 
 
-async def both_at_once(dut, size):
-    async with Rig(dut, pages=1, longest_send=256, longest_receive=256) as rig:
-        await stream(rig, 12, size)
-        await quiet_end(rig)
+def pump(net, ours, count, reads):
+    """What a computer does that has nothing else to do: take what has come, and give the next frame."""
+    got, ours = [], ours[:]
+    for _ in range(reads):
+        if frame := net.receive():
+            got.append(frame)
+        if ours and net.ready():
+            net.send(ours.pop(0))
+        if not ours and len(got) >= count:
+            break
+    return got
+
+
+async def stream(dut, host_hz, size, receive=0, send=0, count=20, **settings):
+    """`count` frames in each direction that has a rate, in % of what the line can carry. None is lost, and ours are not slower."""
+    async with Rig(dut, host_hz=host_hz, longest_send=size if send else SHORT, longest_receive=size if receive else SHORT,
+                   **settings) as rig:
+        rig.chip.spawn(rig.station.run())
+        theirs = [message(size, n) for n in range(count if receive else 0)]
+        ours = [message(size, 100 + n, THEIRS, OURS) for n in range(count if send else 0)]
+
+        async def arrive():
+            for frame in theirs:
+                await rig.station.send(frame, gap=line_time(size) * 100 / receive / BIT - (size + 8) * 8)
+        rig.chip.spawn(arrive())
+        reads = 40 + int(2 * count * line_time(size) * 100 / min(receive or 100, send or 100) / 6000)
+        got = await rig.run(lambda net: pump(net, [frame[:-4] for frame in ours], count if receive else 0, reads))
+        await rig.sent()
+        assert got == [frame[:-4] for frame in theirs], (host_hz, size, len(got))
+        assert rig.station.received == ours, (host_hz, size, len(rig.station.received))
+        if ours:
+            times = [time for time, (side, _) in zip(rig.checker.times, rig.checker.frames) if side == 1]
+            rate = 100 * line_time(size) * (len(times) - 2) / (times[-1] - times[1])
+            assert rate >= send, (host_hz, size, rate)
+        await quiet_end(rig) if theirs else rig.chip.report.clean()
+
+
+# host_hz, bytes of a frame: received alone, sent alone and each way with both at once, in % of the line
+RATES = {(8_000_000, 64): (90, 69, 40), (8_000_000, 256): (81, 73, 40), (8_000_000, 1518): (43, 78, None),
+         (10_000_000, 64): (100, 86, 50), (10_000_000, 256): (100, 91, 50), (10_000_000, 1518): (49, 98, None)}
+PAGES = {64: 0, 256: 1, 1518: 3}
+
+
+async def one_way(dut, size, count):
+    """So many frames that the free buffers do not hide a host that is too slow."""
+    for host_hz in 8_000_000, 10_000_000:
+        receive, send, _ = RATES[host_hz, size]
+        await stream(dut, host_hz, size, receive=receive, count=count, pages=PAGES[size])
+        await stream(dut, host_hz, size, send=send, count=min(count, 8), pages=PAGES[size])
+        print(f"RATE eth10: host at {host_hz // 1_000_000} MHz, {size} bytes: receives {receive} %, sends {send} %", flush=True)
+
+
+async def two_ways(dut, size, count):
+    for host_hz in 8_000_000, 10_000_000:
+        rate = RATES[host_hz, size][2]
+        await stream(dut, host_hz, size, receive=rate, send=rate, count=count, pages=PAGES[size])
+        print(f"RATE eth10: host at {host_hz // 1_000_000} MHz, {size} bytes: {rate} % each way at once", flush=True)
+
+
+@cocotb.test(**MODEL_ONLY)
+async def sustained_short(dut):
+    await one_way(dut, 64, 60)
+
+
+@cocotb.test(**MODEL_ONLY)
+async def sustained_middle(dut):
+    await one_way(dut, 256, 20)
+
+
+@cocotb.test(**MODEL_ONLY)
+async def sustained_long(dut):
+    await one_way(dut, 1518, 3)
 
 
 @cocotb.test(**MODEL_ONLY)
 async def full_duplex_short(dut):
-    await both_at_once(dut, 64)
+    await two_ways(dut, 64, 50)
 
 
 @cocotb.test(**MODEL_ONLY)
-async def full_duplex_long(dut):
-    await both_at_once(dut, 256)
+async def full_duplex_middle(dut):
+    await two_ways(dut, 256, 20)
 
 
 @cocotb.test(**MODEL_ONLY)
-async def phases(dut):
+async def bursts(dut):
+    """Frames with the shortest gap, while the host does nothing, as many as there are buffers."""
+    for settings, count in ((dict(longest_send=64, longest_receive=64), 5), ({}, 2), (dict(pages=1, longest_send=256, longest_receive=256), 2),
+                            (dict(pages=3, longest_send=1518, longest_receive=64), 6), (dict(pages=3, longest_send=64, longest_receive=1518), 1)):
+        async with Rig(dut, **settings) as rig:
+            assert len(rig.port.buffers) == count, rig.port
+            frames = [message(settings.get("longest_receive", 128), n) for n in range(count)]
+            for frame in frames:
+                await rig.station.send(frame)
+            assert await rig.taken() == [frame[:-4] for frame in frames]
+            rig.chip.report.clean()
+            await rig.healthy()
+
+
+async def phases(dut, first):
     """A frame of ours starts at any time of one of theirs. The words of both then come to the thread in any order."""
     async with Rig(dut, jitter=SHIFT) as rig:
         rig.chip.spawn(rig.station.run())
-        for phase in range(26):                                 # of 16.25 instructions: more than one word, in steps of a clock
+        for phase in range(first, 26, 3):                       # of 16.25 instructions: more than one word, in steps of a clock
             theirs, ours = message(101 + phase % 2, phase), message(100 + phase % 3, phase, THEIRS, OURS)
             task = rig.chip.spawn(rig.station.send(theirs))
             await delay(1 + phase * 65 * 1000 / 60)
-            await rig.host("start", ours[:-4])
+            await rig.host("send", ours[:-4])
             await rig.sent()
             await task
             assert await rig.taken() == [theirs[:-4]], phase
             assert rig.station.received == [ours], phase
             rig.station.received.clear()
         await quiet_end(rig)
+
+
+@cocotb.test()
+async def phases_0(dut):
+    await phases(dut, 0)
+
+
+@cocotb.test()
+async def phases_1(dut):
+    await phases(dut, 1)
+
+
+@cocotb.test()
+async def phases_2(dut):
+    await phases(dut, 2)
 
 
 @cocotb.test(**MODEL_ONLY)
@@ -207,7 +294,7 @@ async def limits(dut):
                 await rig.station.send(frame)
                 assert await rig.taken() == [frame[:-4]]
                 frame = message(ours, 1, THEIRS, OURS)
-                await rig.host("start", frame[:-4])
+                await rig.host("send", frame[:-4])
                 await rig.sent()
                 assert rig.station.received == [frame]
                 await quiet_end(rig)
@@ -222,7 +309,7 @@ async def link_pulses(dut):
         pulses = rig.chip.spawn(rig.station.link())
         await delay(17e6)
         assert (await rig.host("status")).link
-        await rig.host("start", message(64)[:-4])
+        await rig.host("send", message(64)[:-4])
         await delay(34e6)
         ours = [start for side, start in rig.checker.pulses if side == 1]
         assert len(ours) == 3 and all(14e6 < b - a < 18e6 for a, b in zip(ours, ours[1:])), ours
@@ -307,7 +394,7 @@ async def edges_of(dut, crowded):
         for size in (64, 77, 120):
             theirs = rig.chip.spawn(rig.station.send(message(size)))
             frame = message(size, 1, THEIRS, OURS)
-            await rig.host("start", frame[:-4])
+            await rig.host("send", frame[:-4])
             await rig.sent()
             await theirs
             assert await rig.taken() == [message(size)[:-4]]
@@ -331,7 +418,7 @@ async def neighbours(dut):
 async def wrong_constant(dut):
     """Negative control: a bit of 7 clocks."""
     async with Rig(dut, wrong_div=7) as rig:
-        await rig.host("start", message(64)[:-4])
+        await rig.host("send", message(64)[:-4])
         await rig.sent()
         assert rig.chip.report.violations and not rig.checker.frames
         print("detected", rig.chip.report.violations[0], flush=True)

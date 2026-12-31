@@ -7,36 +7,39 @@
 ; r1 where the next received word goes. r2 next word to send. r3 words that still have to start, 0 = nothing to send.
 ; r4 room for received words, 0 = receiver off. r5 where the other work goes on. osr ticks until the next link pulse.
 
-; Page of the thread
-.equ REQUEST, 0             ; words of LIST, less the first one. Cleared when the last one has started
-.equ HEAD, 1                ; address of the buffer that is being filled
-.equ TAIL, 2                ; of the host: address of the oldest buffer that it has not read
-.equ DAMAGED, 3             ; frames that were dropped
-.equ LINK, 4                ; 0 when the other end was silent for LINK_LIFE pulses of ours
-; Written once by the host
-.equ LIST, 5                ; address of the list: TXC of the first word, and the words
-.equ ROOM, 6                ; words of the longest frame, plus 1
-.equ TICK, 7                ; clocks between two looks at REQUEST
-.equ PULSES, 8              ; ticks between two link pulses
-.equ GOOD_L, 9              ; CRC register after a good frame
-.equ GOOD_H, 10
-.equ C_ON, 11               ; CTRL with and without the receiver
-.equ C_OFF, 12
+; Page of the thread. Written once by the host, except HEAD
+.equ HEAD, 0                ; address of the buffer that is being filled
+.equ LIST, 1                ; address of the list: TXC of the first word, and the words
+.equ ROOM, 2                ; words of the longest frame, plus 1
+.equ TICK, 3                ; clocks between two looks at the request. See `start`
+.equ PULSES, 4              ; ticks between two link pulses
+.equ GOOD_L, 5              ; CRC register after a good frame
+.equ GOOD_H, 6
+.equ C_ON, 7                ; CTRL with and without the receiver
+.equ C_OFF, 8
+.equ REQUEST, 9             ; address of the request: words of LIST, less the first one. Cleared when they start
+; State for the host
+.equ DAMAGED, 10            ; frames that were dropped
+.equ LINK, 11               ; 0 when the other end was silent for LINK_LIFE pulses of ours
+; Then one word for each buffer: 0 = free, or the address after its last byte, in bytes. And then the request, because the host
+; reads all of it in one burst, and what comes last is the newest.
 
-; A buffer: address of the next one, end of its whole words or 0 when it is free, STAT at the end of the frame, words
-.equ END, 1
-.equ LAST, 2
-.equ WORDS, 3
+; A buffer: address of the next one, address of its word in the table, words
+.equ NEXT, 0
+.equ FULL, 1
+.equ WORDS, 2
 
 .equ RAW, 0x1F              ; TXC: 16 bits, and tag 0
 .equ MANCHESTER, 0x0F
-.equ RAW_WORDS, 6           ; at the end of the list: end of the frame and the gap of 96 bits
+.equ RAW_WORDS, 5           ; at the end of the list: end of the frame and most of the gap
 .equ PULSE, 1               ; one positive bit of a raw word
 .equ LINK_LIFE, 6
 
 .equ F_TXE, 1
 .equ F_RXF, 2
 .equ S_HUNT, 4              ; STAT: no frame has started
+.equ S_SILENT, 0x10         ; STAT: no carrier
+.equ S_BYTE, 8              ; high byte of STAT: 8 bits came after the last whole word
 
         ldi   r3, 0
         ldi   r4, 0
@@ -51,20 +54,21 @@ work:   teste LU.EV0                ; the end of a frame, or of a link pulse
         addi  r4, 0
         bnz   on
         ld    r1, [HEAD]            ; the receiver waits until the host has read this buffer
-        ld    r0, [r1+END]
+        ld    r0, [r1+FULL]
+        ld    r0, [r0]
         addi  r0, 0
         bz    arm
 on:     addi  r3, 0
         bnz   rest
         ld    r0, [TICK]
         sync  r0
-        jal   r5, loop              ; one tick, in which the last word that started also ends
-        ld    r0, [REQUEST]
-        addi  r0, 0
+        jal   r5, loop
+        ld    r2, [REQUEST]
+        ld    r3, [r2]
+        addi  r3, 0
         bnz   start
         djnz  osr, rest
 
-        jal   r5, loop
         ldi   r0, RAW
         st    r0, LU.TXC
         ldi   r0, PULSE
@@ -78,10 +82,15 @@ on:     addi  r3, 0
 rest:   jal   r5, loop
         jmp   work
 
-start:  ld    r2, [LIST]
-        ld    r0, [r2]
+; The last word of the frame before started more than a TICK ago. So it has ended, and with the rest of TICK the gap is complete.
+; From here on the host may write the next list over this one: a word of the host never takes less than a word of the line.
+start:  ld    r0, [LIST]
+        ld    r0, [r0]
         st    r0, LU.TXC
-        ld    r3, [REQUEST]
+        ldi   r0, 0
+        st    r0, [r2]
+        ld    r2, [LIST]
+        notify 2
         jal   r5, loop
         ld    r0, [r2+1]            ; 8 bits if the number of bytes is odd. That is too short for `loop`, so the next word goes too
         st    r0, LU.TXD
@@ -101,19 +110,24 @@ arm:    jal   r5, loop
         st    r0, LU.CTRL
         jmp   rest
 
-end:    jal   r5, loop              ; the last word may have come with it
-        ldi   r0, LINK_LIFE
+end:    ldi   r0, LINK_LIFE
         st    r0, [LINK]
+        jal   r5, loop              ; the last whole word may have come with it
         ld    r0, LU.STAT
+        tsti  r0, S_SILENT
+        bz    rest                  ; the silence was a fault in a preamble, and the frame goes on
         tsti  r0, S_HUNT
         bnz   rest
         ld    r4, LU.RXS            ; the last byte, if their number is odd
         st    r4, [r1]
         ld    r4, [C_OFF]
         st    r4, LU.CTRL
-        ld    r4, [HEAD]
-        st    r0, [r4+LAST]
-        jal   r5, loop
+        add   r1, r1                ; from words to bytes
+        swap  r0, r0
+        tsti  r0, S_BYTE
+        bz    whole
+        addi  r1, 1
+whole:  jal   r5, loop
         ld    r0, LU.CRCL
         ld    isr, [GOOD_L]
         cmp   r0, isr
@@ -123,8 +137,10 @@ end:    jal   r5, loop              ; the last word may have come with it
         cmp   r0, isr
         bnz   bad
         jal   r5, loop
-        st    r1, [r4+END]
-        ld    r4, [r4]
+        ld    r4, [HEAD]
+        ld    r0, [r4+FULL]
+        st    r1, [r0]
+        ld    r4, [r4+NEXT]
         st    r4, [HEAD]
         jmp   told
 bad:    jal   r5, loop
@@ -145,8 +161,6 @@ loop:   waite LU.TXE | LU.RXF, get, to
         tsti  isr, F_TXE
         bz    stored
 next:   djnz  r3, more
-        st    r3, [REQUEST]
-        notify 2
         ld    osr, [PULSES]
         jmp   sent
 more:   ld    r0, [r2]
