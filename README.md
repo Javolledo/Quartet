@@ -1,5 +1,53 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+# Quartet
 
-# Janestreet competition
+**A chip that learns protocols after it is made.** It contains no UART, SPI or I2C block. It runs eight small programs at the same time, and next to the pins it has four small eFPGAs that you
+program in Verilog. It is made for the 8x4 tile of [Tiny Tapeout](https://tinytapeout.com) in the 130 nm CMOS process of IHP, with a clock of 60 MHz.
 
-Created in [T3 Code](https://t3.codes).
+![Block diagram](docs/architecture.svg)
+
+## What is different
+
+- **The line code is Verilog, not a program.** Manchester, NRZI, bit stuffing or a code that you invent today take a few LUTs, with a decision in every clock. A compiler turns the Verilog into 39 words and
+  proves, for every input, that the chip with those words does the same. No design can be too slow for the eFPGA or have a loop: its structure does not allow it.
+- **Every program keeps its time.** Eight threads take turns that never change, and a pin can move in an exact clock decided before. What one thread does never delays another.
+- **One chip is a whole board.** Each protocol lives in a group with its own threads, pins, memory and eFPGA. One of them can be replaced while the others keep running, and they do not notice.
+
+[Architecture](docs/architecture.md) explains the parts and the reasons, also against the PIO of the Raspberry Pi and the PRU of TI. [Specification](docs/spec.md) is the exact behaviour, with the
+instruction set.
+
+## Protocols
+
+Each one is a folder with the program, the Verilog of its eFPGA, the driver for the host computer and its tests. The device at the other end of the wires is a model written by somebody else from the standard.
+
+| Protocol | The chip is | Speed | Threads, LUTs |
+|---|---|---|---|
+| [SPI](examples/spi) | Controller, modes 0 to 3, words of 8 to 32 bits. Reads and programs a flash memory | 30 MHz | 1, 6 |
+| [SPI](examples/spi_target) | A sensor with 64 registers | 1.2 MHz | 1, 7 |
+| [JTAG](examples/jtag) | Controller, chains of several devices | 15 MHz | 1, 7 |
+| [SWD](examples/swd) | Debugger, with WAIT, FAULT and parity | 30 MHz | 1, 7 |
+
+## Try it
+
+You need Python 3.11 to 3.14 (cocotb does not install on 3.15 yet), a C++ compiler and [Icarus Verilog](https://github.com/steveicarus/iverilog).
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r test/requirements.txt
+.venv/bin/python -B verif/bench/run.py examples/spi              # on the model of the chip, seconds
+CHIP=rtl .venv/bin/python -B verif/bench/run.py examples/spi     # on the RTL
+```
+
+To write your own protocol, read [Programming the chip](sw/README.md) (threads), [From Verilog to pins](sw/FABRIC.md) (eFPGA) and [A protocol test from an empty folder](verif/bench/README.md).
+
+## Where everything is
+
+| Folder | Content |
+|---|---|
+| `src/` | The chip, in SystemVerilog |
+| `sw/` | Assembler, compiler of the eFPGA, loader. Python, and MicroPython for the demo board |
+| `examples/` | Protocols, ready to load |
+| `verif/` | Model of the chip in C++, comparison with the RTL clock by clock, test bench, device models |
+| `test/` | The entry point of the Tiny Tapeout tests |
+| `phys/` | Layout |
+| `docs/` | Architecture, specification, coding rules |
+| `prototype/` | The first models, and the study that chose the size of the eFPGA |
