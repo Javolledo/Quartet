@@ -4,7 +4,6 @@ from pathlib import Path
 
 import cocotb
 from cocotb.simtime import get_sim_time
-from cocotb.task import resume
 from cocotb.triggers import ValueChange
 
 import ps2 as lib
@@ -13,7 +12,6 @@ from common import Report, delay
 from devices.ps2 import device
 from quartet.asm import assemble
 from quartet.board import Board
-from quartet.link import Link
 
 HERE = Path(__file__).parent
 
@@ -21,17 +19,6 @@ MODEL = os.environ.get("CHIP", "model") == "model"
 model_only = not MODEL
 DATA, CLK = "uio0", "uio1"
 CODES = [0x1C, 0xF0, 0x1C]                                  # press and release of A
-
-
-def paced(link):
-    """The model's host port takes no time: spend that of the words on an 8 MHz SPI port, as the real chip does."""
-    if not MODEL:
-        return link
-
-    def transfer(data):
-        resume(delay)(len(data) * 1000)
-        return link.transfer(data)
-    return Link(transfer)
 
 
 class Bench:
@@ -68,10 +55,7 @@ class Bench:
         await delay(100_000)
 
     async def host(self, method, *args, **kwargs):
-        def call(link):
-            self.port.link = paced(link)
-            return getattr(self.port, method)(*args, **kwargs)
-        return await self.chip.host(call)
+        return await self.chip.host(lambda _: getattr(self.port, method)(*args, **kwargs))
 
     async def fails(self, method, *args):
         try:
@@ -139,7 +123,6 @@ async def both_on_one_chip(dut):
         keyboard = await chip.host(lambda link: lib.Ps2Keyboard(link, thread=2))
 
         def talk(link):
-            host.link = keyboard.link = paced(link)
             keyboard.type(CODES)
             codes = host.receive(3)
             host.set_leds(num=True)
@@ -205,13 +188,30 @@ async def fastest(dut):
                 break
             best = 1e6 / (2 * phase)
     for role in ("host", "keyboard"):
-        program = lib.add(Board(), role=role)
-        words = len(program.words)
-        data = 11 + lib.SIZE if role == "host" else 20 + 2 * lib.SIZE
+        words, data = sizes(role)
         rate = f"fastest {best:.0f} kHz clock" if role == "host" else "the clock is its own, 12.5 kHz"
         print(f"resources {role}: 1 thread, 0 line units, 0 LUTs, {words} program words, {data} data words, {rate}",
               flush=True)
-    assert best >= 16.7
+    assert round(best) == 83 and "2.8 to 83 kHz" in readme_text(), best
+
+
+def sizes(role):
+    """(program words, data words) of a role."""
+    words = len(lib.add(Board(), role=role).words)
+    return words, 11 + lib.SIZE if role == "host" else 20 + 2 * lib.SIZE
+
+
+def readme_text():
+    return " ".join((HERE / "README.md").read_text().split())
+
+
+@cocotb.test(skip=model_only)
+async def readme_numbers(dut):
+    """The sizes and settings that README.md states. The rates and times are host_limits and fastest."""
+    text = readme_text()
+    for claim in ("Host: %d program words, %d data." % sizes("host"), "Keyboard: %d and %d." % sizes("keyboard"),
+                  "the host's %d us filter" % lib.HOST_US[lib.FILTER]):
+        assert claim in text, claim
 
 
 async def glitches(wire, count, every_ns):
@@ -322,7 +322,7 @@ async def edges_of_run(dut, noise, role):
         bench = Bench(chip, role=role)
         board = Board()
         program = lib.add(board, pins=(DATA, CLK), role=role)
-        data = dict(board._threads[0, 0]["data"])
+        data = board.page(0)
         if role == "host":
             data.update({lib.SEND: 1, lib.COMMAND: lib.command_word(0xED)})
         else:
@@ -407,6 +407,106 @@ async def readme(dut):
             keyboard.queue += CODES
         chip.spawn(press_after_the_lights())
         printed = []
-        await chip.host(lambda link: exec(code, {"link": paced(link), "print": lambda *a: printed.append(a)}))
+        await chip.host(lambda link: exec(code, {"link": link, "print": lambda *a: printed.append(a)}))
         assert printed == [(c, True) for c in CODES], printed
         chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def keyboard_inhibit_at_acknowledge(dut):
+    """The host holds CLK from the eleventh clock on: DATA is released, and the answer comes after."""
+    async with Chip(dut, {DATA: 0, CLK: 1}) as chip:
+        bench = Bench(chip, role="keyboard", check=False)
+        host = bench.host_model()
+        await bench.load()
+        data, clk = chip.wire(DATA, 0), chip.wire(CLK, 0)
+        clk.open_drain(0)
+        await delay(120_000)
+        data.open_drain(0)
+        await delay(5_000)
+        clk.release()
+        for bit in [*(0xED >> i & 1 for i in range(8)), device.odd_parity(0xED), 1]:
+            await clk.falling()
+            await delay(10_000)
+            data.open_drain(bit)
+            await clk.rising()
+        await clk.falling()                                  # the clock of the acknowledge
+        data.release()
+        clk.open_drain(0)
+        await delay(120_000)
+        assert data.read() == 1, "the keyboard keeps DATA low"
+        clk.release()
+        await delay(1_000)
+        assert (await host.receive()).data == 0xFA
+        assert await bench.host("commands") == good([0xED])
+
+
+@cocotb.test(skip=model_only)
+async def host_glitch_at_the_request(dut):
+    """A pulse of 500 ns on CLK while the host waits for the first clock of the keyboard."""
+    async with Chip(dut, {DATA: 0, CLK: 1}) as chip:
+        bench = Bench(chip, check=False)
+        keyboard = bench.keyboard()
+        await bench.load()
+        other = chip.wire(CLK, 2)
+
+        async def pulse():
+            await chip.wire(CLK).falling()                   # the request of the host
+            await chip.wire(CLK).rising()
+            await delay(20_000)
+            await glitches(other, 1, 1)
+        chip.spawn(pulse())
+        await bench.host("send", 0xED)
+        await delay(500_000)
+        assert [(f.data, f.parity_ok, f.stop_ok) for f in keyboard.received] == [(0xED, True, True)]
+
+
+@cocotb.test(skip=model_only)
+async def host_sends_with_a_full_ring(dut):
+    """64 codes nobody has read, and CLK held for the rest: a command still goes out, and no code is lost."""
+    async with Chip(dut, {DATA: 0, CLK: 1}) as chip:
+        bench = Bench(chip)
+        keyboard = bench.keyboard()
+        await bench.load()
+        codes = list(range(1, lib.SIZE + 2))
+        keyboard.queue += codes
+        await delay(80_000_000)
+        await bench.host("send", 0xEE)
+        assert [f.data for f in keyboard.received] == [0xEE]
+        got = await bench.host("receive", len(codes) + 1)
+        assert [c for c in got if c.data != 0xFA] == good(codes), got
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def keyboard_full_ring(dut):
+    """66 commands before the computer reads them: the last 64 are there, and it is told that some are not."""
+    async with Chip(dut, {DATA: 0, CLK: 1}) as chip:
+        bench = Bench(chip, role="keyboard")
+        host = bench.host_model()
+        await bench.load()
+        for byte in range(lib.SIZE + 2):
+            assert await host.send(byte)
+            await host.receive()
+        assert await bench.host("commands") == [lib.Code(None, False), *good(range(2, lib.SIZE + 2))]
+        assert await bench.host("commands") == []
+
+
+@cocotb.test(skip=model_only)
+async def host_clock_shorted(dut):
+    """CLK stuck low: a command is refused at once, not sent later, and the next one works."""
+    async with Chip(dut, {DATA: 0, CLK: 1}) as chip:
+        bench = Bench(chip, check=False)
+        keyboard = bench.keyboard()
+        await bench.load()
+        short = chip.wire(CLK, 2)
+        short.drive(0)
+        await delay(2_000_000)
+        assert "no clock" in await bench.fails("send", 0xF4)
+        await delay(1_000_000)
+        short.release()
+        await delay(3_000_000)
+        assert keyboard.received == []
+        assert await bench.host("receive") == [lib.Code(None, False)]
+        await bench.host("set_leds")
+        assert [f.data for f in keyboard.received] == [0xED, 0x00]

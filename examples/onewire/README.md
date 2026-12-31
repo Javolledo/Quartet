@@ -3,7 +3,7 @@
 Controller, standard and overdrive. One thread, one line unit: 7 LUTs, 64 program words, 207 data words.
 
 Pins: `pins=(bus,)`, one uio with its pull-up. Settings: `hz`, `threads`, `unit`, `group`, `cluster`, `microseconds`.
-Give `OneWire` the same thread.
+Give `OneWire` the same thread and `hz`.
 
 ```python
 from quartet.board import Board
@@ -18,14 +18,14 @@ if rom[0] == 0x28:                # DS18B20
     print(bus.temperature(rom))
 else:                             # DS2431
     bus.overdrive(rom)
-    bus.write_scratchpad(0, b"8 bytes!", rom)
-    print(bus.read_scratchpad(rom))
+    bus.write_row(0, b"8 bytes!", rom)
+    print(bus.read_memory(0, 8, rom))
 ```
 
-Also `command(data, read, rom)`, `write_scratchpad`, `standard`. No search, no strong pull-up: the DS18B20 needs its own
-supply.
+Also `command`, `write_scratchpad`, `copy_scratchpad`, `standard`. No search, no strong pull-up: the DS18B20 needs
+its own supply.
 
-Measured: pull-up rise up to 5 us, 0.5 us in overdrive; chip ±100 ppm; devices at both ends of their timing. At most
-82 kbit/s (overdrive, the standard's limit; 9 kbyte/s).
+Measured: pull-up rise up to 5 us, 0.5 us in overdrive; chip ±100 ppm; devices at both ends of their timing. Overdrive
+moves 72 kbit/s (9 kbyte/s).
 
 Standard: the DS18B20, MAX31820 and DS2431 data sheets.

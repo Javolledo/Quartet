@@ -6,7 +6,7 @@
 .equ PID, 2             ; computer: frame word of the protected identifier
 .equ NSEND, 3           ; computer: bytes of a response to publish, 0 to collect one
 .equ NRECV, 4           ; computer: bytes of a response to collect, 0 to publish one
-.equ WINDOW, 5          ; computer: half bits to wait for each byte of the response
+.equ WINDOW, 5          ; computer: half bits that the whole response may take
 .equ STATUS, 6          ; thread: OK, STUCK or CLASH
 .equ GOT, 7             ; thread: bytes collected
 .equ HALF, 8            ; clocks of half a bit
@@ -17,6 +17,7 @@
 .equ BREAK_HALVES, 28   ; 14 bits, one more than the least
 .equ SYNC_WORD, 0x2AA   ; 0x55 between its start and stop bits
 .equ WORD_BITS, 10
+.equ BYTE_HALVES, 19     ; from the start edge of a byte to the sample of its stop bit
 
 ; r0 half a bit, r1 byte number, r2 bits, r4 number of the frame, r5 return address
         ld r0, [HALF]
@@ -63,14 +64,17 @@ publish:
         jmp good
 
 collect:
-        ld r3, [WINDOW]
-        sync r0
+        ld r3, [WINDOW]         ; not set again: the limit is for the response and not for each byte
+next:   sync r0
 edge:   waitp BUS, 0, to
         bnz start               ; bnz: it went low
         waitt r0
-        djnz r3, edge
+        addi r3, -1
+        bnn edge
         jmp good                ; GOT says how far it came
 start:  sync r0
+        addi r3, -BYTE_HALVES   ; charged now, while there is time: at 400 kbit/s there is none after the byte
+        bn good                 ; bn: this byte would end too late
         waitt r0                ; the middle of the start bit
         ldi isr, 0
         in BUS
@@ -87,9 +91,9 @@ bit:    waitt r0
         st r1, [GOT]
         tstp BUS, 1             ; a low stop bit ends the response
         bz good
-        ld r3, [NRECV]
-        cmp r1, r3
-        bnz collect
+        ld r2, [NRECV]
+        cmp r1, r2
+        bnz next
 
 good:   ldi r3, OK
 report: hi BUS

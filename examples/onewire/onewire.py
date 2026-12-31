@@ -24,7 +24,10 @@ NO_PIN = 15
 
 SEARCH_ROM, READ_ROM, MATCH_ROM, SKIP_ROM, OVERDRIVE_SKIP, OVERDRIVE_MATCH = 0xF0, 0x33, 0x55, 0xCC, 0x3C, 0x69
 CONVERT, READ_SCRATCHPAD_18B20 = 0x44, 0xBE
-WRITE_SCRATCHPAD, READ_SCRATCHPAD = 0x0F, 0xAA
+WRITE_SCRATCHPAD, READ_SCRATCHPAD, COPY_SCRATCHPAD, READ_MEMORY = 0x0F, 0xAA, 0x55, 0xF0
+ROW_BYTES = 8
+COPIED = b"\xaa"
+PROGRAM_MS = 10                 # longest time of a DS2431 to write a row
 
 
 class OneWireError(Exception):
@@ -91,9 +94,9 @@ def _crc(data, polynomial):
 class OneWire:
     """The host side. thread and cluster as given to add(). rom=None addresses the only device of the bus."""
 
-    def __init__(self, link, *, thread=0, cluster=0, patience=1000):
-        """patience: the longest wait, in units of 65536 clocks of the chip (1.1 ms at 60 MHz)."""
-        self.link, self.cluster, self.patience = link, cluster, patience
+    def __init__(self, link, *, thread=0, cluster=0, patience=1000, hz=60_000_000):
+        """patience: the longest wait, in units of 65536 clocks of the chip (1.1 ms at 60 MHz). hz: as given to add()."""
+        self.link, self.cluster, self.patience, self.hz = link, cluster, patience, hz
         self.page = isa.data_address(thread)
         self.number = self._get(DONE)
         self.fast = False                       # the devices are at overdrive speed
@@ -106,6 +109,13 @@ class OneWire:
 
     def _expired(self, since):
         return (self._time() - since) & 0xFFFF > self.patience
+
+    def _rest(self, ms):
+        """Leaves the bus alone for at least this long, by the clock of the chip."""
+        units = -(-ms * self.hz // (1000 * 65536)) + 1           # the first one may be almost over
+        since = self._time()
+        while (self._time() - since) & 0xFFFF < units:
+            pass
 
     def _run(self, data, reset, fast_from):
         if len(data) > MAX_BYTES:
@@ -194,6 +204,27 @@ class OneWire:
         check = self.command(message, 2, rom=rom)
         if check != crc16(message):
             raise CrcError("write scratchpad: CRC " + check.hex())
+
+    def copy_scratchpad(self, address, rom=None, es=ROW_BYTES - 1):
+        """Writes the row of the scratchpad into the memory. address and es authorise it, and have to be those of the
+        device: the address of the row, and 7 for a whole one."""
+        self.command((COPY_SCRATCHPAD, address & 0xFF, address >> 8, es), rom=rom)
+        self._rest(PROGRAM_MS)                  # no slot meanwhile: the device programs with power from the bus
+        if self.exchange(read=1) != COPIED:
+            raise OneWireError("the device does not copy: wrong authorisation, or no whole row in the scratchpad")
+
+    def write_row(self, address, data, rom=None):
+        """8 bytes into the memory at a multiple of 8, through the scratchpad, which is checked before the copy."""
+        if address % ROW_BYTES or len(data) != ROW_BYTES:
+            raise ValueError("a row is 8 bytes at a multiple of 8")
+        self.write_scratchpad(address, data, rom)
+        if self.read_scratchpad(rom) != (address, bytes(data)):
+            raise OneWireError("the scratchpad does not hold what was written")
+        self.copy_scratchpad(address, rom=rom)
+
+    def read_memory(self, address, count, rom=None):
+        """`count` bytes of the memory. The command has no CRC: read twice if the bus is in doubt."""
+        return self.command((READ_MEMORY, address & 0xFF, address >> 8), count, rom=rom)
 
     def read_scratchpad(self, rom=None):
         """(address, data) of the scratchpad."""

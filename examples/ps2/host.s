@@ -32,11 +32,11 @@ idle:   ld r1, [RX_TAIL]
         cmpi r2, SIZE
         bnz room
         lo CLK                  ; full: inhibit, and the keyboard keeps its codes
-        jmp idle
+        jmp ask                 ; a command still goes out
 room:   hi CLK
         tstp CLK, 0
         bnz receive             ; bnz: it was low
-        ld r1, [SEND]
+ask:    ld r1, [SEND]
         cmp r1, r4
         bnz send
         jmp idle
@@ -78,8 +78,13 @@ send:   mov r4, r1
         ld r2, [ANSWER]
 first:  sync r0
         waitp CLK, 0, to
-        bnz clocked
-        djnz r2, first
+        bz silent
+        ld r1, [FILTER]
+        sync r1
+        waitt r1
+        tstp CLK, 0
+        bnz clocked             ; still low: the keyboard's clock and not a glitch
+silent: djnz r2, first
         jmp lost
 clocked:
         ldi r2, FRAME_BITS-1    ; data, parity and stop: each one after a falling edge
@@ -128,9 +133,14 @@ broken: hi DATA
         sync r1
         waitt r1
         hi CLK
-        waitp CLK, 1            ; while somebody else holds it there is nothing more to report
         ld r1, [SENT]
         cmp r1, r4
         bnz lost                ; it was a command of ours
-        ldi r1, BROKEN
+held:   tstp CLK, 1
+        bnz freed               ; bnz: it is high
+        ld r1, [SEND]           ; somebody else holds it, maybe for ever: a command still gets its answer
+        cmp r1, r4
+        bnz send
+        jmp held
+freed:  ldi r1, BROKEN
         jmp store

@@ -107,6 +107,7 @@ request:
         ldi isr, 0
         ldi r2, 10              ; data, parity, stop
 rbit:   call clock
+        bnz idle
         in DATA
         call rest
         djnz r2, rbit
@@ -114,11 +115,12 @@ rbit:   call clock
 stop:   tstp DATA, 1
         bnz ack
         call clock
+        bnz idle
         call rest
         djnz r2, stop
         jmp idle
 ack:    lo DATA
-        call clock
+        call clock              ; all of the command is here: a host that holds CLK now gets its answer later
         hi DATA
         mov r1, r3
         andi r1, SIZE-1
@@ -148,7 +150,7 @@ ack:    lo DATA
 answer: st r0, [REPLY]
         jmp idle
 
-; one clock for a bit of the host, up to the moment to read it. It gives up if the host holds CLK.
+; one clock for a bit of the host, up to the moment to read it. bnz afterwards: the host holds CLK.
 clock:  ld r1, [SETUP]
         sync r1
         waitt r1
@@ -161,7 +163,6 @@ clock:  ld r1, [SETUP]
         sync r1
         waitt r1
         tstp CLK, 0
-        bnz idle
         ret
 rest:   ld r1, [REST]
         sync r1

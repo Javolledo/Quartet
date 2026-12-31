@@ -1,7 +1,7 @@
 # LIN
 
-Commander or responder, 1 to 20 kbit/s. One thread, no line unit, no LUTs. Commander: 91 program words, 18 data.
-Responder: 106 and 165.
+Commander or responder, 1 to 20 kbit/s. One thread, no line unit, no LUTs. Commander: 94 program words, 18 data.
+Responder: 133 and 175.
 
 Pins: `pins=(bus,)`, one uio to a transceiver. Settings: `role`, `baud`, `hz`, `threads`, `group`, `cluster`.
 
@@ -20,7 +20,7 @@ print(node.request(0x11, 4))
 Responder: `LinResponder(link)` with `publish(id, data)`, `subscribe(id, length)`, `received(id)`, ten identifiers.
 It takes the chip's clock and does not measure the sync field.
 
-Measured: a peer 4.5 % off passes; up to 400 kbit/s as commander, 200 as responder (instruction time). No wake-up or
-sleep frames.
+A response may take 1.4 times its nominal time. Measured: a peer 4.5 % off passes; up to 400 kbit/s as commander, 150
+as responder (instruction time). No wake-up or sleep frames.
 
 Standard: LIN 2.2A.

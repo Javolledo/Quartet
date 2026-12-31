@@ -33,7 +33,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 
 | Protocol | The chip is | Speed | Threads, line units, LUTs |
 |---|---|---|---|
-| [UART](examples/uart) | Both directions at once. 7 or 8 bits, parity, 1 or 2 stop bits | 7,400 baud to 5 Mbaud | 1, 1, 10 |
+| [UART](examples/uart) | Both directions at once. 7 or 8 bits, parity, 1 or 2 stop bits | 7,400 baud to 5 Mbaud. Both directions without a pause: 2 Mbaud | 1, 1, 10 |
 | [SPI](examples/spi) | Controller, modes 0 to 3, words of 8 to 32 bits. Reads and programs a flash memory | 30 MHz | 1, 1, 6 |
 | [SPI](examples/spi_target) | A sensor with 64 registers | 3 MHz | 2, 1, 11 |
 | [SPI](examples/spi_flash) | The boot flash of a microcontroller, 1,984 bytes | 1.7 MHz, fast read 5.6 MHz | 1, 1, 14 |
@@ -41,11 +41,11 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [USB](examples/usb_full) | A serial port, full speed, 64-byte packets in both directions. Needs no driver | 12 Mbit/s, 824 kB/s to the chip and 854 from it | 3, 2, 15 + 9 |
 | [JTAG](examples/jtag) | Controller, chains of several devices | 15 MHz | 1, 1, 7 |
 | [SWD](examples/swd) | Debugger, with WAIT, FAULT and parity | 30 MHz | 1, 1, 7 |
-| [1-Wire](examples/onewire) | Controller, standard and overdrive | 82 kbit/s | 1, 1, 7 |
+| [1-Wire](examples/onewire) | Controller, standard and overdrive | 72 kbit/s | 1, 1, 7 |
 | [PS/2](examples/ps2) | Computer or keyboard | 83 kHz | 1, 0, 0 |
-| [LIN](examples/lin) | Commander or responder | 20 kbit/s, tried up to 400 | 1, 0, 0 |
+| [LIN](examples/lin) | Commander or responder | 20 kbit/s, tried up to 400 as commander and 150 as responder | 1, 0, 0 |
 | [CAN](examples/can) | Controller, standard and extended frames, with arbitration, acknowledge, error counters and bus-off | 21 kbit/s to 1 Mbit/s | 1, 1, 16 |
-| [10BASE-T](examples/eth10) | Ethernet port, with link pulses and CRC | 10 Mbit/s | 1, 1, 7 |
+| [10BASE-T](examples/eth10) | Ethernet port, with link pulses and CRC | 10 Mbit/s. Short frames without a pause: 90 % of the line received, 69 % sent | 1, 1, 7 |
 
 The chip has 8 threads and 4 line units.
 

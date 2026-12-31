@@ -120,10 +120,11 @@ class Uart:
 
     def flush(self):
         """Returns when the last stop bit has left."""
-        since = None
+        since = tail = None
         while (self._get(TX_TAIL) != self.head
                or self.link.read_word(self.cluster, isa.lu_address(self.unit, "STAT")) & 3):
-            since = self._waited(since)
+            now = self._get(TX_TAIL)
+            since, tail = self._waited(since if now == tail else None), now
 
     def _waited(self, since):
         """Call each time there is nothing to do, with what the last call gave."""
@@ -141,27 +142,24 @@ class Uart:
     def receive(self, count=None):
         """List of Received: data, and whether it had a framing or parity error, or follows lost bytes.
 
-        Without count, what has arrived. With count, waits for that many."""
+        Without count, what has arrived by now. With count, waits for that many."""
+        if count is None:
+            count = self.waiting()                  # once: while bytes keep coming there would be no end
         result = []
         since = None
-        while True:
-            ready = self.waiting()
-            if count is not None:
-                ready = min(ready, count - len(result))
-            if ready:
-                since = None
-                at = self.tail % RX_SIZE
-                ready = min(ready, RX_SIZE - at)
-                for word in self.link.read(self.cluster, self.page + RX_RING + at, ready):
-                    result.append(self.frame.decode(word))
-                self.tail = (self.tail + ready) & 0xFFFF
-                self._put(RX_TAIL, self.tail)
-            elif count is None:
-                return result
-            else:
+        while len(result) < count:
+            ready = min(self.waiting(), count - len(result))
+            if not ready:
                 since = self._waited(since)
-            if count is not None and len(result) == count:
-                return result
+                continue
+            since = None
+            at = self.tail % RX_SIZE
+            ready = min(ready, RX_SIZE - at)
+            for word in self.link.read(self.cluster, self.page + RX_RING + at, ready):
+                result.append(self.frame.decode(word))
+            self.tail = (self.tail + ready) & 0xFFFF
+            self._put(RX_TAIL, self.tail)
+        return result
 
     def lost(self):
         """Bytes dropped since the load because nobody took them: in the ring, and in the line unit."""

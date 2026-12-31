@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 
 import cocotb
-from cocotb.task import resume
 from cocotb.triggers import ValueChange
 from cocotb.simtime import get_sim_time
 
@@ -14,7 +13,6 @@ from devices.uart import device
 from quartet.asm import assemble
 from quartet.board import Board
 from quartet.fabric import compile_file
-from quartet.link import Link
 
 HERE = Path(__file__).parent
 
@@ -23,18 +21,6 @@ model_only = not MODEL
 TX, RX = "uio0", "ui3"
 HZ = 60_000_000
 FORMATS = {"8N1": (8, "none", 1), "7E1": (7, "even", 1), "8O1": (8, "odd", 1), "8N2": (8, "none", 2)}
-
-
-def paced(link):
-    """The model's host port takes no time, so a host that polls would cost thousands of reads per frame. This one
-    spends the time of the words on an 8 MHz SPI port, as the real chip does."""
-    if not MODEL:
-        return link
-
-    def transfer(data):
-        resume(delay)(len(data) * 1000)
-        return link.transfer(data)
-    return Link(transfer)
 
 
 class Bench:
@@ -52,9 +38,7 @@ class Bench:
         self.wire_tx, self.wire_rx = chip.wire(TX), chip.wire(RX, 0)
         self.peer = device.UartTransmitter(self.wire_rx, self.cfg, Timebase(ppm=peer_ppm, jitter_ns=jitter_ns))
         self.peer.idle()
-        # One stop bit, as a 16550 checks: with two this model samples too late to follow a chip 2.5 % faster.
-        one_stop = device.UartConfig(baud=baud, data_bits=data_bits, parity=parity)
-        self.listener = device.UartReceiver(chip.wire(TX), one_stop, Timebase(ppm=peer_ppm))
+        self.listener = device.UartReceiver(chip.wire(TX), self.cfg, Timebase(ppm=peer_ppm))
         self.checker = device.UartChecker(chip.wire(TX), chip.report, self.cfg)
         chip.spawn(self.checker.run())
         if check_rx:
@@ -71,10 +55,7 @@ class Bench:
         await delay(20_000)                             # a peer does not talk in the first microseconds
 
     async def host(self, method, *args):
-        def call(link):
-            self.port.link = paced(link)
-            return getattr(self.port, method)(*args)
-        return await self.chip.host(call)
+        return await self.chip.host(lambda _: getattr(self.port, method)(*args))
 
     def frame_ns(self):
         return self.cfg.frame_bits * self.cfg.bit_ns
@@ -180,14 +161,93 @@ async def fastest(dut):
         best = HZ / div
     resources(best)
     print(f"fails at {HZ / div:.0f} baud: {why}", flush=True)
-    assert best >= 3_000_000
+    assert best == 5_000_000 and "to %d Mbaud" % (best // 1_000_000) in readme_text(), best
+
+
+def sizes():
+    """(LUTs, program words, data words)"""
+    luts = int(compile_file(HERE / "uart.v").report.split("/")[0])
+    return luts, len(lib.add(Board()).words), 5 + lib.TX_SIZE + lib.RX_SIZE
+
+
+def readme_text():
+    return " ".join((HERE / "README.md").read_text().split())
 
 
 def resources(best):
-    program = lib.add(Board())
-    luts = compile_file(HERE / "uart.v").report.split("/")[0]
-    print(f"resources: 1 thread, 1 line unit, {luts} LUTs, {len(program.words)} program words, "
-          f"{5 + lib.TX_SIZE + lib.RX_SIZE} data words, fastest {best / 1e6:.2f} Mbaud", flush=True)
+    print("resources: 1 thread, 1 line unit, %d LUTs, %d program words, %d data words" % sizes()
+          + f", fastest {best / 1e6:.2f} Mbaud", flush=True)
+
+
+@cocotb.test(skip=model_only)
+async def readme_numbers(dut):
+    """The sizes that README.md states. The rates and clock errors are limits, fastest and sustained."""
+    text = readme_text()
+    for claim in ("%d LUTs, %d program words, %d data words." % sizes(),
+                  "%d to send, %d received" % (lib.TX_SIZE, lib.RX_SIZE)):
+        assert claim in text, claim
+
+
+@cocotb.test(skip=model_only)
+async def buffers(dut):
+    """64 bytes to send are taken at once, the 65th waits for the wire. The 128 received are in overrun()."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=9_600)
+        await bench.load()
+
+        async def time_of_send(count):
+            start = get_sim_time("ns")
+            await bench.host("send", pattern(count))
+            taken = get_sim_time("ns") - start
+            await bench.host("flush")
+            return taken
+        # the thread has already passed one byte to the line unit, which holds it, when the ring is full
+        assert await time_of_send(lib.TX_SIZE) < bench.frame_ns()
+        assert await time_of_send(lib.TX_SIZE + 4) > bench.frame_ns()
+
+
+async def streams_at(dut, baud, count=1500):
+    """Bytes without a gap both ways while the host moves them. None if nothing is lost and TX keeps up."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=baud)
+        await bench.load()
+        to_peer, to_chip = [i * 7 & 0xFF for i in range(count)], [i * 11 & 0xFF for i in range(count)]
+        listener = chip.spawn(bench.listener.receive_n(count, timeout_ns=4 * count * bench.frame_ns()))
+        sender = chip.spawn(bench.peer.send_bytes(to_chip))
+
+        def talk(link):
+            got, sent = [], 0
+            while sent < count or bench.port.waiting() or len(got) < count and not bench.port.lost()[0]:
+                room = lib.TX_SIZE - ((bench.port.head - bench.port._get(lib.TX_TAIL)) & 0xFFFF)
+                if sent < count and room:
+                    bench.port.send(to_peer[sent:sent + room])
+                    sent += min(room, count - sent)
+                got += bench.port.receive()
+            return got
+        got = await chip.host(talk)
+        await sender
+        frames = await listener
+        lost = await bench.host("lost")
+        if [r.data for r in got] != to_chip or lost != (0, False):
+            return f"{count - len(got)} bytes missing, lost() says {lost}"
+        assert [f.data for f in frames] == to_peer
+        if frames[-1].start_ns - frames[0].start_ns > 1.1 * (count - 1) * bench.frame_ns():
+            return "gaps in TX: %.0f %% of the rate" % (100 * (count - 1) * bench.frame_ns()
+                                                        / (frames[-1].start_ns - frames[0].start_ns))
+
+
+@cocotb.test(skip=model_only)
+async def sustained(dut):
+    """The rate that the two directions hold for as long as you like, with the host on an 8 MHz SPI port."""
+    best = 0
+    for baud in (500_000, 1_000_000, 1_500_000, 2_000_000, 2_500_000, 3_000_000):
+        why = await streams_at(dut, baud)
+        if why:
+            print(f"{baud} baud: {why}", flush=True)
+            break
+        best = baud
+    print(f"sustained full duplex: {best} baud", flush=True)
+    assert best == 2_000_000 and "up to %d Mbaud" % (best // 1_000_000) in readme_text(), best
 
 
 @cocotb.test(skip=model_only)
@@ -328,7 +388,7 @@ async def readme(dut):
             await peer.send_bytes(b"world\n")
         chip.spawn(reply())
         printed = []
-        await chip.host(lambda link: exec(code, {"link": paced(link), "print": printed.append}))
+        await chip.host(lambda link: exec(code, {"link": link, "print": printed.append}))
         assert bytes(f.data for f in await listener) == b"hello\n"
         assert bytes(r.data for r in printed) == b"world\n", printed
         chip.report.clean()
@@ -351,7 +411,7 @@ async def elsewhere(dut):
         await delay(20_000)
 
         def talk(link):
-            port = lib.Uart(paced(link), thread=3, unit=0)
+            port = lib.Uart(link, thread=3, unit=0)
             port.send(b"abc")
             return port
         port = await chip.host(talk)
@@ -359,7 +419,6 @@ async def elsewhere(dut):
         assert bytes(f.data for f in await listener) == b"abc"
 
         def hear(link):
-            port.link = paced(link)
             return port.receive(3)
         assert bytes(r.data for r in await chip.host(hear)) == b"xyz"
         chip.report.clean()

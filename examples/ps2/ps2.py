@@ -92,13 +92,17 @@ class _Page:
                 raise Ps2Error(what)
 
     def _take(self, head_word, tail_word, ring):
+        """The new words of a ring, oldest first. None in place of those that the thread has written over."""
         head, tail = self._get(head_word), self._get(tail_word)
         words = []
         while tail != head:
             words.append(self._get(ring + tail % SIZE))
             tail = (tail + 1) & 0xFFFF
         if words:
-            self._put(tail_word, tail)
+            written = (self._get(head_word) - (tail - len(words))) & 0xFFFF   # also while we were reading
+            if written > SIZE:
+                words[:written - SIZE] = [None]
+            self._put(tail_word, tail)                      # only now may a thread that waits for room go on
         return words
 
 
@@ -184,9 +188,13 @@ class Ps2Keyboard(_Page):
         self._wait(lambda: self._get(TX_TAIL) == self.head, "the host does not take the codes")
 
     def commands(self):
-        """List of Code(data, ok) that the host has sent. The thread has already answered ACK or RESEND."""
+        """List of Code(data, ok) that the host has sent. The thread has already answered ACK or RESEND.
+        Only the last 64 are kept: Code(None, False) stands for older ones that were written over."""
         result = []
         for word in self._take(KB_RX_HEAD, KB_RX_TAIL, KB_RX_RING):
+            if word is None:
+                result.append(Code(None, False))
+                continue
             data = word >> 6 & 0xFF
             result.append(Code(data, word >> 14 & 1 == odd_parity(data) and bool(word >> 15)))
         return result

@@ -10,10 +10,12 @@ HERE = Path(__file__).parent
 GO, DONE, PID, NSEND, NRECV, WINDOW, STATUS, GOT, HALF, BUFFER = 0, 1, 2, 3, 4, 5, 6, 7, 8, 64
 OK, STUCK, CLASH = 0, 1, 2
 # and of the responder, as in responder.s
-R_HALF, HEADERS, LAST, CLASHES = 0, 1, 2, 3
+R_HALF, HEADERS, LAST, CLASHES, FREE, EXTRA = 0, 1, 2, 3, 5, 16
 SLOTS, N_SLOTS, SLOT_SIZE = 96, 10, 16
-S_PID, S_CONTROL, S_DONE, S_WINDOW, S_WORDS = 0, 1, 2, 3, 4
+S_PID, S_CONTROL, S_DONE, S_WINDOW, S_WORDS, S_BUF = 0, 1, 2, 3, 4, 13
 PUBLISH = 0x80
+BUFFER_WORDS = 9
+BYTE_HALVES = 19                            # from the start edge of a byte to the sample of its stop bit
 
 DIAGNOSTIC_IDS = (0x3C, 0x3D)               # their checksum is always the classic one
 
@@ -74,15 +76,19 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0",), r
     else:
         data = {index: 0 for index in (HEADERS, LAST, CLASHES)}
         data[R_HALF] = half
+        data[FREE] = EXTRA
+        data.update({EXTRA + i: 0 for i in range(BUFFER_WORDS)})
         data.update({SLOTS + i: 0 for i in range(N_SLOTS * SLOT_SIZE)})
+        data.update({slot + S_BUF: slot + S_WORDS for slot in range(SLOTS, SLOTS + N_SLOTS * SLOT_SIZE, SLOT_SIZE)})
     board.thread(thread, program, data=data, group=group, cluster=cluster)
     board.pin(bus, group=group, cluster=cluster, enable="opendrain")
     return program
 
 
 def _window(length):
-    """Half bits that the whole response may take, 1.4 times its nominal time. Given to each byte of it."""
-    return 28 * (length + 1)
+    """Half bits that a response may take, counted from the middle of the stop bit of the identifier: its nominal time
+    is 10 bits a byte, and it may be 1.4 times that."""
+    return 28 * (length + 1) + 1
 
 
 class _Page:
@@ -163,9 +169,10 @@ class LinResponder(_Page):
                 raise LinError("all %d slots are taken" % N_SLOTS)
             index = free[0]
         self._put(index + S_PID, 0)                 # off while it changes
-        self._put(index + S_CONTROL, [control, 0, _window(length)])
+        # this thread counts the waiting up to the start of the last byte, so without the time of that byte
+        self._put(index + S_CONTROL, [control, 0, _window(length) - BYTE_HALVES])
         if words:
-            self._put(index + S_WORDS, words)
+            self._put(self._get(index + S_BUF), words)
         self._put(index + S_PID, protected_id(frame_id) << 7 | 0x8000)
         self.slots[frame_id] = [index, length, enhanced, 0]
 
@@ -190,12 +197,19 @@ class LinResponder(_Page):
 
     def received(self, frame_id):
         """Data of the last complete response since the last call, or None. BadResponse if it is wrong."""
-        index, length, enhanced, _ = self.slots[frame_id]
-        if not self.count(frame_id):
-            return None
-        words = self._get(index + S_WORDS, length + 1)
+        index, length, enhanced, seen = self.slots[frame_id]
+        for _ in range(3):
+            done = self._get(index + S_DONE)
+            if done == seen:
+                return None
+            words = self._get(self._get(index + S_BUF), length + 1)
+            if self._get(index + S_DONE) == done:   # the thread writes the buffer again only after the next response
+                break
+        else:
+            raise LinError("the frames come faster than the computer reads them")
+        self.slots[frame_id][3] = done
         if any(not w & 0x8000 for w in words):
-            raise BadResponse("a byte without stop bit")
+            raise BadResponse("a byte without stop bit, or bytes missing")
         got = bytes(w >> 7 & 0xFF for w in words)
         if got[-1] != checksum(frame_id, got[:-1], enhanced):
             raise BadResponse("checksum of %s" % got.hex())

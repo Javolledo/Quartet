@@ -5,7 +5,6 @@ from pathlib import Path
 
 import cocotb
 from cocotb.simtime import get_sim_time
-from cocotb.task import resume
 from cocotb.triggers import ValueChange
 
 import lin as lib
@@ -17,7 +16,6 @@ from devices.ps2 import device as ps2_device
 from devices.uart import device as uart_device
 from quartet.asm import assemble
 from quartet.board import Board
-from quartet.link import Link
 
 HERE = Path(__file__).parent
 MODEL = os.environ.get("CHIP", "model") == "model"
@@ -32,17 +30,6 @@ def load(name, path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def paced(link):
-    """The model's host port takes no time: spend that of the words on an 8 MHz SPI port, as the real chip does."""
-    if not MODEL:
-        return link
-
-    def transfer(data):
-        resume(delay)(len(data) * 1000)
-        return link.transfer(data)
-    return Link(transfer)
 
 
 class Bench:
@@ -78,10 +65,7 @@ class Bench:
         await delay(3 * self.bit_ns)
 
     async def host(self, method, *args):
-        def call(link):
-            self.port.link = paced(link)
-            return getattr(self.port, method)(*args)
-        return await self.chip.host(call)
+        return await self.chip.host(lambda _: getattr(self.port, method)(*args))
 
     async def fails(self, error, method, *args):
         try:
@@ -163,7 +147,6 @@ async def both_on_one_chip(dut):
         await chip.load(board)
 
         def talk(link):
-            link = paced(link)
             node, master = lib.LinResponder(link, thread=2), lib.LinCommander(link)
             node.publish(0x3C, DATA8)
             node.subscribe(0x05, 1)
@@ -226,7 +209,6 @@ async def fastest(dut):
             port = await chip.host(lambda link: lib.LinCommander(link, patience=10))
 
             def talk(link):
-                port.link = paced(link)
                 port.publish(0x32, DATA8)
                 return port.request(0x31, 8)
             try:
@@ -238,12 +220,32 @@ async def fastest(dut):
                 break
             best = baud
     for role in ("commander", "responder"):
-        program = lib.add(Board(), role=role)
-        data = 9 + 9 if role == "commander" else 5 + lib.N_SLOTS * lib.SLOT_SIZE
+        words, data = sizes(role)
         rate = f", fastest tried that passes {best} baud" if role == "commander" else ""
-        print(f"resources {role}: 1 thread, 0 line units, 0 LUTs, {len(program.words)} program words, "
-              f"{data} data words{rate}", flush=True)
-    assert best >= 20_000
+        print(f"resources {role}: 1 thread, 0 line units, 0 LUTs, {words} program words, {data} data words{rate}",
+              flush=True)
+    assert best == 400_000 and "up to %d kbit/s as commander" % (best // 1000) in readme_text(), best
+
+
+def sizes(role):
+    """(program words, data words) of a role. The commander's data: its variables and a buffer of a frame. The
+    responder's: six variables, one buffer and the slots."""
+    words = len(lib.add(Board(), role=role).words)
+    return words, 9 + 9 if role == "commander" else 6 + lib.BUFFER_WORDS + lib.N_SLOTS * lib.SLOT_SIZE
+
+
+def readme_text():
+    return " ".join((HERE / "README.md").read_text().split())
+
+
+@cocotb.test(skip=model_only)
+async def readme_numbers(dut):
+    """The sizes and settings that README.md states. The rates are commander_limits, responder_limits, fastest and
+    fastest_responder; the peer 4.5 % off is peer_far_off, the identifiers ten_identifiers."""
+    text = readme_text()
+    for claim in ("Commander: %d program words, %d data." % sizes("commander"),
+                  "Responder: %d and %d." % sizes("responder"), "%s identifiers" % {10: "ten"}[lib.N_SLOTS]):
+        assert claim in text, claim
 
 
 @cocotb.test(skip=model_only)
@@ -412,7 +414,6 @@ async def wrong_constant(dut):
         await delay(3 * bench.bit_ns)
 
         def call(link):
-            port.link = paced(link)
             port.publish(0x10, b"\x01")
         await chip.host(call)
         await bench.silence()
@@ -434,7 +435,7 @@ async def elsewhere(dut):
         await chip.load(board)
 
         def talk(link):
-            return lib.LinCommander(paced(link), thread=3).request(0x11, 4)
+            return lib.LinCommander(link, thread=3).request(0x11, 4)
         assert await chip.host(talk) == DATA4
         await delay(140 * 1e9 / 19_200)
         chip.report.clean()
@@ -448,7 +449,7 @@ async def readme(dut):
         bench = Bench(chip)
         bench.responder(publishes={0x11: (DATA4, True)}, listens={0x10: (2, True)})
         printed = []
-        await chip.host(lambda link: exec(code, {"link": paced(link), "print": printed.append}))
+        await chip.host(lambda link: exec(code, {"link": link, "print": printed.append}))
         assert printed == [DATA4], printed
         await bench.silence()
         chip.report.clean()
@@ -495,7 +496,6 @@ async def together(dut):
         sender = chip.spawn(peer.send_bytes(b"world"))
 
         def talk(link):
-            link = paced(link)
             port = uart.Uart(link, thread=0)
             port.send(b"hello")
             return (lib.LinCommander(link, thread=1).request(0x11, 4),
@@ -510,3 +510,180 @@ async def together(dut):
         await bench.silence()
         assert await chip.read(0, 0x607) == 0 and await chip.read(0, 0x608) == 0, "errors of threads or line units"
         chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def responder_framing_error_in_a_zero(dut):
+    """A byte 0x00 whose stop bit is low looks like the start of a break, and is still reported."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip, role="responder", check=False)
+        master = bench.commander()
+        await bench.load()
+        await bench.host("subscribe", 0x23, 2)
+        for position in (0, 1):
+            await master.publish(0x23, b"\x00\x00", response=device.LinResponseInjection(framing_error_byte=position))
+            await delay(5 * bench.bit_ns)
+            await bench.fails(lib.BadResponse, "received", 0x23)
+        await master.publish(0x23, b"\x00\x00")
+        await delay(3 * bench.bit_ns)
+        assert await bench.host("received", 0x23) == b"\x00\x00"
+
+
+# Gaps in bits, for 4 bytes of data: the whole response may take 1.4 x 50 = 70 bits
+SLOW_RESPONSES = [(dict(inter_byte_bits=4.5), True), (dict(space_bits=19), True),        # 69 and 69 bits
+                  (dict(inter_byte_bits=7), False), (dict(space_bits=26), False),        # 79 and 76 bits
+                  (dict(inter_byte_bits=40), False)]
+
+
+@cocotb.test(skip=model_only)
+async def commander_response_time(dut):
+    """The limit of LIN 2.2A is for the whole response, not for each gap."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip, check=False)
+        node = bench.responder(publishes={0x11: (DATA4, True)})
+        await bench.load()
+        for gaps, in_time in SLOW_RESPONSES:
+            node.inject = device.LinResponseInjection(**gaps)
+            if in_time:
+                assert await bench.host("request", 0x11, 4) == DATA4, gaps
+            else:
+                await bench.fails(lib.LinError, "request", 0x11, 4)
+            await delay(250 * bench.bit_ns)                  # the responder finishes what it was sending
+
+
+@cocotb.test(skip=model_only)
+async def responder_response_time(dut):
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip, role="responder", check=False)
+        master = bench.commander()
+        await bench.load()
+        await bench.host("subscribe", 0x23, 4)
+        for gaps, in_time in SLOW_RESPONSES:
+            await master.publish(0x23, DATA4, response=device.LinResponseInjection(**gaps))
+            await delay(5 * bench.bit_ns)
+            if in_time:
+                assert await bench.host("received", 0x23) == DATA4, gaps
+            else:
+                await bench.fails(lib.BadResponse, "received", 0x23)
+
+
+@cocotb.test(skip=model_only)
+async def responder_read_while_receiving(dut):
+    """The computer reads the last response while the next one arrives: it gets the last one, whole."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip, role="responder")
+        master = bench.commander()
+        await bench.load()
+        await bench.host("subscribe", 0x23, 8)
+        await master.publish(0x23, DATA8)
+        await delay(3 * bench.bit_ns)
+        other = DATA8[::-1]
+        frame = chip.spawn(master.publish(0x23, other))
+        await delay(100 * bench.bit_ns)                      # header of 34 bits, and more than half of the data
+        assert await bench.host("received", 0x23) == DATA8
+        await frame
+        await delay(3 * bench.bit_ns)
+        assert await bench.host("received", 0x23) == other
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def responder_keeps_after_silence(dut):
+    """A header that nobody answers, and the next one at once: its break must not be written over the unread data."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip, role="responder")
+        master = bench.commander()
+        await bench.load()
+        await bench.host("subscribe", 0x23, 8)
+        await master.publish(0x23, DATA8)
+        await delay(3 * bench.bit_ns)
+        await master.send_header(0x23)                       # and no response: the next break comes into the slot
+        await master.send_header(0x05)
+        await delay(3 * bench.bit_ns)
+        assert await bench.host("received", 0x23) == DATA8
+
+
+@cocotb.test(skip=model_only)
+async def ten_identifiers(dut):
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip, role="responder")
+        master = bench.commander()
+        await bench.load()
+        for number in range(5):
+            await bench.host("publish", number, bytes((number,)))
+            await bench.host("subscribe", 0x20 + number, 1)
+        try:
+            await bench.host("subscribe", 0x30, 1)
+        except lib.LinError as error:
+            print(f"noticed: {error}", flush=True)
+        else:
+            raise AssertionError("an eleventh identifier was taken")
+        for number in range(5):
+            frame = await master.request(number, 1)
+            assert bytes(frame.data) == bytes((number,)) and frame.checksum_ok, frame
+            await delay(3 * bench.bit_ns)
+            await master.publish(0x20 + number, bytes((0x40 + number,)))
+            await delay(3 * bench.bit_ns)
+            assert await bench.host("received", 0x20 + number) == bytes((0x40 + number,))
+        await bench.silence()
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize((("role", "peer_ppm"), [
+    ("commander", 45_000), ("commander", -45_000), ("responder", 45_000), ("responder", -45_000)]))
+async def peer_far_off(dut, role, peer_ppm):
+    """README.md: a peer 4.5 % off passes, far more than the standard allows."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip, role=role, check=False)
+        if role == "commander":
+            bench.responder(publishes={0x31: (DATA8, True)}, inject=device.LinResponseInjection(clock_ppm=peer_ppm))
+            await bench.load()
+            assert await bench.host("request", 0x31, 8) == DATA8
+        else:
+            master = bench.commander(ppm=peer_ppm)
+            await bench.load()
+            await bench.host("publish", 0x2A, DATA8)
+            await bench.host("subscribe", 0x2B, 8)
+            frame = await master.request(0x2A, 8)
+            assert frame.checksum_ok and bytes(frame.data) == DATA8, frame
+            await delay(3 * bench.bit_ns)
+            await master.publish(0x2B, DATA8, space_bits=0)
+            await delay(3 * bench.bit_ns)
+            assert await bench.host("received", 0x2B) == DATA8
+
+
+async def responder_passes(dut, baud):
+    """Ten identifiers, the frames for the last slot, data right after the header and frame after frame."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip, role="responder", baud=baud, check=False)
+        chip.pull(BUS)                                       # a transceiver at this rate drives both edges
+        master = bench.commander()
+        await bench.load()
+        for number in range(8):
+            await bench.host("publish", number, b"\x01")
+        await bench.host("publish", 0x2A, DATA8)
+        await bench.host("subscribe", 0x2B, 8)
+        frame = await master.request(0x2A, 8)
+        if not frame.checksum_ok or bytes(frame.data) != DATA8:
+            return False
+        await delay(3 * bench.bit_ns)
+        for data in (DATA8, DATA8[::-1]):
+            await master.publish(0x2B, data, space_bits=0)
+        await delay(5 * bench.bit_ns)
+        try:
+            return await bench.host("received", 0x2B) == DATA8[::-1] and await bench.host("count", 0x2B) == 0
+        except lib.LinError:
+            return False
+
+
+@cocotb.test(skip=model_only)
+async def fastest_responder(dut):
+    best = 0
+    for baud in (20_000, 100_000, 125_000, 150_000, 200_000, 250_000):
+        if not await responder_passes(dut, baud):
+            print(f"fails at {baud} baud", flush=True)
+            break
+        best = baud
+    print(f"fastest as responder {best} baud", flush=True)
+    assert best == 150_000 and "%d as responder" % (best // 1000) in readme_text(), best

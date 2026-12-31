@@ -4,7 +4,6 @@ from pathlib import Path
 
 import cocotb
 from cocotb.simtime import get_sim_time
-from cocotb.task import resume
 from cocotb.triggers import ValueChange
 
 import onewire as lib
@@ -14,7 +13,6 @@ from devices.onewire import device
 from quartet.asm import assemble
 from quartet.board import Board
 from quartet.fabric import compile_file
-from quartet.link import Link
 
 HERE = Path(__file__).parent
 
@@ -22,17 +20,6 @@ MODEL = os.environ.get("CHIP", "model") == "model"
 model_only = not MODEL
 BUS = "uio0"
 ROW = bytes((0x11, 0x22, 0x33, 0x44, 0x55, 0xAA, 0x00, 0xFF))
-
-
-def paced(link):
-    """The model's host port takes no time: spend that of the words on an 8 MHz SPI port, as the real chip does."""
-    if not MODEL:
-        return link
-
-    def transfer(data):
-        resume(delay)(len(data) * 1000)
-        return link.transfer(data)
-    return Link(transfer)
 
 
 class Bench:
@@ -65,10 +52,7 @@ class Bench:
         self.bus = await self.chip.host(lambda link: lib.OneWire(link, patience=30, **args))
 
     async def host(self, method, *args, **kwargs):
-        def call(link):
-            self.bus.link = paced(link)
-            return getattr(self.bus, method)(*args, **kwargs)
-        return await self.chip.host(call)
+        return await self.chip.host(lambda _: getattr(self.bus, method)(*args, **kwargs))
 
     async def fails(self, error, method, *args, **kwargs):
         try:
@@ -202,11 +186,95 @@ async def fastest(dut):
         task.cancel()
         slots = falls[2:]                               # without the reset and the presence pulses
         rate = (len(slots) - 1) / (slots[-1] - slots[0]) * 1e6 / 8
-        program = lib.add(Board())
-        luts = compile_file(HERE / "onewire.v").report.split("/")[0]
-        print(f"resources: 1 thread, 1 line unit, {luts} LUTs, {len(program.words)} program words, "
-              f"{15 + lib.MAX_BYTES} data words ({lib.MAX_BYTES} of them the buffer), "
-              f"fastest {rate:.1f} kbyte/s (overdrive)", flush=True)
+        print("resources: 1 thread, 1 line unit, %d LUTs, %d program words, %d data words" % sizes()
+              + f" ({lib.MAX_BYTES} of them the buffer), fastest {rate:.2f} kbyte/s (overdrive)", flush=True)
+        chip.report.clean()
+        for claim in ("%d kbit/s" % round(8 * rate), "%d kbyte/s" % round(rate)):
+            assert claim in readme_text(), claim
+
+
+def sizes():
+    """(LUTs, program words, data words)"""
+    luts = int(compile_file(HERE / "onewire.v").report.split("/")[0])
+    return luts, len(lib.add(Board()).words), 15 + lib.MAX_BYTES
+
+
+def readme_text():
+    return " ".join((HERE / "README.md").read_text().split())
+
+
+@cocotb.test(skip=model_only)
+async def readme_numbers(dut):
+    """The sizes that README.md states. Rise times and device timing are the two limits tests, the rate is fastest."""
+    text = readme_text()
+    claim = "%d LUTs, %d program words, %d data words." % sizes()
+    assert claim in text, claim
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(speed=["standard", "overdrive"])
+async def write_memory(dut, speed):
+    """A row through the scratchpad into the memory of a DS2431, and back with Read Memory."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip)
+        memory = bench.device(device.Ds2431)
+        bench.add_device(memory)
+        await bench.load()
+        if speed == "overdrive":
+            await bench.host("overdrive")
+        falls = []
+
+        async def record():
+            while True:
+                await chip.wire(BUS).falling()
+                falls.append(get_sim_time("ns"))
+        task = chip.spawn(record())
+        await bench.host("write_row", 0x20, ROW)
+        task.cancel()
+        assert max(b - a for a, b in zip(falls, falls[1:])) >= 1e6 * lib.PROGRAM_MS     # the bus rests
+        assert memory.memory[0x20:0x28] == ROW
+        assert await bench.host("read_memory", 0x20, 8) == ROW
+        # the whole memory only at overdrive: 128 bytes take 80 ms at standard speed
+        start, count = (0, 128) if speed == "overdrive" else (0x18, 16)
+        assert await bench.host("read_memory", start, count) == bytes(memory.memory[start:start + count])
+        chip.report.clean()
+
+
+@cocotb.test()
+async def one_row(dut):
+    """Case 1: a row copied into the memory of a DS2431 and read back. Short enough for the RTL: overdrive, and there
+    a device and a host that take 1 ms to write instead of 10, which would be minutes of simulation."""
+    usual = lib.PROGRAM_MS
+    lib.PROGRAM_MS = usual if MODEL else 1
+    try:
+        async with Chip(dut, {BUS: 0}) as chip:
+            bench = Bench(chip)
+            memory = bench.device(device.Ds2431, program_ns=1e6 * lib.PROGRAM_MS)
+            bench.add_device(memory)
+            await bench.load()
+            await bench.host("overdrive")
+            await bench.host("write_row", 0x20, ROW)
+            assert await bench.host("read_memory", 0x20, 8) == ROW == memory.memory[0x20:0x28]
+            chip.report.clean()
+    finally:
+        lib.PROGRAM_MS = usual
+
+
+@cocotb.test(skip=model_only)
+async def copy_refused(dut):
+    """Case 3: a wrong authorisation byte is told to the host, nothing is written, and the next row works."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip)
+        memory = bench.device(device.Ds2431)
+        bench.add_device(memory)
+        await bench.load()
+        await bench.host("overdrive")
+        await bench.host("write_scratchpad", 0x10, ROW)
+        for wrong in (dict(address=0x18), dict(address=0x10, es=6), dict(address=0x0110)):
+            await bench.fails(lib.OneWireError, "copy_scratchpad", **wrong)
+        assert memory.memory == b"\xff" * 128
+        await bench.host("write_row", 0x10, ROW)
+        assert await bench.host("read_memory", 0x10, 8) == ROW
         chip.report.clean()
 
 
@@ -341,7 +409,7 @@ async def elsewhere(dut):
         board = Board()
         lib.add(board, threads=(1,), unit=1, group=2, pins=("uio6",))
         await chip.load(board)
-        rom = await chip.host(lambda link: lib.OneWire(paced(link), thread=1).read_rom())
+        rom = await chip.host(lambda link: lib.OneWire(link, thread=1).read_rom())
         assert rom == thermometer.rom
         chip.report.clean()
 
@@ -358,6 +426,6 @@ async def readme(dut, kind):
         chip.spawn(part.run())
         chip.spawn(device.OneWireChecker(chip.wire(BUS), chip.report).run())
         printed = []
-        await chip.host(lambda link: exec(code, {"link": paced(link), "print": printed.append}))
-        assert printed == [25.0625 if kind == "Ds18b20" else (0, b"8 bytes!")], printed
+        await chip.host(lambda link: exec(code, {"link": link, "print": printed.append}))
+        assert printed == [25.0625 if kind == "Ds18b20" else b"8 bytes!"], printed
         chip.report.clean()
