@@ -1,5 +1,6 @@
 .venv/
 sim_build/
+build/
 __pycache__/
 *.vvp
 *.fst
