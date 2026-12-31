@@ -11,6 +11,7 @@ OVERLAY=phys/flow/one_cluster phys/flow/harden.sh . one   # the chip with one cl
 phys/flow/harden.sh phys/flow/trial2 other-run      # a trial load
 python3 phys/flow/summary.py phys/runs/my-run       # also while it runs
 phys/flow/latch_check.sh phys/runs/my-run           # configuration latches, which STA does not time
+phys/flow/gate_files.sh phys/runs/my-run            # netlists and SDF; PUBLISH=1 sends them to branch layout
 ```
 
 Host: Linux x86_64 with systemd, bubblewrap, curl, git, tar, xz. `CPUS=0-6 MEM=5G` limits a run,
@@ -31,12 +32,11 @@ Complete hashes: `setup.sh`.
 
 ## Files
 
-- In the root, where the official action looks for them: `info.yaml`, `src/config.json`, `src/*.sdc` (a slew
-  limit for placement and routing; library limits for sign-off) and the plugins.
+- In the root, for the official action: `info.yaml`, `src/config.json`, `src/*.sdc` and the plugins.
 - `librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `src/pdn_cfg.tcl`: from ttihp-cmos5l-sram-example `15ac9bc`, unchanged.
 - `librelane_plugin_sram_ir.py`, `odb_sram_obs.py`: IR drop check with the SRAM obstruction cut to
-  the metal its GDS has. With the LEF alone OpenROAD reports a false short (PSM-0069) and stops.
-- `trial1/`, `trial2/`: test loads of one and two clusters. `files.txt`: what `harden.sh` adds to them.
+  the metal its GDS has. With the LEF alone OpenROAD stops (PSM-0069).
+- `trial1/`, `trial2/`: test loads of one and two clusters.
 
 ## Moving the memories
 
@@ -49,8 +49,9 @@ Complete hashes: `setup.sh`.
 
 ## State
 
-`trial1` passed everything with the settings of commit `f896e24`, except 7 SRAM inputs over the slew limit.
-The settings here, and two clusters, are not proven yet.
+Setup in the slow corner after routing, 60 MHz: one cluster +2.27 ns, two clusters not proven yet.
+Two settings decide it, both in `src/config.json`: `LAYERS_RC` (the LEF has half the real wire
+capacitance) and `FP_OBSTRUCTIONS` (cells between memories cannot be routed).
 
 ## Waived or not run
 
