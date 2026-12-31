@@ -1,0 +1,62 @@
+# A protocol test from an empty folder
+
+From the repository root, create a folder with one file called `protocol.py`. The runner adds
+that folder, the bench, the device library and `sw` to the simulator's import path.
+
+```python
+import cocotb
+from bench import Chip
+from common import delay
+from quartet.asm import assemble
+from quartet.board import Board
+from uart.device import UartConfig, UartChecker, UartReceiver
+
+@cocotb.test()
+async def send_zero(dut):
+    code = assemble("""
+        hi uio0
+        waite MAIL0
+        ld r0, [0]
+        lo uio0
+        sync r0
+        waitt r0
+        hi uio0
+        notify 1
+    end: jmp end
+    """)
+    board = Board()
+    board.thread(0, code, data={0: 4680})
+    board.interrupts(events=1)
+    async with Chip(dut, {"uio0": 0}) as chip:
+        await chip.load(board, {0: code})
+        wire, cfg = chip.wire("uio0"), UartConfig(baud=115200)
+        chip.spawn(UartChecker(wire, chip.report, cfg).run())
+        frame = chip.spawn(UartReceiver(wire, cfg).receive_frame(timeout_ns=150_000))
+        await chip.write(0, 0x605, 1)
+        await chip.wait_irq(200_000)
+        assert (await frame).data == 0
+        await delay(20_000)
+        chip.report.clean()
+```
+
+```sh
+.venv/bin/python -B verif/bench/run.py my_folder --waves
+.venv/bin/python -B verif/bench/run.py -j 3
+```
+
+- Map physical names to wires 0–18. Reuse a number to connect two pins. Omitted pins get private
+  wires. Use `chip.wire("ui3", 0)` for a device driver (0–3), omit the number for a listener.
+  Call `chip.pull("uio1", rise_ns=20)` before entering the context. Timeouts use ns.
+- The chip defaults to 60 MHz. Set `hz`, `ppm`, `host_hz` or `clusters` in the constructor.
+  Model-only `aperture_ps=100, seed=7` lets samples within 100 ps of an edge move by one clock.
+- Await `read(cluster, address)`, `read(cluster, address, count)`, `write(cluster, address, word_or_list)`,
+  `stop(thread)`, `start(thread)` and `wait_irq(timeout_ns)` on the chip. For replacement, copy the board,
+  drop and add threads, then call `load` again. Pass assemblies keyed by thread or (cluster, thread)
+  for source diagnostics. Model-only `await chip.until("c0.data256", 5)` sets a breakpoint.
+- For a line unit add [fabric.v](examples/spi/fabric.v), module `fabric` with all §9 ports and positive-edge
+  `clk`. Use `fabric_0_1.v` for cluster 0 unit 1. Builds are cached by content in `sim_build`.
+- With no folders the runner executes [UART](examples/uart/protocol.py), [I²C](examples/i2c/protocol.py)
+  and [SPI](examples/spi/protocol.py) in separate processes. `-j` caps simultaneous simulators at three
+  or fewer. `--bad` makes all three examples fail deliberately. `--waves` prints each FST path.
+
+See [verification and hardware setup](VERIFY.md) for HDL sources, speed and limitations.
