@@ -9,7 +9,7 @@ from bench import Chip
 from common import delay
 from quartet.asm import assemble
 from quartet.board import Board
-from uart.device import UartConfig, UartChecker, UartReceiver
+from devices.uart.device import UartConfig, UartChecker, UartReceiver
 
 @cocotb.test()
 async def send_zero(dut):
@@ -44,6 +44,7 @@ async def send_zero(dut):
 .venv/bin/python -B verif/bench/run.py -j 3
 ```
 
+- The test folder comes first in the path. Write `from devices.spi.device import Target` for a device, so that a module of your own called `spi` does not hide it.
 - Map physical names to wires 0–18. Reuse a number to connect two pins. Omitted pins get private
   wires. Use `chip.wire("ui3", 0)` for a device driver (0–3), omit the number for a listener.
   Call `chip.pull("uio1", rise_ns=20)` before entering the context. Timeouts use ns.

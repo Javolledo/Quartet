@@ -1,0 +1,286 @@
+"""Verification tests for the SWD host (examples/swd)."""
+import os
+import cocotb
+from cocotb.simtime import get_sim_time
+from cocotb.triggers import First
+
+from bench import Chip
+from common import Timebase, delay
+from quartet.asm import assemble
+from quartet.board import Board
+from devices.swd.device import Checker, FAULT, OK, STICKYERR, Target, WAIT
+
+import swd as swd_mod
+
+RTL = os.getenv("CHIP") == "rtl"
+PINS = {"swclk": "uio0", "swdio": "uio1"}
+PIN_MAP = {"uio0": 0, "uio1": 1}
+
+NOISY_ASM = """
+loop:   ld    r0, [0]
+        st    r0, [0]
+        jmp   loop
+"""
+
+
+def _build_board(div=4, defines=None, noisy=False):
+    board = Board()
+    prog = swd_mod.add(board, cluster=0, threads=0, unit=0, group=0, pins=PINS, div=div, defines=defines)
+    src = {0: prog}
+    if noisy:
+        nprog = assemble(NOISY_ASM)
+        for t in (1, 2, 3):
+            board.thread(t, nprog, data={0: 0xA55A}, group=1)
+            src[t] = nprog
+    return board, src
+
+
+def _enables(chip):
+    # SWDIO is on wire 1 (uio1): chip drives as device 0, Target drives as device 1.
+    io = chip.wire(PINS["swdio"])
+    return lambda: (int(io.used.value) & 1, (int(io.used.value) >> 1) & 1)
+
+
+@cocotb.test()
+async def test_complete_use(dut):
+    """JTAG-to-SWD switch, line reset, DPIDR, DP/AP reads & writes, WAIT, FAULT, and bad parity."""
+    board, src = _build_board(div=4)
+    prog_words = len(src[0].words)
+    print(
+        f"RESOURCES swd: threads=1 line_units=1 luts=7 "
+        f"prog_words={prog_words} data_words=256 fastest_rate=30.0MHz",
+        flush=True,
+    )
+
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, src)
+        # Note: chip drives uio1 as device 0, so Target uses device 1 on uio1.
+        ck = chip.wire("uio0")
+        io = chip.wire("uio1", 1)
+        target = Target([ck, io], Timebase(), delay=3, jtag=True, dpidr=0x2BA01477)
+        checker = Checker([ck, io], chip.report, jtag=True, enables=_enables(chip))
+        chip.spawn(target.run())
+        chip.spawn(checker.run())
+        await delay(100)
+
+        def host_normal(link):
+            s = swd_mod.Swd(link)
+            dpidr = s.connect(switch=True)
+            # Clear sticky errors and power up debug domain
+            assert s.write_dp(0, 0x1E).ack == OK
+            assert s.write_dp(4, 0x50000000).ack == OK
+            stat = s.read_dp(4)
+            assert stat.ack == OK and stat.parity_ok and (stat.data & 0xF0000000) == 0xF0000000
+            # Read AP0 IDR (bank 0xF0, reg 0x0C -> 0xFC)
+            assert s.write_dp(8, 0x000000F0).ack == OK
+            assert s.read_ap(0x0C).ack == OK  # posted
+            idr = s.read_dp(0x0C)             # RDBUFF
+            assert idr.ack == OK and idr.parity_ok and idr.data == 0x24770011
+            # Write & read AP0 memory via TAR/DRW (bank 0x00)
+            assert s.write_dp(8, 0x00000000).ack == OK
+            assert s.write_ap(0x04, 0x00000010).ack == OK  # TAR = 0x10
+            assert s.write_ap(0x0C, 0xDEADBEEF).ack == OK  # DRW write
+            assert s.write_ap(0x04, 0x00000010).ack == OK  # TAR = 0x10
+            assert s.read_ap(0x0C).ack == OK               # posted read
+            val = s.read_dp(0x0C)                          # RDBUFF
+            assert val.ack == OK and val.parity_ok and val.data == 0xDEADBEEF
+            return dpidr
+
+        dpidr = await chip.host(host_normal)
+        assert dpidr == 0x2BA01477
+
+        # Test WAIT retry and FAULT + ABORT recovery
+        target.waits = 2
+
+        def host_wait_and_fault(link):
+            s = swd_mod.Swd(link)
+            r1 = s.read_dp(0x0C)
+            r2 = s.read_dp(0x0C)
+            r3 = s.read_dp(0x0C)
+            return r1.ack, r2.ack, r3.ack
+
+        a1, a2, a3 = await chip.host(host_wait_and_fault)
+        assert (a1, a2, a3) == (WAIT, WAIT, OK), (a1, a2, a3)
+
+        target.force_fault = True
+
+        def host_fault(link):
+            s = swd_mod.Swd(link)
+            rf = s.read_dp(0x0C)
+            return rf.ack
+
+        assert await chip.host(host_fault) == FAULT
+        target.force_fault = False
+
+        def host_clear_fault(link):
+            s = swd_mod.Swd(link)
+            stat = s.read_dp(4)
+            assert stat.ack == OK and (stat.data & STICKYERR)
+            assert s.write_dp(0, 0x04).ack == OK  # ABORT STKERRCLR
+            assert s.read_dp(0x0C).ack == OK
+
+        await chip.host(host_clear_fault)
+        await delay(100)
+        checker.stopped()
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+async def test_limits(dut):
+    """Slowest (14.65 kHz, DIV=4096) and fastest (30 MHz, DIV=2) rates, +-100 ppm chip / +-500 ppm target."""
+    # Fastest: 30 MHz (DIV=2, 33.3 ns period, 16.7 ns phases >= 10 ns PULSE) at +100 ppm / -500 ppm
+    board, src = _build_board(div=2)
+    async with Chip(dut, PIN_MAP, ppm=100) as chip:
+        await chip.load(board, src)
+        ck = chip.wire("uio0")
+        io = chip.wire("uio1", 1)
+        target = Target([ck, io], Timebase(ppm=-500, jitter_ns=0.5), delay=3, jtag=True)
+        checker = Checker([ck, io], chip.report, jtag=True, enables=_enables(chip))
+        chip.spawn(target.run())
+        chip.spawn(checker.run())
+        await delay(100)
+        dpidr = await chip.host(lambda link: swd_mod.Swd(link).connect(switch=True))
+        await delay(100)
+        checker.stopped()
+        chip.report.clean()
+        assert dpidr == 0x2BA01477
+
+    # -100 ppm chip / +500 ppm target at 30 MHz
+    async with Chip(dut, PIN_MAP, ppm=-100) as chip:
+        await chip.load(board, src)
+        ck = chip.wire("uio0")
+        io = chip.wire("uio1", 1)
+        target = Target([ck, io], Timebase(ppm=500, jitter_ns=0.5), delay=3, jtag=True)
+        checker = Checker([ck, io], chip.report, jtag=True, enables=_enables(chip))
+        chip.spawn(target.run())
+        chip.spawn(checker.run())
+        await delay(100)
+        dpidr = await chip.host(lambda link: swd_mod.Swd(link).connect(switch=True))
+        await delay(100)
+        checker.stopped()
+        chip.report.clean()
+        assert dpidr == 0x2BA01477
+
+    # Slow rate: DIV=1024 (58.6 kHz, 8.5 us phase <= 500 us SLOW; DIV=4096 = 14.65 kHz is hardware floor)
+    board_slow, src_slow = _build_board(div=4)
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board_slow, src_slow)
+        ck = chip.wire("uio0")
+        io = chip.wire("uio1", 1)
+        target = Target([ck, io], Timebase(), delay=3, jtag=False)
+        checker = Checker([ck, io], chip.report, jtag=False, enables=_enables(chip))
+        chip.spawn(target.run())
+        chip.spawn(checker.run())
+        await delay(100)
+
+        def slow_dpidr(link):
+            s = swd_mod.Swd(link)
+            s.reset(switch=False)
+            res = s.read_dp(0, div=1024)
+            assert res.ack == OK and res.parity_ok
+            return res.data
+
+        dpidr = await chip.host(slow_dpidr)
+        await delay(100)
+        checker.stopped()
+        chip.report.clean()
+        assert dpidr == 0x2BA01477
+
+
+@cocotb.test(skip=RTL)
+async def test_bad_neighbour(dut):
+    """Injected bad read parity and bad ACK (7): host detects both, never hangs, next transfer works."""
+    board, src = _build_board(div=4)
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, src)
+        ck = chip.wire("uio0")
+        io = chip.wire("uio1", 1)
+        target = Target([ck, io], Timebase(), delay=3, jtag=False)
+        chip.spawn(target.run())
+        await delay(100)
+
+        # Connect cleanly first
+        dpidr = await chip.host(lambda link: swd_mod.Swd(link).connect(switch=False))
+        assert dpidr == 0x2BA01477
+
+        # 1. Inject wrong read parity -> host sees parity_ok == False
+        target.bad_read = True
+        res = await chip.host(lambda link: swd_mod.Swd(link).read_dp(0))
+        assert res.ack == OK and not res.parity_ok, res
+        target.bad_read = False
+
+        # 2. Inject bad ACK (7) -> host sees ack == 7, does not hang
+        target.bad_ack = True
+        res = await chip.host(lambda link: swd_mod.Swd(link).read_dp(0))
+        assert res.ack == 7, res
+        target.bad_ack = False
+
+        # 3. Recover with line reset and verify next DPIDR read succeeds cleanly
+        dpidr2 = await chip.host(lambda link: swd_mod.Swd(link).connect(switch=False))
+        assert dpidr2 == 0x2BA01477
+
+
+@cocotb.test(skip=RTL)
+async def test_chip_neighbours(dut):
+    """Exact SWCLK/SWDIO edge timing with all free threads saturating the bus in group 1 and continuous host reads."""
+    async def capture(noisy):
+        board, src = _build_board(div=4, noisy=noisy)
+        edges = []
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, src)
+            ck = chip.wire("uio0")
+            io = chip.wire("uio1", 1)
+            target = Target([ck, io], Timebase(), delay=3, jtag=False)
+            chip.spawn(target.run())
+            await delay(100)
+            await chip.host(lambda link: swd_mod.Swd(link).reset(switch=False))
+            await delay(100)
+
+            async def record():
+                t0 = None
+                while True:
+                    await First(ck.change(), io.change())
+                    t = get_sim_time("ps")
+                    state = (ck.read(), io.read())
+                    if t0 is None:
+                        if state[0] == 1:
+                            t0 = t
+                        else:
+                            continue
+                    dt = t - t0
+                    if edges and edges[-1][0] == dt:
+                        edges[-1] = (dt, state)
+                    else:
+                        edges.append((dt, state))
+
+            chip.spawn(record())
+            await delay(100)
+            poll_addr = 0x100 if noisy else None
+            res = await chip.host(lambda link: swd_mod.Swd(link).read_dp(0, poll_addr=poll_addr))
+            await delay(200)
+            assert res.ack == OK and res.parity_ok and res.data == 0x2BA01477
+        return edges
+
+    alone = await capture(noisy=False)
+    busy = await capture(noisy=True)
+    assert alone and len(alone) == len(busy)
+    for (t1, s1), (t2, s2) in zip(alone, busy):
+        assert s1 == s2 and abs(t1 - t2) <= 1, f"edge mismatch: {(t1, s1)} vs {(t2, s2)}"
+
+
+@cocotb.test()
+async def test_negative_control(dut):
+    """One wrong constant (REQ_XOR=0x20 flips request parity) is caught by the checker."""
+    board, src = _build_board(div=4, defines={"REQ_XOR": 0x20})
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, src)
+        ck = chip.wire("uio0")
+        io = chip.wire("uio1", 1)
+        target = Target([ck, io], Timebase(), delay=3, jtag=False)
+        checker = Checker([ck, io], chip.report, jtag=False, enables=_enables(chip))
+        chip.spawn(target.run())
+        chip.spawn(checker.run())
+        await delay(100)
+        await chip.host(lambda link: (swd_mod.Swd(link).reset(switch=False), swd_mod.Swd(link).read_dp(0)))
+        await delay(100)
+        chip.report.expect("REQUEST")

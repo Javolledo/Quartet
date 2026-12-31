@@ -1,0 +1,163 @@
+; SPI controller for modes 0 to 3, 8 to 32 bit words, zero-gap bursts.
+; Data page:
+;   [0] CTRL1  [1] TXC1  [2] COUNT  [3] FLAGS (bit 0: keep CS low, bit 1: dual width, bit 2: set DIV/MID)
+;   [4] DIV    [5] MID   [6] CTRL2  [7] TXC2
+;   [8..255] in-place TX/RX buffer
+
+.pin CS, uio0
+.equ BUF_OFF, 8
+.equ TXC_MORE, 0x400
+.equ FLAG_HOLD_CS, 1
+.equ FLAG_DUAL, 2
+.equ FLAG_SET_DIV, 4
+.equ TXC_XOR, 0            ; nonzero only for negative control
+
+        hi    CS
+main:   waite MAIL0
+        ld    r2, [3]
+        tsti  r2, FLAG_SET_DIV
+        bz    nodiv
+        ld    r0, [4]
+        st    r0, LU.DIV
+        ld    r1, [5]
+        st    r1, LU.MID
+nodiv:  ld    r0, [0]
+        li    r2, TXC_XOR << 8
+        xor   r0, r2
+        st    r0, LU.CTRL
+        ld    r1, [1]
+        li    r2, TXC_XOR
+        xor   r1, r2
+        st    r1, LU.TXC   ; set mode tag so SCK settles to CPOL before CS falls
+        li    r5, TXC_MORE
+        or    r5, r1
+        ld    r4, [2]
+        cmpi  r4, 0
+        bz    done
+        ldi   r0, BUF_OFF
+        own   r0, r0
+        lo    CS
+        ld    r2, [3]
+        tsti  r2, FLAG_DUAL
+        bnz   dual
+
+        cmpi  r4, 1
+        bz    one
+        st    r5, LU.TXC
+        ld    r2, [r0]
+        st    r2, LU.TXD
+        cmpi  r4, 2
+        bz    two
+        ld    r2, [r0+1]
+        st    r2, LU.TXD
+        addi  r4, -3
+        bz    last_tx
+burst:  waite LU.RXF
+        ld    r3, LU.RXD
+        st    r3, [r0]
+        ld    r2, [r0+2]
+        st    r2, LU.TXD
+        addi  r0, 1
+        djnz  r4, burst
+last_tx:
+        waite LU.RXF
+        ld    r3, LU.RXD
+        st    r3, [r0]
+        st    r1, LU.TXC   ; clear MORE for the final word
+        ld    r2, [r0+2]
+        st    r2, LU.TXD
+        addi  r0, 1
+        jmp   drain2
+
+two:    st    r1, LU.TXC
+        ld    r2, [r0+1]
+        st    r2, LU.TXD
+drain2: waite LU.RXF
+        ld    r3, LU.RXD
+        st    r3, [r0]
+        waite LU.RXF
+        ld    r3, LU.RXD
+        st    r3, [r0+1]
+        jmp   done
+
+one:    ld    r2, [r0]
+        st    r2, LU.TXD
+        waite LU.RXF
+        ld    r3, LU.RXD
+        st    r3, [r0]
+        jmp   done
+
+; Odd word widths above 16 bits alternate two half-word widths without a gap.
+; r1 = CTRL2, r3 = TXC2 | MORE, r5 = TXC1 | MORE, r7 = preloaded next TX word.
+dual:   ld    r1, [6]
+        ld    r3, [7]
+        addi  r4, -1
+        bz    dlast_pair
+        st    r5, LU.TXC
+        ld    r2, [r0]
+        st    r2, LU.TXD
+        st    r3, LU.TXC
+        ld    r2, [r0+1]
+        st    r2, LU.TXD
+dwait0: ld    r2, LU.STAT
+        swap  r2, r2
+        tsti  r2, 0x0F
+        bz    dwait0
+        st    r1, LU.CTRL
+        st    r5, LU.TXC
+        ld    r7, [r0+2]
+dcont:  waite LU.RXF
+        st    r7, LU.TXD   ; queue next part1 immediately
+        ld    r6, LU.RXD
+dwait2: ld    r2, LU.STAT
+        swap  r2, r2
+        tsti  r2, 0x0F
+        bz    dwait2
+        ld    r2, [0]
+        st    r2, LU.CTRL
+        st    r6, [r0]
+        cmpi  r4, 1
+        bnz   dmore
+        andi  r3, 0xFF     ; clear MORE for the final half-word
+dmore:  st    r3, LU.TXC
+        ld    r7, [r0+3]
+        waite LU.RXF
+        st    r7, LU.TXD   ; queue next part2 immediately
+        ld    r6, LU.RXD
+dwait1: ld    r2, LU.STAT
+        swap  r2, r2
+        tsti  r2, 0x0F
+        bz    dwait1
+        st    r1, LU.CTRL
+        st    r6, [r0+1]
+        addi  r0, 2
+        st    r5, LU.TXC
+        ld    r7, [r0+2]
+        djnz  r4, dcont
+        jmp   ddrain
+dlast_pair:
+        st    r5, LU.TXC
+        ld    r2, [r0]
+        st    r2, LU.TXD
+        andi  r3, 0xFF     ; clear MORE for the final half-word
+        st    r3, LU.TXC
+        ld    r2, [r0+1]
+        st    r2, LU.TXD
+dwait3: ld    r2, LU.STAT
+        swap  r2, r2
+        tsti  r2, 0x0F
+        bz    dwait3
+        st    r1, LU.CTRL
+ddrain: waite LU.RXF
+        ld    r2, LU.RXD
+        st    r2, [r0]
+        waite LU.RXF
+        ld    r2, LU.RXD
+        st    r2, [r0+1]
+
+done:   ld    r2, [3]
+        tsti  r2, FLAG_HOLD_CS
+        bnz   notify
+        hi    CS
+notify: notify 1
+        jmp   main

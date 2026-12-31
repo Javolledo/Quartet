@@ -98,7 +98,7 @@ def run_tests(args, chip, env, sources, defines, run):
             if not per_case:
                 shared = True
         job = env.copy()
-        job["QUARTET_PATH"] = os.pathsep.join(map(str, (folder, HERE, DEV, ROOT / "sw")))
+        job["QUARTET_PATH"] = os.pathsep.join(map(str, (folder, HERE, DEV, DEV.parent, ROOT / "sw")))
         if chip == "model":
             job["QUARTET_FABRICS"] = json.dumps([(c,u,str(fabric(path))) for (c,u),path in fabrics.items()])
         elif chip == "gates" and fabrics:
