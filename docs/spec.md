@@ -457,7 +457,8 @@ SPI mode 0, most significant bit first, words of 16 bits: `ui_in[0]` select (act
 - A write is requested when the last bit of its word arrives. A read returns one word without meaning after the command, and then the data. Each word is
   requested when the previous one starts, so it has the time of a whole word to arrive.
 - Requests are served one at a time and in order, each in the first clock in which its target is free: the program memory, or the bus of the cluster. A write to
-  a system register and any access to the registers of the chip need neither of them, and are served at once.
+  a system register and any access to the registers of the chip need neither of them, and are served at once. After a served request the next one starts at the
+  earliest three clocks later, because the address and the data of the first have to stay still.
 - If a request is still waiting when the next word of the same transfer arrives, the new one is dropped and `HERR[0]` is set. A new command word cancels a
   request that still waits, and sets `HERR[0]` if it was a write. **So the host can always stop a thread**, even if the threads leave no free clock.
 - If the data of a read does not arrive in time, the last word that was read goes out again and `HERR[0]` is set.

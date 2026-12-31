@@ -66,6 +66,7 @@ module seq_alu (
    logic [3:0]  op, fn;
    logic [1:0]  time_op, short_page;
    logic [7:0]  imm;
+   logic        imm_sign;                          // only addi has a number with sign
    logic        half;                              // the second instruction of ldi, addi and cmpi
    logic        first_high, four;                  // options m and q of out and in
    logic        base_page, base_short;             // ld and st with 6 or 7 as s
@@ -90,6 +91,7 @@ module seq_alu (
    assign short_page = instr_i[5:4];
    assign imm        = instr_i[7:0];
    assign half       = instr_i[8];
+   assign imm_sign   = (op == quartet_pkg::OP_ADDI) && !half && imm[7];
    assign first_high = instr_i[7];
    assign base_page  = (op != quartet_pkg::OP_ALU) && (instr_i[8:6] == quartet_pkg::REG_OSR);
    assign base_short = (op != quartet_pkg::OP_ALU) && (instr_i[8:6] == quartet_pkg::REG_ISR);
@@ -222,7 +224,7 @@ module seq_alu (
             | ({16{x_sel[7]}} & {4'd0, page, 8'd0});
 
    assign y = (({{8{y_sel[1]}}, {8{y_sel[0]}}} & b_i)
-            | ({16{y_sel[2]}} & {8'd0, imm})
+            | ({16{y_sel[2]}} & {{8{imm_sign}}, imm})
             | ({16{y_sel[3]}} & {imm, 8'd0})) ^ {16{invert}};
 
    // ---- Result ----
