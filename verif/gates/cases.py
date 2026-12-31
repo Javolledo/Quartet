@@ -4,6 +4,7 @@ The tests run at 60 MHz, as written. Another period is made by scaling every num
 the chip at that period, with every time of the test (devices, host, serial rates) scaled the same way.
 
   python verif/gates/cases.py --layout DIR                        every case, the three corners
+  python verif/gates/cases.py --layout DIR --full                 the examples also at their fastest and slowest rates
   python verif/gates/cases.py --layout DIR --case stress --corner slow --period 18
 """
 import os
@@ -20,7 +21,8 @@ from netgraph import Netlist
 HZ = 60e6
 PERIOD = 1e9 / HZ
 # The other tests of the examples exercise the handling of a bad neighbour, the same logic at the same rates.
-EXAMPLE = "test_(complete_use|limits|negative_control)$"
+EXAMPLE = "test_complete_use$"
+FULL = "test_(complete_use|limits|negative_control)$"
 CASES = {"spi": ("examples/spi", {"COCOTB_TEST_FILTER": EXAMPLE}),
          "spi_target": ("examples/spi_target", {"COCOTB_TEST_FILTER": EXAMPLE}),
          "jtag": ("examples/jtag", {"COCOTB_TEST_FILTER": EXAMPLE}),
@@ -92,9 +94,14 @@ def main():
     parser.add_argument("--case", action="append", choices=list(CASES))
     parser.add_argument("--corner", action="append", choices=list(gate.CORNERS))
     parser.add_argument("--period", type=float, default=PERIOD, help="ns, default 16.667 (60 MHz)")
+    parser.add_argument("--full", action="store_true", help="the limits and the negative control of the examples too")
     parser.add_argument("-j", type=int, default=2, help="simulations at the same time, at most 3")
     args = parser.parse_args()
     need("vsim")
+    if args.full:
+        for _, env in CASES.values():
+            if "COCOTB_TEST_FILTER" in env:
+                env["COCOTB_TEST_FILTER"] = FULL
     layout = gate.Layout(args.layout)
     off = gate.sync_list(layout.netlist)
     build = gate.library(layout.netlist, layout.sdf("slow"))
