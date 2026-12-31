@@ -27,7 +27,7 @@ with (build/'zeros.tsv').open('w') as stream:
             hits[kind] += 1
         else:
             print(kind, fields['f'],fields['l'],fields['o'],fields['h'],sep='\t',file=stream)
-for kind in ('line','branch','toggle'):
+for kind in sorted(points):         # recent versions of Verilator count branches as lines
     print(f'{kind} {hits[kind]}/{points[kind]} ({100*hits[kind]/points[kind]:.2f}%)')
 changes = (build/'changes.tsv').read_text().splitlines()
 rows = [s.split('\t') for s in (build/'mutations.tsv').read_text().splitlines()]
