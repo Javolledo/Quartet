@@ -4,23 +4,24 @@ import cocotb
 from cocotb.triggers import First, Timer, with_timeout
 
 from common import Report, Timebase, pin, set_wire, settle
-from device import (ACK, BIT, CONFIG, DEVICE, HID_REPORT, IN, J, SE0, SE1,
-                    Checker, Host, Keyboard, crc5, crc16, data, delay, drive, encode,
-                    now, release, token)
+from device import (ACK, BIT, CONFIG, DEVICE, FULL, HID_REPORT, IN, J, K, NAK, OUT, SE0, SE1,
+                    SETUP, SOF, STALL, Checker, Host, Keyboard, crc5, crc16, data, delay, drive,
+                    encode, now, release, sof, token)
 
 KEY = bytes.fromhex("0000040000000000")
 
 
-async def setup(dut, ppm=(0, 0), jitter=0, skew=0, ms=1e6, live=False, receiver=False):
-    set_wire(dut, 0, pull=0)
-    set_wire(dut, 1, pull=1)
+async def setup(dut, ppm=(0, 0), jitter=0, skew=0, ms=1e6, live=False, receiver=False, speed="low"):
+    fs = speed == "full"
+    set_wire(dut, 0, pull=int(fs))
+    set_wire(dut, 1, pull=int(not fs))
 
     def pins(driver=None):
         return [pin(dut, i, driver) for i in range(2)]
 
-    h = Host(pins(0), Timebase(ppm[0], jitter, 4), ms, skew)
-    k = Keyboard(pins(1), Timebase(ppm[1], jitter, 5), ms, skew)
-    m = Checker(pins(), Report(), ms, receiver, jitter)
+    h = Host(pins(0), Timebase(ppm[0], jitter, 4), ms, skew, speed=speed)
+    k = Keyboard(pins(1), Timebase(ppm[1], jitter, 5), ms, skew, speed=speed)
+    m = Checker(pins(), Report(), ms, receiver, jitter, speed=speed)
     await settle()
     tasks = [cocotb.start_soon(x.run()) for x in ([m, k] if live else [m])]
     await settle()
@@ -106,9 +107,26 @@ async def boundaries(dut):
     for rx, one, two, up1, up2 in [(True, 75, 45, 152, 200), (False, 25, 10, 25, 10)]:
         for i in (-1, 1):
             h, k, m, tasks = await setup(dut, receiver=rx)
-            # Shift consecutive SYNC transitions while keeping all paired deltas in range.
-            down = {1: i*one, 2: i*two, 3: i*(one-two), 5: i*max(0, one-2*two)}
-            up = {1: i*up1, 2: i*up2, 3: i*100} if rx else down
+            # In source mode, keep all same-direction edges within ±two across the whole packet
+            # (constant crossover asymmetry shifts all odd edges together by one - two).
+            if rx:
+                down = {1: i*one, 2: i*two, 3: i*(one-two), 5: i*max(0, one-2*two)}
+                up = {1: i*up1, 2: i*up2, 3: i*100}
+            else:
+                def dcd(raw):
+                    st = encode(raw)
+                    offs = {}
+                    edge = 0
+                    for idx in range(1, len(st)):
+                        if st[idx] != st[idx - 1]:
+                            edge += 1
+                            if edge % 2 == 1:
+                                offs[idx] = i * (one if edge == 1 else one - two)
+                            elif edge == 2:
+                                offs[idx] = i * two
+                    return offs
+                down = dcd(token(IN, 0, 1))
+                up = dcd(data(0, b'\xff'*8))
             await send_pair(h, k, 2, {"offsets": down, "eop": 670 if rx else 1250},
                             {"offsets": up, "eop": 1500})
             await stop(tasks)
@@ -116,7 +134,8 @@ async def boundaries(dut):
             assert m.packets == [token(IN, 0, 1), data(0, b'\xff'*8)]
             # The actual endpoint receivers must also recover both envelopes.
             h, k, m, tasks = await setup(dut, live=True, receiver=rx)
-            h.next_offsets, k.next_offsets = down, up
+            h.next_offsets = down
+            k.next_offsets = up if rx else dcd(data(0, KEY))
             k.configuration = 1
             k.reports.append(KEY)
             assert await h.poll() == KEY
@@ -131,13 +150,22 @@ async def negatives(dut):
     await settle()
     for case in ("SYNC", "STUFF", "PID", "CRC5", "CRC16", "SIZE", "EOP", "LINE",
                  "SKEW", "RATE", "TXJ", "RXJ", "TURN", "TIMEOUT", "ORDER", "TOGGLE",
-                 "RESET", "RECOVER", "KEEP", "EOPT", "TURN-early", "RATE-device",
+                 "RESET", "RECOVER", "KEEP", "EOPT", "ADDR", "TURN-early", "RATE-device",
                  "KEEP-missing", "RXJ-upstream", "RXJ-paired", "TXJ-consecutive"):
         rule = case.split("-")[0]
         ppm = (2000 if case == "RATE" else 0, 16000 if case == "RATE-device" else 0)
-        h, k, m, tasks = await setup(dut, ppm=ppm,
+        h, k, m, tasks = await setup(dut, ppm=ppm, ms=200000 if rule == "ADDR" else 1e6,
+                                     live=rule == "ADDR",
                                      skew=.100 if rule == "SKEW" else 0, receiver=rule == "RXJ")
-        if rule == "LINE":
+        if rule == "ADDR":
+            await h.reset()
+            await h.control(0, 5, 5, 0)
+            h.address = 5
+            await h.sleep_ms(3)
+            await h.send(token(IN, 6, 0))
+            await delay(2 * BIT)
+            await k.send(bytes([NAK]))
+        elif rule == "LINE":
             drive(h.pair, SE1)
             await delay(BIT)
             drive(h.pair, J)
@@ -193,5 +221,292 @@ async def negatives(dut):
             await k.send(data(0, bytes(9)))
         else:
             await h.send(token(IN), fault=rule, eop=1200 if rule == "EOP" else 2 * BIT)
+        await stop(tasks)
+        m.report.expect(rule)
+
+
+@cocotb.test()
+async def blind_spots(dut):
+    """Injected USB mistakes that a buggy chip could make."""
+    await settle()
+    missed = []
+
+    # 1. Whole-packet phase wander: consecutive <= 4 ns, paired neighbors <= 8 ns,
+    #    yet edge 6 wanders +24 ns relative to edge 0 (> 10 ns paired driver jitter!).
+    h, k, m, tasks = await setup(dut)
+    raw = data(0, b"\x00\x00\x00\x00")
+    st = encode(raw)
+    edge_bits = [idx for idx in range(1, len(st)) if st[idx] != st[idx - 1]]
+    wander = {edge_bits[e]: 4 * (e + 1 if e < 6 else max(0, 12 - e - 1)) for e in range(min(12, len(edge_bits)))}
+    await h.send(token(OUT, 0, 1))
+    await delay(2 * BIT)
+    await h.send(raw, offsets=wander)
+    await stop(tasks)
+    if "TXJ" not in {v.rule for v in m.report.violations}:
+        missed.append("whole_packet_jitter_wander")
+
+    # 2. Missing host ACK after valid IN + DATA (host starts next token instead).
+    h, k, m, tasks = await setup(dut)
+    await h.send(token(IN, 0, 1))
+    await delay(2 * BIT)
+    await k.send(data(0, KEY))
+    await delay(3 * BIT)
+    await h.send(token(IN, 0, 1))  # forgot ACK!
+    await stop(tasks)
+    if "ORDER" not in {v.rule for v in m.report.violations}:
+        missed.append("missing_host_ack_after_in_data")
+
+    # 3. Device returns NAK or STALL to SETUP + DATA0 (illegal per USB 2.0 §8.5.3).
+    for bad_hand, tag in [(NAK, "nak_on_setup"), (STALL, "stall_on_setup")]:
+        h, k, m, tasks = await setup(dut)
+        await h.send(token(SETUP, 0, 0))
+        await delay(2 * BIT)
+        await h.send(data(0, bytes(8)))
+        await delay(2 * BIT)
+        await k.send(bytes([bad_hand]))
+        await stop(tasks)
+        if "ORDER" not in {v.rule for v in m.report.violations}:
+            missed.append(tag)
+
+    # 4. SETUP data packet with wrong length (4 bytes instead of mandatory 8, §9.3).
+    h, k, m, tasks = await setup(dut)
+    await h.send(token(SETUP, 0, 0))
+    await delay(2 * BIT)
+    await h.send(data(0, bytes(4)))
+    await delay(2 * BIT)
+    await k.send(bytes([ACK]))
+    await stop(tasks)
+    if "SIZE" not in {v.rule for v in m.report.violations}:
+        missed.append("setup_wrong_data_size")
+
+    # 5. Host retries < 18 BT after a corrupted DATA packet (bad CRC16).
+    h, k, m, tasks = await setup(dut)
+    await h.send(token(IN, 0, 1))
+    await delay(2 * BIT)
+    await k.send(data(0, KEY), fault="CRC16")
+    await delay(5 * BIT)  # way below 18 BT timeout!
+    await h.send(token(IN, 0, 1))
+    await stop(tasks)
+    if "TIMEOUT" not in {v.rule for v in m.report.violations}:
+        missed.append("early_retry_after_corrupt_data")
+
+    # 6. Device answers a token addressed to another address (addr 6 after SET_ADDRESS(5)).
+    h, k, m, tasks = await setup(dut, ms=200000, live=True)
+    await h.reset()
+    await h.control(0, 5, 5, 0)
+    h.address = 5
+    await h.sleep_ms(3)
+    # Now inject a rogue device answer to address 6!
+    await h.send(token(IN, 6, 0))
+    await delay(2 * BIT)
+    await k.send(bytes([NAK]))
+    await stop(tasks)
+    if "ADDR" not in {v.rule for v in m.report.violations}:
+        missed.append("device_answers_wrong_address")
+
+    # 7. Short SE0 glitch (50 ps J -> SE0 -> J) during packet must not become NRZI 0.
+    h, k, m, tasks = await setup(dut)
+    drive(h.pair, K)
+    await delay(BIT)
+    drive(h.pair, J)
+    await delay(BIT)
+    drive(h.pair, SE0)
+    await Timer(50, "ps")  # < 100 ps SKEW limit, returns to J (no polarity change!)
+    drive(h.pair, J)
+    await delay(BIT)
+    await h.eop()
+    await stop(tasks)
+    if "LINE" not in {v.rule for v in m.report.violations}:
+        missed.append("se0_glitch_seen_as_data")
+
+    # 8. Keep-alive EOP sent < 2 BT after a packet EOP.
+    h, k, m, tasks = await setup(dut)
+    await h.send(token(IN, 0, 1))
+    await delay(0.5 * BIT)  # total 1.5 BT from SE0-to-J (< 2 BT)
+    await h.eop()
+    await stop(tasks)
+    if "TURN" not in {v.rule for v in m.report.violations}:
+        missed.append("keep_alive_too_close_to_packet")
+
+    # 9. Missing final stuff bit right before EOP (data(0, b'\xe7\xff') ends in 6 ones).
+    h, k, m, tasks = await setup(dut)
+    await h.send(token(OUT, 0, 1))
+    await delay(2 * BIT)
+    states = encode(data(0, b"\xe7\xff"))[:-1]  # drop final stuff transition!
+    prev = J
+    start = now()
+    for i, st in enumerate(states):
+        if st != prev:
+            drive(h.pair, st)
+            prev = st
+        await delay(start + (i + 1) * BIT - now())
+    await h.eop()
+    await stop(tasks)
+    if "STUFF" not in {v.rule for v in m.report.violations}:
+        missed.append("missing_final_stuff_before_eop")
+
+    # 10. Zero-length DATA packet with wrong CRC16 (0xFFFF instead of 0x0000).
+    h, k, m, tasks = await setup(dut)
+    await h.send(token(OUT, 0, 0))
+    await delay(2 * BIT)
+    await h.send(bytes([0xc3, 0xff, 0xff]))
+    await stop(tasks)
+    if "CRC16" not in {v.rule for v in m.report.violations}:
+        missed.append("zlp_bad_crc16")
+
+    # 11. Doubled handshake (ACK followed by a second ACK).
+    h, k, m, tasks = await setup(dut)
+    await h.send(token(IN, 0, 1))
+    await delay(2 * BIT)
+    await k.send(data(0, KEY))
+    await delay(2 * BIT)
+    await h.send(bytes([ACK]))
+    await delay(2 * BIT)
+    await h.send(bytes([ACK]))
+    await stop(tasks)
+    if "ORDER" not in {v.rule for v in m.report.violations}:
+        missed.append("doubled_handshake")
+
+    # 12. Wrong DATA toggle after SETUP (DATA1 on SETUP, or DATA0 on first IN after SETUP).
+    h, k, m, tasks = await setup(dut)
+    await h.send(token(SETUP, 0, 0))
+    await delay(2 * BIT)
+    await h.send(data(1, bytes(8)))  # must be DATA0!
+    await stop(tasks)
+    if "TOGGLE" not in {v.rule for v in m.report.violations}:
+        missed.append("setup_data1")
+
+    # 13. Flipping toggle on retry after CRC16 error (must stay DATA0).
+    h, k, m, tasks = await setup(dut)
+    await h.send(token(IN, 0, 1))
+    await delay(2 * BIT)
+    await k.send(data(0, KEY), fault="CRC16")
+    await delay(19 * BIT)
+    await h.send(token(IN, 0, 1))
+    await delay(2 * BIT)
+    await k.send(data(1, KEY))  # wrong: previous DATA0 failed, must retry DATA0!
+    await stop(tasks)
+    if "TOGGLE" not in {v.rule for v in m.report.violations}:
+        missed.append("toggle_flipped_after_error")
+
+    # 14. EOP too wide at source (1550 ns > 1500 ns) and too narrow at receiver (600 ns < 670 ns).
+    h, k, m, tasks = await setup(dut)
+    await h.send(token(IN), eop=1550)
+    await stop(tasks)
+    if "EOP" not in {v.rule for v in m.report.violations}:
+        missed.append("eop_too_wide_source")
+
+    h, k, m, tasks = await setup(dut, receiver=True)
+    await h.send(token(IN), eop=600)
+    await stop(tasks)
+    if "EOP" not in {v.rule for v in m.report.violations}:
+        missed.append("eop_too_narrow_receiver")
+
+    assert not missed, f"missed injected mistakes: {missed}"
+
+
+@cocotb.test()
+async def false_alarms(dut):
+    """Legal but unusual USB traffic: real host enumeration orders, SET_CONFIG toggle reset, final stuff bit."""
+    await settle()
+    failures = []
+
+    # 1. Address-first enumeration order: RESET -> SET_ADDRESS -> GET_DESCRIPTOR(8/18) -> CONFIG.
+    h, k, m, tasks = await setup(dut, ms=200000, live=True)
+    await h.reset()
+    await h.control(0, 5, 7, 0)
+    h.address = 7
+    await h.sleep_ms(3)
+    assert await h.control(0x80, 6, 0x100, 8) == DEVICE[:8]
+    assert await h.control(0x80, 6, 0x100, 18) == DEVICE
+    assert await h.control(0x80, 6, 0x200, len(CONFIG)) == CONFIG
+    await h.control(0, 9, 1, 0)
+    await stop(tasks)
+    if k.address != 7 or m.report.violations:
+        failures.append(("address_first_enum", [v.rule for v in m.report.violations[:5]]))
+
+    # 2. Descriptor-first with second reset in between (Windows/Linux real host order).
+    h, k, m, tasks = await setup(dut, ms=200000, live=True)
+    await h.reset()
+    assert await h.control(0x80, 6, 0x100, 8) == DEVICE[:8]
+    await h.reset()
+    await h.control(0, 5, 9, 0)
+    h.address = 9
+    await h.sleep_ms(3)
+    assert await h.control(0x80, 6, 0x100, 18) == DEVICE
+    await h.control(0, 9, 1, 0)
+    await stop(tasks)
+    if k.resets != 2 or k.address != 9 or m.report.violations:
+        failures.append(("double_reset_enum", (k.resets, [v.rule for v in m.report.violations[:5]])))
+
+    # 3. SET_CONFIGURATION resets non-control endpoint toggle back to DATA0 (§9.1.1.5 / §9.4.5).
+    h, k, m, tasks = await setup(dut, ms=200000, live=True)
+    k.reports.extend([KEY, bytes(8)])
+    await h.enumerate()
+    assert await h.poll() == KEY  # EP1 toggle advances to DATA1
+    await h.control(0, 9, 1, 0)   # re-set configuration -> EP1 toggle MUST reset to DATA0!
+    h.toggle = 0
+    assert await h.poll() == bytes(8)
+    await stop(tasks)
+    if m.report.violations:
+        failures.append(("set_config_resets_toggle", [v.rule for v in m.report.violations[:5]]))
+
+    # 4. Valid packet ending in 6 ones + mandatory final 0 stuff bit immediately before EOP.
+    h, k, m, tasks = await setup(dut)
+    await h.send(token(OUT, 0, 1))
+    await delay(2 * BIT)
+    await h.send(data(0, b"\xe7\xff"))
+    await delay(2 * BIT)
+    await k.send(bytes([ACK]))
+    await stop(tasks)
+    if m.report.violations or m.packets[1] != data(0, b"\xe7\xff"):
+        failures.append(("final_stuff_before_eop", [v.rule for v in m.report.violations[:5]]))
+
+    assert not failures, f"false alarms / failures: {failures}"
+
+
+@cocotb.test()
+async def full_speed(dut):
+    """USB 1.1/2.0 full speed (12 Mbit/s): SOF framing, opposite clock extremes, 64B payload, negatives."""
+    await settle()
+    # 1. Full-speed enumeration & polling at opposite max clock tolerances (+500 vs -2500 ppm).
+    h, k, m, tasks = await setup(dut, (500, -2500), .05, .099, ms=200000, live=True, speed="full")
+    k.reports.extend([KEY, bytes(8)])
+    assert await with_timeout(h.enumerate(), 100, "ms") == (DEVICE, CONFIG)
+    assert await h.poll() == KEY
+    assert await h.poll() == bytes(8)
+    assert await h.poll() is None
+    await stop(tasks)
+    assert len(m.keeps) > 40 and any(p[0] == SOF for p in m.packets)
+    k.errors.clean()
+    h.errors.clean()
+    m.report.clean()
+
+    # 2. 64-byte full-speed data packet (illegal at low speed, legal at full speed).
+    h, k, m, tasks = await setup(dut, speed="full")
+    big = data(0, bytes(range(64)))
+    await h.send(token(OUT, 0, 1))
+    await delay(2 * FULL.bit)
+    await h.send(big)
+    await delay(2 * FULL.bit)
+    await k.send(bytes([ACK]))
+    await stop(tasks)
+    assert m.packets[1] == big
+    m.report.clean()
+
+    # 3. Full-speed negative controls: RATE (+3000 ppm device), EOP (150 ns < 160 ns), TXJ (5 ns > 4 ns), SOF CRC5.
+    for rule in ("RATE", "EOP", "TXJ", "CRC5"):
+        ppm = (0, 3000 if rule == "RATE" else 0)
+        h, k, m, tasks = await setup(dut, ppm=ppm, speed="full")
+        if rule == "RATE":
+            await h.send(token(IN, 0, 1))
+            await delay(2 * FULL.bit)
+            await k.send(data(0, b"fs"))
+        elif rule == "EOP":
+            await h.send(sof(1), eop=150)
+        elif rule == "TXJ":
+            await h.send(token(IN, 0, 1), offsets={2: 5})
+        elif rule == "CRC5":
+            await h.send(sof(1), fault="CRC5")
         await stop(tasks)
         m.report.expect(rule)
