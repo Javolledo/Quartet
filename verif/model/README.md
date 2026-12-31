@@ -1,6 +1,6 @@
-# Quartet reference model for draft 0.1
+# Quartet reference model for specification 1.0
 
-Read [the contract review](DOUBTS.md) before comparing traces. Choices there are provisional. This is a two-state C++17 model with no RTL, SPI, pad delay, metastability, assembler or eFPGA compiler dependency.
+This is a two-state C++17 model with no RTL, SPI, pad delay, metastability, assembler or eFPGA compiler dependency.
 
 ## Reproduce
 
@@ -22,9 +22,9 @@ python3 -B smoke.py 0x5eed 0 data
 
 Compile [model.cpp](model.cpp) and [generate.cpp](generate.cpp) with the testbench or load the shared library. [quartet.h](quartet.h) is C-compatible. [smoke.py](smoke.py) provides ctypes signatures and a working example. [model.hpp](model.hpp) exposes typed state directly. One instance per DUT. Do not copy instances with mutable borrowed fabric contexts.
 
-- Construct with 1 or 2 clusters, 0..255 LUTs and 0..192 CFG words per unit. The C++ defaults are 1, 16, 35. Invalid sizes return null via q_create. Use q_destroy to free a C handle.
+- Construct with 1 or 2 clusters, 0..255 LUTs and 0..192 CFG words per unit. The C++ defaults are 1, 16, 39. Invalid sizes return null via q_create. Use q_destroy to free a C handle.
 - Call reset when reset is asserted. Start stepping at TIME=0 after release. SRAM is initially zero for reproducibility and retained on subsequent resets. Initialize every compared word in both machines. Never compare an unwritten SRAM location as though the contract specified zero.
-- For step c give the already synchronized 13-bit input, a single pending request to cluster 0 or 1 or chip 7, and optional dropped pulse from the external host. The request address is local, 12 bits. Hold it until grant. No automatic replay. Dropped is a distinct event and can accompany a grant.
+- For step c give the already synchronized 13-bit input, a single pending request to cluster 0 or 1 or chip 7, and optional dropped pulse from the external host. The request address is local, 12 bits. Hold it until grant. No automatic replay. The dropped field accepts Q_HOST_ERROR (loss or read underrun), Q_NEW_COMMAND (present the previous request one last time, then withdraw it even without grant), or both. Cancellation of an unserved write sets HERR. Pending request storage and SPI serialization remain external.
 - Compare grant and read data for clock c, and registered level, enable and IRQ after its ending edge. Read data is meaningful only on granted reads. If RTL returns a registered response, align that comparison separately. Output masks follow §11 including the six dedicated pins. The model does not feed driven values back into the input synchronizers.
 - Read state after the step for clock c+1. Ignore invalid payloads, stale pipeline fields and uninitialized memory. Compare architectural flags before any later instruction clears them. There is no hidden host register mirror for write-only reads.
 - For speed use direct C++ fields in a tight loop. The C interface is also usable from a Verilator bench. All pointers and buffer sizes must be valid. No exceptions may cross callbacks.
@@ -37,8 +37,8 @@ q_read takes an ASCII path and a pointer to a uint32_t, and returns 1 for a matc
 |---|---|
 | root | time, level, enable, irq, sum, herr, clusters, luts, cfg_words, pinN, highN |
 | cN | run, group, memgrp, irqen, flags, hev, err, err2, progN, dataN |
-| cN.tN | pc, rN, z, n, deadline, pending.valid, pending.pin, pending.level, pending.enable |
-| cN.luN | txc, ctrl, div, sync, psel, poly, seed, crc, tsh, tbuf, tctl, tc, rsh, rxd, rc, tfull, tact, hunt, tcnt, tag, rcnt, ev, line_late, cfgN |
+| cN.tN | pc, rN, z, n, deadline, stale, pending.valid, pending.pin, pending.level, pending.enable |
+| cN.luN | txc, ctrl, div, sync, psel, poly, seed, crc, tsh, tbuf, tctl, tc, rsh, rxd, rc, tfull, tact, hunt, tcnt, tag, rcnt, ev, line_late, mid, cap, tpos, tmore, ron, rnb, rlen, rfull, cfg_busy, cfg_unsafe, cfgN |
 | cN.luN.pipeN | valid, index, data |
 | cN.fetchedN | valid, word |
 
@@ -46,12 +46,12 @@ The flags word packs mailboxes at 7:0 and LU flags at 15:8. HEV, ERR and ERR2 ha
 
 ## Fabric
 
-q_attach or Model::attach binds a separate function and borrowed context to each unit. A null function means all zeros. Attachment and reset issue a reset callback with a valid zero-filled CFG array at initial attachment or reset. Reattaching during execution passes the current configuration. On each normal call, compute outputs from old private state, inputs, enable and the visible CFG words, then advance private state. Hold flip-flops zero while disabled. Never mutate the model or use a peer's newly updated private state. Only the first cfg_words entries are configured. The callback owns its internal observability. See [fabrics.hpp](fabrics.hpp) for a probe, serial wiring and a stateful example.
+q_attach or Model::attach binds a separate function and borrowed context to each unit. A null function means all zeros. Attachment and reset issue a reset callback with a valid zero-filled CFG array at initial attachment or reset. Reattaching during execution passes the current configuration. On each normal call, compute outputs from old private state, inputs, enable and the visible CFG words, then advance private state. While disabled, update pin_q, clear other private state and return zero. The model also forces disabled outputs to zero. Read cfg_unsafe to detect any enabled clock during the three clocks between an accepted CFG write and its visibility. This diagnostic sticks until reset. Never mutate the model or use a peer's newly updated private state. Only the first cfg_words entries are configured. The callback owns its internal observability. See [fabrics.hpp](fabrics.hpp) for a probe, serial wiring and a stateful example.
 
 | Packed value | Bits from high to low |
 |---|---|
-| input | tag 15:12, rx_hunt 11, crc_msb 10, rx_end 9, rx_mid 8, tx_act 7, tx_half 6, tx_end 5, tx_bit 4, pin 3:0 |
-| output | crc_valid 11, crc_bit 10, ev 9:8, restart 7, tx_stall 6, rx_valid 5, rx_bit 4, line 3:0 |
+| input | tag 16:13, rx_last 12, rx_hunt 11, crc_msb 10, rx_end 9, rx_mid 8, tx_act 7, tx_half 6, tx_end 5, tx_bit 4, pin 3:0 |
+| output | rx_cut 12, crc_valid 11, crc_bit 10, ev 9:8, restart 7, tx_stall 6, rx_valid 5, rx_bit 4, line 3:0 |
 
 ## Programs and evidence
 

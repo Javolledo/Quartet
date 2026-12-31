@@ -59,4 +59,6 @@ async def send_zero(dut):
   and [SPI](examples/spi/protocol.py) in separate processes. `-j` caps simultaneous simulators at three
   or fewer. `--bad` makes all three examples fail deliberately. `--waves` prints each FST path.
 
-See [verification and hardware setup](VERIFY.md) for HDL sources, speed and limitations.
+For full RTL, set `CHIP=rtl`. Use the 1.0 user module interface including `rx_last` and `rx_cut`.
+The [hardware guide](VERIFY.md) explains the slot selection, SPI image, gate models and SRAM lookahead.
+The [Tiny Tapeout entry point](../../test/Makefile) runs all six protocol cases and merges their reports.

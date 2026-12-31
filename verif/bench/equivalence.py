@@ -18,7 +18,7 @@ class Output(ct.Structure):
 
 
 def initialize(seed, clusters, ctx):
-    m = lib.q_create(clusters, 16, 35)
+    m = lib.q_create(clusters, 16, 39)
     out = Output()
 
     def write(c, a, v):
@@ -109,9 +109,9 @@ def test_private_state():
     ctx = fab.create()
     for x, expected in [(1, 1), (0, 2), (1, 5), (1, 11)]:
         assert fab.tick(ctx, x, 1, None, 0) & 15 == expected
-    assert fab.tick(ctx, 1, 0, None, 0) & 15 == 1
+    assert fab.tick(ctx, 1, 0, None, 0) == 0
     assert fab.tick(ctx, 0, 1, None, 0) & 15 == 0
-    m = lib.q_create(1, 16, 35)
+    m = lib.q_create(1, 16, 39)
     assert lib.q_attach(m, 0, 0, fab.tick, ctx)
     assert not lib.q_save(m)  # unknown ownership
     assert lib.q_attach_stateful(m, 0, 0, fab.tick, ctx, ops)
@@ -140,7 +140,7 @@ if __name__ == "__main__":
     fab = ct.CDLL(str(fabric(HERE / "tests/fabric.v")))
     fab.create.restype = P
     fab.drop.argtypes = [P]
-    fab.tick.argtypes, fab.tick.restype = [P, W, B, P, B], W
+    fab.tick.argtypes, fab.tick.restype = [P, ct.c_uint32, B, P, B], W
     ops = Ops(*(ct.cast(getattr(fab, k), P) for k, _ in Ops._fields_))
     test_private_state()
     results = [compare(i, 16384) for i in range(16)]

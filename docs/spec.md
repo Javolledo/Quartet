@@ -93,7 +93,7 @@ each of its clocks (`TIME mod 4 = t`), also when it holds or is halted, `stale` 
 | 8 | `pppp v e t x kkkk` | `hi lo z p` | Pin p: level v, enable e. High is 1 1, low 0 1, released 1 0 |
 | 9 | `pppp v w o -----` | `waitp p, v`, `tstp p, v` | Waits until pin p has level v. `w`: gives up when due. `o`: does not wait |
 | A | `ddd 00 -------` | `waitt d` | Waits until due, then deadline = deadline + d |
-| | `ddd 01 -------` | `sync d` | deadline = `TIME[15:0]` + d, with d from 0 to 32,767 |
+| | `ddd 01 -------` | `sync d` | deadline = `TIME[15:0]` + d, with d from 0 to 32,767. A larger d is added the same way, and gives a deadline that has already passed |
 | | `ddd 10 -------` | `at d` | deadline = d |
 | B | `ddd sss imm6` | `ld d, address` | Section 5 |
 | C | `ddd sss imm6` | `st d, address` | Section 5 |
@@ -455,12 +455,12 @@ SPI mode 0, most significant bit first, words of 16 bits: `ui_in[0]` select (act
 - The first word after the select is `{write, cluster[2:0], address[11:0]}`. Then come data words, and the address adds one after each, inside
   its 12 bits, also after one that was dropped.
 - A write is requested when the last bit of its word arrives. A read returns one word without meaning after the command, and then the data. Each word is
-  requested when the previous one starts, so it has the time of a whole word to arrive.
+  requested when the previous one starts, so it has the time of a whole word to arrive. A read therefore also reads the word after the last one.
 - Requests are served one at a time and in order, each in the first clock in which its target is free: the program memory, or the bus of the cluster. A write to
   a system register and any access to the registers of the chip need neither of them, and are served at once. After a served request the next one starts at the
   earliest three clocks later, because the address and the data of the first have to stay still.
 - If a request is still waiting when the next word of the same transfer arrives, the new one is dropped and `HERR[0]` is set. A new command word cancels a
-  request that still waits, and sets `HERR[0]` if it was a write. **So the host can always stop a thread**, even if the threads leave no free clock.
+  request that still waits, and sets `HERR[0]` if it was a write. A request served in the clock in which the command ends is not cancelled. **So the host can always stop a thread**, even if the threads leave no free clock.
 - If the data of a read does not arrive in time, the last word that was read goes out again and `HERR[0]` is set.
 - An address of a cluster that does not exist answers at once: it reads 0 and ignores writes.
 - Mode 0, with one difference: the data out changes after the **rising** edge of the clock, at most four clocks of the chip later. So it is stable at the next rising

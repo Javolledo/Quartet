@@ -27,7 +27,7 @@ class Spi:
     def __init__(self, chip, hz):
         self.cs, self.sck, self.mosi, self.irq, self.miso = chip.host_pins
         self.half = round(5e11 / hz)
-        if self.half < 2.5 * chip.period:
+        if self.half < 3 * chip.period:
             raise ValueError("host clock violates section 12")
         self.cs.drive(1)
         self.sck.drive(0)
@@ -55,7 +55,7 @@ class Spi:
 
 class Chip:
     def __init__(self, dut, routes, *, hz=60_000_000, ppm=0, aperture_ps=0, seed=1,
-                 host_hz=8_000_000, clusters=1, luts=16, cfg_words=35):
+                 host_hz=8_000_000, clusters=1, luts=16, cfg_words=39):
         self.dut, self.bus = dut, dut.bus
         self.clusters, self.luts, self.cfg_words = clusters, luts, cfg_words
         self.period = 1e12 / (hz * (1 + ppm * 1e-6))
@@ -202,6 +202,19 @@ class Chip:
 
     async def load(self, board, sources=None, *, restart=()):
         """Async equivalent of Plan.apply. Subsequent loads use the previous board."""
+        # Section 12 starts the following read before CS rises. Give the
+        # unused lookahead word a known value through the real host, before
+        # loading any program. Never initialize the result under test.
+        if self.hardware and self.board is None and os.getenv("LOOKAHEAD_WORD"):
+            await self.write(0, int(os.environ["LOOKAHEAD_WORD"]), 0)
+        # Gate simulation uses real configuration writes, covered by SUM.
+        if os.getenv("QUARTET_IMAGES"):
+            board = board.copy()
+            for c, u, words in json.loads(os.environ["QUARTET_IMAGES"]):
+                unit = board._units[c, u]
+                if unit["cfg"] and list(unit["cfg"]) != words:
+                    raise ValueError("the board already has a different fabric image")
+                board._units[c, u] = dict(unit, cfg=words)
         plan = board.plan(previous=self.board, restart=restart)
         if await self.read(isa.CHIP, isa.CHIP_ID) != isa.ID_VALUE:
             raise AssertionError("wrong chip ID")

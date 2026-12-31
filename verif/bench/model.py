@@ -73,11 +73,15 @@ class Model:
         cmd, *words = to_words(frame)
         values = []
         for off, data in enumerate(words if cmd & 0x8000 else words[1:]):
-            self.pending = (cmd + off, data)
+            self.pending = ((cmd & 0xf000) | ((cmd + off) & 4095), data)
             self.grant.clear()
             self.wake.set()
             await self.grant.wait()
             values.append(self.reply)
+            # Even the fastest physical host separates successive writes.
+            # Leave room for the LU configuration cooldown and CFG visibility.
+            if cmd & 0x8000 and 0x400 <= (self.last_cmd & 4095) < 0x600:
+                await Timer(round(3 * self.chip.period), "ps")
         return values
 
     async def until(self, path, value, mask):
@@ -100,6 +104,7 @@ class Model:
         while True:
             self.wake.clear()
             if self.pending is not None:
+                self.last_cmd = self.pending[0]
                 lib.request(e, *self.pending)
                 self.pending = None
             watch = self.watch

@@ -16,6 +16,7 @@ struct Write { bool valid{}; B addr{}; W value{}; };
 struct Effects {
     W raise{}, clear{}, notify{}, error{}, error2{};
     Write lu[2]{}, sys{};
+    B read{};
     W mask{}, level{}, enable{};
 };
 struct Cycle {
@@ -34,21 +35,25 @@ struct Cycle {
     q_output run();
 };
 
+bool tx_end(const Unit &u) {
+    return u.tact && (bit(u.ctrl,12)?u.rc:u.tc)==((u.div-1)&4095);
+}
 W evaluate(Fabric f, const Unit &u, unsigned other, W pins) {
     if (!f.tick) return 0;
-    W src = pins | (other<<13);
-    W x = 0;
+    W src=pins|(other<<13), x=0;
     for (unsigned i=0;i<4;i++) x |= bit(src,(u.psel>>(4*i))&15)<<i;
-    put(x,4,bit(u.tsh,bit(u.ctrl,2)?15:0));
-    put(x,5,u.tact && u.tc==((u.div-1)&4095));
-    put(x,6,u.tc<u.div/2);
+    put(x,4,bit(u.tsh,u.tpos));
+    put(x,5,tx_end(u));
+    put(x,6,(bit(u.ctrl,12)?u.rc:u.tc)<u.mid);
     put(x,7,u.tact);
-    put(x,8,u.rc==u.div/2);
+    put(x,8,u.rc==u.mid);
     put(x,9,u.rc==((u.div-1)&4095));
     put(x,10,bit(u.crc,31));
     put(x,11,u.hunt);
-    x |= u.tag<<12;
-    return f.tick(f.ctx,x,bit(u.ctrl,7),u.cfg,0)&4095;
+    put(x,12,!u.hunt && u.rcnt==(u.rcnt?u.rnb:((u.ctrl>>8)&15)));
+    bool en=bit(u.ctrl,7);
+    W y=f.tick(f.ctx,x|(U(u.tag)<<13),en,u.cfg,0);
+    return en?y&8191:0;
 }
 
 W crc_half(const Unit &u) {
@@ -60,24 +65,30 @@ W crc_half(const Unit &u) {
     }
     return bit(u.ctrl,5) ? W(~v) : v;
 }
-void update_unit(Unit &u, W y, Write w, unsigned i, Effects &fx) {
-    const bool msb=bit(u.ctrl,2), restart=bit(y,7), align=restart && bit(u.ctrl,6);
-    const bool end=u.tact && u.tc==((u.div-1)&4095);
-    const bool load=bit(u.ctrl,0) && u.tfull &&
-                     (!u.tact || (end && !bit(y,6) && !u.tcnt));
-    const bool full=u.tfull;
-    const bool seed=(w.valid && w.addr==9) || (bit(u.ctrl,4) && u.hunt && !u.tact);
-    const B nb=(u.ctrl>>8)&15, ev=(y>>8)&3;
-    B raise=(ev & ~u.ev)<<2;
+void update_unit(Unit &u, W y, Write w, unsigned i, Effects &fx, W time, unsigned cfg_words) {
+    const bool msb=bit(u.ctrl,2), restart=bit(y,7), flush=restart && bit(u.ctrl,6);
+    const bool end=tx_end(u), rx_end=u.rc==((u.div-1)&4095);
+    const bool tx=bit(u.ctrl,0), full=u.tfull;
+    const bool load=tx && full && !flush &&
+        (u.tact ? end && !bit(y,6) && !u.tcnt : !bit(u.ctrl,12) || rx_end);
+    B ev=(y>>8)&3, raise=(ev&~u.ev)<<2;
+    if (raise&4) u.cap=time;
     u.ev=ev;
     u.line_late=(y>>2)&3;
 
+    // The CRC load mux is the one consumer of the new CRC in this clock.
+    if ((w.valid && w.addr==9) || (bit(u.ctrl,4) && u.hunt && !u.tact)) u.crc=u.seed;
+    else if (bit(y,11)) u.crc=(u.crc<<1) ^ ((bit(u.crc,31)!=bit(y,10))?u.poly:0);
     if (!u.tact && !load) u.tag=(u.txc>>4)&15;
-    if (!bit(u.ctrl,0) || align) {
+    if (!tx || flush) {
         u.tact=u.tfull=false;
+        u.tc=0;
+        if (full) raise|=1;
     } else if (load) {
         u.tsh=bit(u.tctl,8)?crc_half(u):u.tbuf;
         u.tcnt=u.tctl&15;
+        u.tpos=!msb?0:bit(u.tctl,8)?15:u.tcnt;
+        u.tmore=bit(u.tctl,10);
         u.tag=(u.tctl>>4)&15;
         u.tc=0;
         u.tact=true;
@@ -86,50 +97,73 @@ void update_unit(Unit &u, W y, Write w, unsigned i, Effects &fx) {
     } else if (u.tact) {
         u.tc=end?0:(u.tc+1)&4095;
         if (end && !bit(y,6)) {
-            if (!u.tcnt) u.tact=false;
-            else {
+            if (!u.tcnt) {
+                u.tact=false;
+                if (u.tmore) fx.error2|=16<<i;
+            } else {
                 --u.tcnt;
-                u.tsh=msb ? W(u.tsh<<1) : W(u.tsh>>1);
+                u.tpos=(u.tpos+(msb?15:1))&15;
             }
         }
     }
-    u.rc=(restart || u.rc==((u.div-1)&4095))?0:(u.rc+1)&4095;
-    if (!bit(u.ctrl,1) || align) {
+    u.rc=(restart || rx_end)?0:(u.rc+1)&4095;
+    bool valid=bit(y,5), read=bit(fx.read,i);
+    bool done=false;
+    if (!u.ron || flush) {
         u.hunt=bit(u.ctrl,3);
-        u.rcnt=nb;
-        if (!bit(u.ctrl,1)) u.rsh=0xffff;
-    } else if (bit(y,5)) {
-        unsigned b=bit(y,4);
-        u.rsh=msb?W((u.rsh<<1)|b):W((u.rsh>>1)|(b<<15));
-        if (u.hunt) {
-            if ((msb?(u.rsh&255):(u.rsh>>8))==u.sync) {
-                u.hunt=false;
-                u.rcnt=nb;
+        u.rcnt=0;
+    } else if (u.hunt) {
+        if (valid) {
+            u.rsh=(u.rsh<<1)|bit(y,4);
+            if (u.rcnt<7) ++u.rcnt;
+            else {
+                W pattern=u.sync;
+                if (!msb) {
+                    pattern=0;
+                    for (int b=0;b<8;b++) pattern|=bit(u.sync,b)<<(7-b);
+                }
+                if ((u.rsh&255)==pattern) { u.hunt=false; u.rcnt=0; }
             }
-        } else if (!u.rcnt) {
-            u.rxd=u.rsh;
+        }
+    } else {
+        if (!u.rcnt) u.rnb=(u.ctrl>>8)&15;
+        if (valid) {
+            if (msb) u.rsh=(u.rsh<<1)|bit(y,4);
+            else put(u.rsh,u.rcnt,bit(y,4));
+        }
+        unsigned n=u.rcnt+valid;
+        done=(valid && u.rcnt==u.rnb) || (bit(y,12) && n);
+        if (done) {
+            u.rxd=u.rsh&((1u<<n)-1);
+            u.rlen=n-1;
             raise|=2;
-            u.rcnt=nb;
-        } else --u.rcnt;
+            if (u.rfull && !read) fx.error2|=1<<i;
+        }
+        u.rcnt=done?0:n;
     }
-    fx.raise |= raise<<(8+4*i);
-    if (seed) u.crc=u.seed;
-    else if (bit(y,11)) u.crc=(u.crc<<1) ^ ((bit(u.crc,31)!=bit(y,10))?u.poly:0);
-
+    u.ron=bit(u.ctrl,1);
+    u.rfull=done || (u.rfull && !read);
+    fx.raise|=raise<<(8+4*i);
     auto &slot=u.pipe[0];
     if (slot.valid) u.cfg[slot.index]=slot.data;
     u.pipe[0]=u.pipe[1];
     u.pipe[1]=u.pipe[2];
     u.pipe[2]={};
-    if (!w.valid) return;
+    bool blocked=u.cfg_busy;
+    u.cfg_busy=false;
+    if (!w.valid || w.addr>=64+cfg_words) return;
+    if ((w.addr>=6 && w.addr<=8) || w.addr>=11) {
+        if (blocked) { fx.error2|=4<<i; return; }
+        u.cfg_busy=true;
+    }
     W v=w.value;
     switch(w.addr) {
     case 0:
-        if (full && !load) fx.error2 |= 4<<i;
-        u.tbuf=v; u.tctl=u.txc; u.tfull=true;
+        if (!tx || (full && !load && !flush)) fx.error2 |= 4<<i;
+        if (tx) { u.tbuf=v; u.tctl=u.txc; u.tfull=true; }
         break;
-    case 1: u.txc=v&1023; break;
-    case 5: u.ctrl=v&4095; break;
+    case 1: u.txc=v&2047; break;
+    case 5: u.ctrl=v&8191; break;
     case 6: u.div=v&4095; break;
     case 7: u.sync=v&255; break;
     case 8: u.psel=v; break;
@@ -137,8 +171,13 @@ void update_unit(Unit &u, W y, Write w, unsigned i, Effects &fx) {
     case 12: u.poly=(u.poly&65535)|(U(v)<<16); break;
     case 13: u.seed=(u.seed&0xffff0000u)|v; break;
     case 14: u.seed=(u.seed&65535)|(U(v)<<16); break;
+    case 15: u.mid=v&4095; break;
     default:
-        if (w.addr>=64) u.pipe[2]={true,B(w.addr-64),v};
+        if (w.addr>=64) {
+            static constexpr W masks[]={0xffff,0x777f,0x7777,0x03f7,0x7fff};
+            if (w.addr>=98 && w.addr<=102) v&=masks[w.addr-98];
+            u.pipe[2]={true,B(w.addr-64),v};
+        }
     }
 }
 
@@ -170,13 +209,18 @@ W Cycle::access(unsigned j, bool host, bool write, W addr, W data) {
         auto &u=c.lu[i];
         if (write) {
             if (!host && g!=group(c.group,4+i)) return denied();
-            if (!(a<=1 || (a>=5 && a<=9) || (a>=11 && a<=14) ||
-                  (a>=64 && unsigned(a-64)<m.cfg_words))) return denied();
+            if (!(a<=1 || (a>=5 && a<=9) || (a>=11 && a<=15) || a>=64)) return denied();
             f.lu[i]={true,a,data};
         } else switch(a) {
-        case 2: return u.rxd;
+        case 2:
+            if (host || g==group(c.group,4+i)) {
+                f.read|=1<<i;
+                f.clear|=0x200<<(4*i);
+            }
+            return u.rxd;
         case 3: return u.rsh;
-        case 4: return u.tact|(u.tfull<<1)|(u.hunt<<2)|(((fab[j][i]>>8)&3)<<4)|(u.rcnt<<8);
+        case 4: return u.tact|(u.tfull<<1)|(u.hunt<<2)|(((fab[j][i]>>8)&3)<<4)|(u.rcnt<<8)|(u.rfull<<3)|(u.rlen<<12);
+        case 6: return u.cap;
         case 9: return W(u.crc);
         case 10: return W(u.crc>>16);
         }
@@ -190,6 +234,7 @@ W Cycle::access(unsigned j, bool host, bool write, W addr, W data) {
         case 9: return W(m.time);
         case 10: return W(m.time>>16);
         case 11: return in.pins;
+        case 16: case 17: case 18: case 19: return c.t[a-16].pc;
         } else if (host) f.sys={true,a,data};
         else if (a==12 || a==13) {
             for (unsigned p=0;p<8;p++) if (bit(data,8+p))
@@ -210,7 +255,7 @@ void Cycle::execute(unsigned j, W ins) {
     const unsigned p=(ins>>8)&15, k=ins&15;
     W &dst=r.r[d];
     const W src=r.r[s], pc=r.pc, diff=W(m.time-r.deadline);
-    const bool due=diff<0x8000;
+    const bool due=r.stale || diff<0x8000;
     const W target=(pc+int(ins&255)-(ins&256))&1023;
     const W inputs=in.pins | ((c.lu[t/2].line_late>>1)<<13) |
                              ((c.lu[1-t/2].line_late>>1)<<14);
@@ -224,7 +269,7 @@ void Cycle::execute(unsigned j, W ins) {
         drop();
         if (!due) r.pending={true,B(p),v,e};
         else {
-            if (diff) error(1);
+            if (diff || r.stale) error(1);
             drive(j,t,p,v,e);
         }
     };
@@ -271,9 +316,9 @@ void Cycle::execute(unsigned j, W ins) {
             break;
         case 11: dst=W(m.time); return;
         case 12: dst=m.high[t]; return;
-        case 13: flags(dst-src); return;
+        case 13: r.z=dst==src; r.n=dst<src; return;
         case 14: dst=(t<<8)|(src&255); return;
-        default: error(8); return;
+        case 15: dst=(src>>4)|(src<<12); return;
         }
         flags(dst); break;
     case 4: {
@@ -314,8 +359,8 @@ void Cycle::execute(unsigned j, W ins) {
     case 10:
         switch((ins>>7)&3) {
         case 0: if (due) r.deadline+=dst; else r.pc=pc; break;
-        case 1: drop(); r.deadline=W(m.time+dst); break;
-        case 2: drop(); r.deadline=dst; break;
+        case 1: drop(); r.stale=false; r.deadline=W(m.time+dst); break;
+        case 2: drop(); r.stale=false; r.deadline=dst; break;
         case 3: error(8); break;
         }
         break;
@@ -324,11 +369,18 @@ void Cycle::execute(unsigned j, W ins) {
         unsigned page[]={4+t/2,5-t/2,6,t^1};
         W addr=s<6?(src+offset)&4095:s==6?(t<<8)+offset:
                (page[offset>>4]<<8)|(offset&15);
-        W result=access(j,false,op==12,addr,dst);
-        if (op==11) dst=result;
+        // A self-read of PC observes the address of this instruction.
+        if (op==11 && addr==0x610+t) dst=pc;
+        else {
+            W result=access(j,false,op==12,addr,dst);
+            if (op==11) dst=result;
+        }
         break;
     }
-    case 13: flags(bit(ins,8)?(dst&imm):(dst-imm)); break;
+    case 13:
+        if (bit(ins,8)) flags(dst&imm);
+        else { r.z=dst==imm; r.n=dst<imm; }
+        break;
     case 14: dst=r.pc; r.pc=target; break;
     case 15: {
         W seen=0, clear=0;
@@ -358,7 +410,7 @@ void Cycle::pins() {
     for (unsigned p=0;p<14;p++) {
         W cfg=m.pin[p];
         unsigned j=(cfg>>2)&1, line=(cfg>>4)&7;
-        W lines=fab[j][line/4];
+        W lines=group(m.c[j].group,4+line/4)==(cfg&3)?fab[j][line/4]:0;
         bool v=bit(m.level,p), e=bit(m.enable,p);
         auto &f=fx[j];
         if (bit(cfg,3)) v=bit(lines,line%4)^bit(cfg,9);
@@ -377,9 +429,7 @@ void Cycle::commit(unsigned j) {
     auto &c=m.c[j];
     auto &f=fx[j];
     for (unsigned i=0;i<2;i++) {
-        update_unit(c.lu[i],fab[j][i],f.lu[i],i,f);
-        W rxf=0x200<<(4*i);
-        if (c.flags & f.raise & ~f.clear & rxf) f.error2|=1<<i;
+        update_unit(c.lu[i],fab[j][i],f.lu[i],i,f,W(m.time),m.cfg_words);
     }
     if (f.sys.valid) {
         W v=f.sys.value;
@@ -388,6 +438,7 @@ void Cycle::commit(unsigned j) {
         case 1: c.group=v; break;
         case 2: c.memgrp=v; break;
         case 3: c.irqen=v&511; break;
+        case 4: f.clear|=v; break;
         case 5: f.raise|=v&255; break;
         case 6: c.hev&=~v; break;
         case 7: c.err&=~v; break;
@@ -411,8 +462,12 @@ q_output Cycle::run() {
     for (unsigned j=0;j<m.clusters;j++) {
         auto &c=m.c[j];
         irq |= (c.irqen & c.hev)!=0 || (bit(c.irqen,8) && (c.err || c.err2 || m.herr));
-        for (unsigned i=0;i<2;i++)
-            fab[j][i]=evaluate(m.fabric[j][i],c.lu[i],c.lu[1-i].line_late,in.pins);
+        for (unsigned i=0;i<2;i++) {
+            auto &u=c.lu[i];
+            if (bit(u.ctrl,7) && (u.pipe[0].valid || u.pipe[1].valid || u.pipe[2].valid))
+                u.cfg_unsafe=true;
+            fab[j][i]=evaluate(m.fabric[j][i],u,c.lu[1-i].line_late,in.pins);
+        }
 
         // Visit lowest priority first. Check each permission even on collisions.
         for (int n=3;n>=0;n--) {
@@ -431,11 +486,16 @@ q_output Cycle::run() {
         c.fetched[1]={fetching,fetching?c.prog[c.t[next].pc]:W(0)};
         bool active=exec.valid && bit(c.run,t);
         bool busy=active && ((exec.word>>12)==11 || (exec.word>>12)==12);
-        if (active) execute(j,exec.word);
-        if (in.valid && in.cluster==j && !busy && (!fetching || in.address>>10!=2)) {
+        W age=W(m.time-c.t[t].deadline);
+        if (age>=0x7ffc && age<0x8000) c.t[t].stale=true;
+        // Observe PC and all other state before execution. Writes take effect at commit.
+        bool available=(in.address>>10)==2 ? !fetching :
+                       !busy || (in.write && (in.address>>8)==6);
+        if (in.valid && in.cluster==j && available) {
             out.grant=1;
             out.data=access(j,true,in.write,in.address,in.data);
         }
+        if (active) execute(j,exec.word);
     }
     pins();
     for (unsigned j=0;j<m.clusters;j++) commit(j);
@@ -444,17 +504,21 @@ q_output Cycle::run() {
         if (in.cluster==7) {
             unsigned a=in.address;
             if (!in.write) switch(a) {
-            case 0: out.data=0x5101; break;
+            case 0: out.data=0x5110; break;
             case 1: out.data=(m.luts<<4)|m.clusters; break;
             case 2: out.data=m.sum; break;
             case 3: out.data=m.herr; break;
             } else if (a==2) m.sum=in.data;
             else if (a==3) m.herr&=~in.data;
-            else if (a>=16 && a<30) m.pin[a-16]=in.data&1023;
+            else if (a>=16 && a<30) {
+                m.pin[a-16]=in.data&1023;
+                put(m.level,a-16,bit(in.data,10));
+                put(m.enable,a-16,bit(in.data,11));
+            }
         }
     }
     if (out.grant && in.write && !(in.cluster==7 && in.address==2)) m.sum+=in.data;
-    if (in.dropped) m.herr=1;
+    if ((in.dropped&Q_HOST_ERROR) || ((in.dropped&Q_NEW_COMMAND) && in.valid && in.write && !out.grant)) m.herr=1;
     m.high[t]=W(m.time>>16);
     ++m.time;
     m.irq=irq;
@@ -548,12 +612,14 @@ bool lookup(const q_model &m, Path p, uint32_t &v) {
     ARRAY(c,prog,1024) ARRAY(c,data,1024)
     if (index_of(p,"t",4,j)) {
         auto &r=c.t[j];
-        FIELD(r,pc) FIELD(r,z) FIELD(r,n) FIELD(r,deadline)
+        FIELD(r,pc) FIELD(r,z) FIELD(r,n) FIELD(r,deadline) FIELD(r,stale)
         FIELD(r,pending.valid) FIELD(r,pending.pin) FIELD(r,pending.level) FIELD(r,pending.enable)
         ARRAY(r,r,8)
     } else if (index_of(p,"lu",2,j)) {
         auto &u=c.lu[j];
-        FIELD(u,txc) FIELD(u,ctrl) FIELD(u,div) FIELD(u,sync) FIELD(u,psel)
+        FIELD(u,txc) FIELD(u,ctrl) FIELD(u,div) FIELD(u,sync) FIELD(u,psel) FIELD(u,mid) FIELD(u,cap)
+        FIELD(u,tpos) FIELD(u,tmore) FIELD(u,rfull) FIELD(u,rlen) FIELD(u,rnb) FIELD(u,ron)
+        FIELD(u,cfg_busy) FIELD(u,cfg_unsafe)
         FIELD(u,poly) FIELD(u,seed) FIELD(u,crc) FIELD(u,tsh) FIELD(u,tbuf)
         FIELD(u,tctl) FIELD(u,tc) FIELD(u,rsh) FIELD(u,rxd) FIELD(u,rc)
         FIELD(u,tfull) FIELD(u,tact) FIELD(u,hunt) FIELD(u,tcnt) FIELD(u,tag)

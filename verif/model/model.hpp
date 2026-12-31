@@ -14,16 +14,16 @@ struct Action {
 };
 struct Thread {
     W pc{}, r[8]{}, deadline{};
-    bool z{}, n{};
+    bool z{}, n{}, stale{};
     Action pending{};
 };
 struct ConfigWrite { bool valid{}; B index{}; W data{}; };
 struct Unit {
-    W txc{}, ctrl{}, div{}, sync{}, psel{};
+    W txc{}, ctrl{}, div{}, sync{}, psel{}, mid{}, cap{};
     U poly{}, seed{}, crc{};
-    W tsh{}, tbuf{}, tctl{}, tc{}, rsh{0xffff}, rxd{}, rc{};
-    bool tfull{}, tact{}, hunt{};
-    B tcnt{}, tag{}, rcnt{}, ev{}, line_late{};
+    W tsh{}, tbuf{}, tctl{}, tc{}, rsh{}, rxd{}, rc{};
+    bool tfull{}, tact{}, hunt{}, ron{}, rfull{}, tmore{}, cfg_busy{}, cfg_unsafe{};
+    B tpos{}, rlen{}, rnb{}, tcnt{}, tag{}, rcnt{}, ev{}, line_late{};
     W cfg[192]{};
     ConfigWrite pipe[3]{};
 };
@@ -43,7 +43,7 @@ struct Model {
     W high[4]{}, pin[14]{}, level{}, enable{}, sum{}, herr{};
     bool irq{};
     Fabric fabric[2][2]{};
-    explicit Model(unsigned clusters=1, unsigned luts=16, unsigned cfg_words=35);
+    explicit Model(unsigned clusters=1, unsigned luts=16, unsigned cfg_words=39);
     void reset();
     void attach(unsigned cluster, unsigned unit, q_fabric tick, void *ctx=nullptr);
     q_output step(q_input input={});

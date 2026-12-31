@@ -29,7 +29,17 @@ module bench;
         bus.pin[23].dev[4].out = miso;
     end
 `ifdef HARDWARE
+`ifdef USER_SLOTS
+    `include "slots.svh"
+`endif
     reg clk = 0, rst_n = 0;
+`ifdef CHECK_X
+    // Include data on released pins. Check the tile outputs, before the
+    // device library turns an undriven wire into a pull-up or pull-down.
+    always @(rst_n or drive or enable or irq or miso)
+        if (rst_n === 1'b1 && ^{drive,enable,irq,miso} === 1'bx)
+            $fatal(1,"unknown output after reset: drive=%b enable=%b irq=%b miso=%b",drive,enable,irq,miso);
+`endif
     reg [63:0] edges = 0;
     always @(posedge clk) edges <= edges + 1;
     real period_ps = 0;
@@ -46,7 +56,7 @@ module bench;
     assign {drive[13:10],miso,irq,drive[9:8]} = uo;
     assign enable[13:8] = 6'h3f;
     tt_um_quartet chip (
-`ifdef GATES
+`ifdef POWER_FIXTURE
         .VPWR(1'b1), .VGND(1'b0),
 `endif
         .ui_in(ui), .uo_out(uo), .uio_in(sense[7:0]), .uio_out(drive[7:0]),

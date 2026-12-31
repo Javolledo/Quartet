@@ -52,7 +52,8 @@ static void alu() {
     expect(1,true); expect(256,true); expect(1); expect(1,true);
     expect(65535,false,true); expect(15); expect(15,false,true); expect(15,true);
     r.r[3]=0xabcd; expect(15,true); EQ(r.r[2],0xcd);
-    for (int i=0;i<3;i++) {
+    expect(0xf000,true);
+    for (int i=0;i<2;i++) {
         m.slot(wr(0x607,8)); EQ(m.a.err,8);
     }
     m.slot(wr(0x607,8)); EQ(m.a.err,0); EQ(r.pc,24);
@@ -188,7 +189,7 @@ static void matrix() {
 }
 static void bus() {
     Rig b(2);
-    EQ(b.step(rd(0,7)).data,0x5101); EQ(b.step(rd(1,7)).data,0x102);
+    EQ(b.step(rd(0,7)).data,0x5110); EQ(b.step(rd(1,7)).data,0x102);
     b.step(wr(2,0xffff,7)); b.step(wr(0x800,0xb180));
     EQ(b.step(rd(2,7)).data,0xb17f);
     b.step(wr(0,0xaffe)); EQ(b.step(rd(0)).data,0xaffe);
@@ -197,7 +198,7 @@ static void bus() {
     EQ(b.step(rd(0x800)).grant,0); // c10 fetches t0
     EQ(b.step(rd(0x800)).data,0xb180);
     W sum=b.sum;
-    EQ(b.step(wr(0x600,0)).grant,0); EQ(b.r.r[0],0xaffe); EQ(b.sum,sum);
+    EQ(b.step(wr(0x600,1)).grant,1); EQ(b.r.r[0],0xaffe); EQ(b.sum,W(sum+1));
     EQ(b.step(rd(0x609)).data,13);
     b.until(16); EQ(b.step(rd(1)).grant,0); EQ(b.step(rd(1)).data,0xaffe);
     b.step(wr(0x603,256,1)); auto drop=wr(3,1,7); drop.dropped=1;
@@ -211,7 +212,7 @@ static void bus() {
     EQ(m.a.data[0x23f],170); EQ(m.a.data[0x303],170);
     auto &r=m.a.t[2];
     EQ(r.r[1],170); EQ(r.r[2],0x2aa);
-    EQ(m.u.txc,170); EQ(m.a.lu[1].txc,170); EQ(r.r[4],65535); EQ(r.r[5],65535);
+    EQ(m.u.txc,170); EQ(m.a.lu[1].txc,170); EQ(r.r[4],0); EQ(r.r[5],0);
     Rig a;
     a.start({0xb07f,0xc081,0xc0c0,0xc1e0,0xc1c2,0xc1d1,0xb1d2,0xc180,0x80d1});
     a.r.r[1]=0xffc1; a.r.r[2]=0x7ff; a.r.r[3]=0x700;
@@ -258,33 +259,35 @@ static void txrx() {
         m.attach(0,i,Probe::tick,&probe);
         auto &u=m.a.lu[i];
         W base=0x400+256*i;
-        m.step(wr(base+6,2)); m.step(wr(base+1,0xa3));
+        m.step(wr(base+15,1)); m.step(); m.step(wr(base+6,2)); m.step(wr(base+1,0xa3));
         W ctrl=0x380|(msb?4:0);
         m.step(wr(base+5,ctrl)); m.step(wr(base+5,ctrl|3));
-        m.step(wr(base,msb?0xb000:0xd)); EQ(u.tfull,1); EQ(u.tact,0);
+        m.step(wr(base,msb?0xb:0xd)); EQ(u.tfull,1); EQ(u.tact,0);
         m.step(wr(base,0)); EQ(u.tfull,1); EQ(u.tact,1); EQ(m.a.err2,0);
         EQ(m.a.flags,0x100<<(4*i));
         m.step(wr(base,42)); EQ(m.a.err2,4<<i);
-        EQ(probe.inputs>>12,10); EQ(probe.inputs&0xf0,0xd0);
+        EQ(probe.inputs>>13,10); EQ(probe.inputs&0xf0,0xd0);
         probe.drive=64; m.step(); EQ(u.tcnt,3); EQ(u.tc,0);
         for (int b:{1,0,1,1}) {
             probe.drive=32|(b<<4); m.step();
             EQ((probe.inputs>>4)&1,b); EQ((probe.inputs>>5)&3,2);
             probe.drive=0; m.step(); EQ((probe.inputs>>5)&3,1);
         }
-        EQ(u.rxd,msb?0xfffb:0xdfff); EQ(u.tsh,42); EQ(u.tact,1);
+        EQ(u.rxd,msb?0xb:0xd); EQ(u.tsh,42); EQ(u.tact,1);
         EQ(m.a.flags,0x300<<(4*i));
         EQ(m.step(rd(base+2)).data,u.rxd);
         probe.drive=32; m.step(); W partial=u.rsh; EQ(m.step(rd(base+3)).data,partial);
-        EQ(u.rsh,msb?0xffec:0x37ff); EQ(u.rcnt,1);
-        m.step(); m.step(); EQ(m.a.err2,5<<i);
+        EQ(u.rsh,msb?44:12); EQ(u.rcnt,2);
+        m.step(); m.step(); EQ(m.a.err2,4<<i);
+        for (int b=0;b<4;b++) m.step();
+        EQ(m.a.err2,5<<i);
         m.step(wr(0x608,65535)); EQ(m.a.err2,0);
     }
     Rig b;
-    b.step(wr(0x400,42)); EQ(b.u.tfull,1);
+    b.step(wr(0x400,42)); EQ(b.u.tfull,0); EQ(b.a.err2,4);
     b.step(wr(0x405,1)); EQ(b.u.tfull,0); b.step(); EQ(b.u.tact,0);
     Rig x;
-    x.start({0xfe02,0xfe04}); x.u.ctrl=2; x.a.flags=0x200;
+    x.start({0xfe02,0xfe04}); x.u.ctrl=0x82; x.u.ron=true; x.a.flags=0x200;
     Probe p; x.attach(0,0,Probe::tick,&p);
     p.drive=0x130; x.step(); EQ(x.a.flags,0x600); EQ(x.a.err2,0);
     p.drive=0x100; x.slot(); EQ(x.a.flags,0x200);
@@ -297,26 +300,28 @@ static void hunt() {
         Rig m;
         m.attach(0,0,serial);
         W ctrl=0x3c8|(msb?4:0);
-        m.step(wr(0x408,0x3210)); m.step(wr(0x407,msb?0x96:0x69));
-        m.step(wr(0x405,ctrl)); m.step(wr(0x405,ctrl|3));
+        m.step(wr(0x408,0x3210)); m.step(); m.step(wr(0x407,msb?0x96:0x69));
+        m.step(wr(0x405,ctrl)); m.step(wr(0x405,ctrl|3)); m.step();
         for (W b:{1,0,0,1,0,1,1,0}) {
             EQ(m.u.hunt,1); m.step(pins(2|b));
         }
-        EQ(m.u.hunt,0); EQ(m.u.rcnt,3); EQ(m.a.flags,0);
-        m.step(pins(2)); m.step(pins(3)); EQ(m.u.rcnt,1);
+        EQ(m.u.hunt,0); EQ(m.u.rcnt,0); EQ(m.a.flags,0);
+        m.step(pins(2)); m.step(pins(3)); EQ(m.u.rcnt,2);
         m.step(wr(0x400,1)); m.step(); EQ(m.u.tact,1);
         m.step(wr(0x400,2)); EQ(m.u.tfull,1);
         W v=m.u.rsh;
-        m.step(pins(7)); EQ(m.u.rcnt,3); EQ(m.u.hunt,1); EQ(m.u.rsh,v);
+        m.step(pins(7)); EQ(m.u.rcnt,0); EQ(m.u.hunt,1); EQ(m.u.rsh,v);
         EQ(m.u.tact,0); EQ(m.u.tfull,0); EQ(m.u.rc,0);
     }
     Rig a;
     Probe p;
     a.attach(0,0,Probe::tick,&p);
-    a.step(wr(0x405,0x70a));
-    p.drive=32; a.step(); EQ(a.a.flags,0x200); EQ(a.u.hunt,0);
-    a.u.ctrl=0x1a; a.u.hunt=true; a.u.seed=7; a.u.sync=0xff; a.u.rsh=65535;
-    p.drive=0xc30; a.step(); EQ(a.u.crc,7); EQ(a.u.hunt,0);
+    a.step(wr(0x405,0x78a));
+    p.drive=32; a.step(); EQ(a.a.flags,0); EQ(a.u.hunt,1);
+    a.u.ctrl=0x9a; a.u.hunt=true; a.u.seed=7; a.u.sync=0xff; a.u.rsh=65535;
+    p.drive=0xc30; a.step(); EQ(a.u.crc,7); EQ(a.u.hunt,1);
+    for (int i=0;i<7;i++) a.step();
+    EQ(a.u.hunt,0);
 }
 // CRC catalogue checks on the ASCII octets 31..39. Compare the serialized
 // result, including bit order, inversion and both TXC.half values.
@@ -324,10 +329,10 @@ static void crc(unsigned width,U poly,U seed,bool reflected,U check) {
     Rig m;
     m.attach(0,0,serial);
     poly<<=32-width; seed<<=32-width;
-    m.step(wr(0x40b,W(poly))); m.step(wr(0x40c,W(poly>>16)));
-    m.step(wr(0x40d,W(seed))); m.step(wr(0x40e,W(seed>>16)));
+    m.step(wr(0x40b,W(poly))); m.step(); m.step(wr(0x40c,W(poly>>16)));
+    m.step(); m.step(wr(0x40d,W(seed))); m.step(); m.step(wr(0x40e,W(seed>>16)));
     m.step(wr(0x409,123)); EQ(m.u.crc,seed);
-    m.step(wr(0x408,0x3210)); m.step(wr(0x406,1));
+    m.step(wr(0x408,0x3210)); m.step(); m.step(wr(0x406,1));
     m.step(wr(0x405,reflected?0xa1:0x85)); m.step(wr(16,8,7));
     for (unsigned byte=0x31;byte<=0x39;byte++)
         for (int b=0;b<8;b++) m.step(pins(2|((byte>>(reflected?b:7-b))&1)));
@@ -351,15 +356,15 @@ static void fabric() {
     m.attach(0,0,Probe::tick,&a); m.attach(0,1,Probe::tick,&b);
     m.step(wr(0x440,123)); m.step(wr(0x440,456)); m.step(wr(0x508,0xffed));
     m.step(wr(16,0x108,7)); EQ(a.cfg0,0);
-    a.drive=15; m.step(); EQ(a.cfg0,123); EQ(b.inputs&15,0);
+    m.u.ctrl=128; a.drive=15; m.step(); EQ(a.cfg0,123); EQ(b.inputs&15,0);
     EQ(m.level,1); EQ(m.enable,1);
-    a.drive=0; m.step(); EQ(a.cfg0,456); EQ(b.inputs&15,3); EQ(m.enable,0);
-    m.step(wr(0x406,3)); m.u.rc=1; m.step(); EQ(a.inputs&0x300,0x100);
+    a.drive=0; m.step(); EQ(a.cfg0,123); EQ(m.a.err2,4); EQ(b.inputs&15,3); EQ(m.enable,0);
+    m.step(wr(0x406,3)); m.u.mid=1; m.u.rc=1; m.step(); EQ(a.inputs&0x300,0x100);
     m.step(); EQ(a.inputs&0x300,0x200);
     a.drive=0x300; EQ(m.step(rd(0x404)).data,0x30);
     m.reset(); EQ(a.ticks,0); EQ(m.u.cfg[0],0);
     m.start({0x7d80,0x7e80,0x7f80});
-    a.drive=8; b.drive=0;
+    m.u.ctrl=m.a.lu[1].ctrl=128; a.drive=8; b.drive=0;
     m.step(); EQ(m.r.r[7],0);
     b.drive=8; m.slot(); EQ(m.r.r[7],1);
     m.slot(); EQ(m.r.r[7],2);
@@ -372,18 +377,18 @@ static void fabric() {
     Rig y;
     y.attach(0,0,Probe::tick,&a);
     y.u.poly=0x80000000; y.u.tfull=y.u.tact=true; y.u.div=1;
-    y.u.ctrl=5; y.u.tctl=0x100;
-    a.drive=0xc00; y.step(); EQ(y.u.crc,0x80000000); EQ(y.u.tsh,0);
+    y.u.ctrl=0x85; y.u.tctl=0x100;
+    a.drive=0xc00; y.step(); EQ(y.u.crc,0x80000000); EQ(y.u.tsh,0x8000);
 }
 static void conflicts() {
-    // All four threads execute LD indefinitely. Even RUN cannot win the bus.
+    // All four threads execute LD indefinitely. RUN can always stop them.
     Rig lock;
     lock.a.prog.fill(0xb180);
     lock.a.run=15;
     lock.until(4);
-    for (unsigned i=0;i<1024;i++) EQ(lock.step(wr(0x600,0)).grant,0);
-    EQ(lock.a.run,15);
-    // A group-1 thread changes a group-0 pin through a group-1 LU.
+    for (unsigned i=0;i<1024;i++) EQ(lock.step(rd(0)).grant,0);
+    EQ(lock.step(wr(0x600,0)).grant,1); EQ(lock.a.run,0);
+    // A group-1 thread cannot change a group-0 pin through a group-1 LU.
     Rig leak;
     leak.start({0xc1c0});
     leak.a.group=0x101;
@@ -393,15 +398,15 @@ static void conflicts() {
     leak.attach(0,0,serial);
     leak.step(); EQ(leak.level,0);
     leak.step(); EQ(leak.level,0);
-    leak.step(); EQ(leak.level,1); EQ(leak.a.err,0);
+    leak.step(); EQ(leak.level,0); EQ(leak.a.err,0);
     // TXD on an end with a queued successor and ALIGN.
     Rig a;
     Probe f;
     a.attach(0,0,Probe::tick,&f);
-    a.u.ctrl=0x41; a.u.div=1; a.u.tact=a.u.tfull=true;
+    a.u.ctrl=0xc1; a.u.div=1; a.u.tact=a.u.tfull=true;
     f.drive=128;
     a.step(wr(0x400,17)); EQ(a.u.tact,0); EQ(a.u.tfull,1);
-    EQ(a.a.flags,0); EQ(a.a.err2,0);
+    EQ(a.a.flags,0x100); EQ(a.a.err2,0);
     f.drive=0; a.step(); EQ(a.u.tsh,17); EQ(a.a.flags,0x100);
     // A denied pending pin cannot defeat a lower-priority permitted action.
     Rig x;
@@ -443,11 +448,95 @@ static void conflicts() {
     d.u.rc=6; d.u.div=3; d.step(); EQ(d.u.rc,7);
     d.step(wr(0x440,1)); d.step(wr(0x441,2)); d.step(wr(0x442,3));
     EQ(d.u.cfg[0],0); d.step(); EQ(d.u.cfg[0],1); EQ(d.u.cfg[1],0);
-    d.step(); EQ(d.u.cfg[1],2); d.step(); EQ(d.u.cfg[2],3);
+    d.step(); EQ(d.u.cfg[1],0); EQ(d.a.err2,4); d.step(); EQ(d.u.cfg[2],3);
+}
+static void version_one() {
+    Rig pc;
+    pc.start({0xb040,0xb241,0x4001});
+    pc.r.r[1]=0x610;
+    pc.step(); EQ(pc.r.r[0],0);
+    pc.slot(); EQ(pc.r.r[1],0x100);
+    EQ(pc.slot(rd(0x610)).data,2); EQ(pc.r.pc,3);
+    Rig stalled;
+    stalled.start({0x9080,0xa080}); stalled.r.deadline=0x8008;
+    stalled.step(); EQ(stalled.r.stale,1); EQ(stalled.r.pc,0);
+    stalled.slot(pins(1)); stalled.slot(); EQ(stalled.r.stale,0);
+    Rig modes;
+    Probe lines;
+    modes.attach(0,0,Probe::tick,&lines); lines.drive=3;
+    modes.a.group=0x100; modes.pin[0]=0x108;
+    modes.u.ctrl=0x80; modes.step(); EQ(modes.level,0); EQ(modes.enable,0);
+    modes.pin[0]=0x109; modes.step(); EQ(modes.level,1); EQ(modes.enable,1);
+    modes.u.ctrl=0; modes.step(); EQ(modes.level,0); EQ(modes.enable,0);
+    // rx_cut without a current bit ends a nonempty partial word.
+    modes.u.ctrl=0xf82; modes.u.ron=true;
+    lines.drive=48; modes.step(); modes.step(); lines.drive=4096; modes.step();
+    EQ(modes.u.rxd,3); EQ(modes.u.rlen,1); EQ(modes.u.rfull,1);
+    modes.step(); EQ(modes.a.err2,0);
+    Rig cmp;
+    cmp.start({0x304d,0xd0ff,0x304f,0x304d});
+    cmp.r.r[0]=0xffff; cmp.r.r[1]=0x1234;
+    cmp.slot(); EQ(cmp.r.n,0); cmp.slot(); EQ(cmp.r.n,0);
+    cmp.slot(); EQ(cmp.r.r[0],0x4123); EQ(cmp.r.n,0);
+    cmp.r.r[1]=0xffff; cmp.slot(); EQ(cmp.r.n,1);
+    Rig age;
+    age.time=0x7ffc; age.step(); EQ(age.r.stale,1); EQ(age.a.t[1].stale,0);
+    age.prog({0x80e0,0xa000,0xa080,0xa100}); age.a.run=1;
+    age.until(0x8001); EQ(age.level,1); EQ(age.a.err,1);
+    age.slot(); EQ(age.r.stale,1); age.slot(); EQ(age.r.stale,0);
+    age.r.stale=true; age.slot(); EQ(age.r.stale,0);
+    Rig host;
+    host.start({0xb180,0xc180,0x0101,0x80c0});
+    host.a.data[0]=0x321;
+    EQ(host.step(wr(0x810,42)).grant,1); EQ(host.r.r[0],0x321);
+    EQ(host.step(rd(0x610)).data,1);
+    auto cancel=rd(0x800); cancel.dropped=Q_NEW_COMMAND;
+    EQ(host.step(cancel).grant,0); EQ(host.herr,0);
+    host.until(8); cancel=wr(0x10,12); cancel.dropped=Q_NEW_COMMAND;
+    W sum=host.sum;
+    EQ(host.step(cancel).grant,0); EQ(host.herr,1); EQ(host.sum,sum);
+    host.a.flags=3; host.slot(wr(0x604,3)); EQ(host.a.flags,1);
+    host.slot(wr(16,0x800,7)); EQ(host.level,0); EQ(host.enable,1); EQ(host.a.err,0);
+    host.step(wr(17,0x580,7)); EQ(host.level,2); EQ(host.enable,1);
+    Rig rx;
+    Probe p;
+    rx.attach(0,0,Probe::tick,&p);
+    p.drive=0x130; rx.step(wr(0x405,0x382)); EQ(rx.a.flags,0);
+    rx.step(); EQ(rx.a.flags,0x400); EQ(rx.u.cap,1); EQ(rx.u.rcnt,0);
+    rx.step(wr(0x405,0x82)); EQ(rx.u.rcnt,1); EQ(rx.u.rnb,3);
+    p.drive=0x1020; rx.step(); EQ(rx.u.rxd,1); EQ(rx.u.rlen,1);
+    EQ(rx.u.rfull,1); EQ(rx.u.rcnt,0);
+    p.drive=0x1000; EQ(rx.step(rd(0x404)).data,0x1008);
+    EQ(p.inputs&4096,4096); EQ(rx.u.rfull,1);
+    p.drive=32; EQ(rx.step(rd(0x402)).data,1); EQ(rx.u.rxd,0);
+    EQ(rx.u.rfull,1); EQ(rx.a.err2,0); EQ(rx.a.flags,0x600);
+    p.drive=0; rx.step(wr(0x604,0xffff)); EQ(rx.u.rfull,1);
+    p.drive=48; rx.step(); EQ(rx.a.err2,1);
+    p.drive=0; rx.step(rd(0x402)); EQ(rx.u.rfull,0); EQ(rx.a.flags,0);
+    EQ(rx.step(rd(0x406)).data,1);
+    Rig clear;
+    clear.start({0xb1c2,0xb3c2}); clear.a.group=1;
+    clear.u.rxd=5; clear.u.rfull=true; clear.a.flags=0x200;
+    clear.step(); EQ(clear.r.r[0],5); EQ(clear.u.rfull,1); EQ(clear.a.flags,0x200);
+    clear.step(wr(0x601,0)); clear.slot(); EQ(clear.u.rfull,0); EQ(clear.a.flags,0);
+    Rig sync;
+    sync.u.ctrl=0x1081; sync.u.div=4; sync.u.mid=1;
+    sync.attach(0,0,Probe::tick,&p);
+    sync.step(wr(0x401,0x400)); sync.step(wr(0x400,1));
+    sync.step(); EQ(sync.u.tact,0);
+    sync.step(); EQ(sync.u.tact,1);
+    sync.step(); EQ(p.inputs&0xf0,0xd0);
+    sync.step(); EQ(p.inputs&0x140,0x100);
+    sync.step(); sync.step(); EQ(sync.a.err2,16); EQ(sync.u.tact,0);
+    Rig cfg;
+    cfg.step(wr(0x440,123)); cfg.step(wr(0x40f,17)); EQ(cfg.a.err2,4); EQ(cfg.u.mid,0);
+    cfg.step(wr(0x405,128)); cfg.step(); EQ(cfg.u.cfg_unsafe,1); EQ(cfg.u.cfg[0],123);
+    cfg.reset(); cfg.step(wr(0x466,65535)); cfg.step(); cfg.step(); cfg.step(wr(0x405,128));
+    cfg.step(); EQ(cfg.u.cfg_unsafe,0); EQ(cfg.u.cfg[38],0x7fff);
 }
 static void api() {
-    EQ(q_create(0,16,35)==nullptr,1);
-    auto m=q_create(2,16,35);
+    EQ(q_create(0,16,39)==nullptr,1);
+    auto m=q_create(2,16,39);
     Probe p;
     EQ(q_attach(m,1,1,Probe::tick,&p),1);
     q_output o{};
@@ -456,8 +545,8 @@ static void api() {
     U v=0;
     EQ(q_read(m,"c1.prog256",&v),1); EQ(v,0x10fe);
     EQ(q_read(m,"c1.t1.pc",&v),1); EQ(v,256);
-    EQ(q_read(m,"c1.lu1.rsh",&v),1); EQ(v,65535);
-    EQ(q_read(m,"c1.lu1.cfg35",&v),0);
+    EQ(q_read(m,"c1.lu1.rsh",&v),1); EQ(v,0);
+    EQ(q_read(m,"c1.lu1.cfg39",&v),0);
     EQ(q_read(m,"c0.t0.pending.valid",&v),1); EQ(v,0);
     EQ(q_read(m,"c0.t0.r8",&v),0);
     EQ(q_read(m,"c0.t0.r0",&v),1); EQ(v,0);
@@ -517,7 +606,7 @@ int main(int argc,char **argv) {
     crc(16,0x8005,0xffff,true,0xb4c8);
     crc(5,5,31,true,0x19);
     crc(15,0x4599,0,false,0x059e);
-    fabric(); conflicts(); api(); random_tests();
+    fabric(); conflicts(); version_one(); api(); random_tests();
     std::printf("PASS %u checks\n",checks);
     if (argc>1) for (unsigned n:{1,2}) bench(n,std::strtoul(argv[1],nullptr,10));
 }

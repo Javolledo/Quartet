@@ -68,8 +68,8 @@ def fabric(path):
         # noncopyable module and evaluation temporaries out of checkpoints.
         net = json.loads((tmp / "flat.json").read_text())
         flat = net["modules"]["fabric"]
-        inputs = "clk pin tx_bit tx_end tx_half tx_act rx_mid rx_end crc_msb rx_hunt tag".split()
-        outputs = "line rx_bit rx_valid tx_stall restart ev crc_bit crc_valid".split()
+        inputs = "clk pin tx_bit tx_end tx_half tx_act rx_mid rx_end crc_msb rx_hunt rx_last tag".split()
+        outputs = "line rx_bit rx_valid tx_stall restart ev crc_bit crc_valid rx_cut".split()
         widths = {"pin": 4, "tag": 4, "line": 4, "ev": 2}
         expected = {k: ("input" if k in inputs else "output", widths.get(k, 1))
                     for k in inputs + outputs}

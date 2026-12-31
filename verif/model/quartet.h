@@ -8,8 +8,9 @@ extern "C" {
 typedef struct q_model q_model;
 /* Packed exactly as in quartet_pkg. Called once per clock per attached unit.
    On reset, reset=1, all other inputs zero, output ignored. Context is borrowed. */
-typedef uint16_t (*q_fabric)(void *ctx, uint16_t inputs, uint8_t enable,
+typedef uint16_t (*q_fabric)(void *ctx, uint32_t inputs, uint8_t enable,
                              const uint16_t *cfg, uint8_t reset);
+enum { Q_HOST_ERROR=1, Q_NEW_COMMAND=2 }; /* flags in dropped */
 typedef struct {
     uint16_t pins, address, data;
     uint8_t valid, write, cluster, dropped;

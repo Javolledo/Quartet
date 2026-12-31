@@ -6,7 +6,7 @@ import sys
 U8, U16, U32 = ct.c_uint8, ct.c_uint16, ct.c_uint32
 Ptr = ct.c_void_p
 Memory = U16 * 1024
-Fabric = ct.CFUNCTYPE(U16, Ptr, U16, U8, ct.POINTER(U16), U8)
+Fabric = ct.CFUNCTYPE(U16, Ptr, U32, U8, ct.POINTER(U16), U8)
 
 class Input(ct.Structure):
     _fields_ = [(k, U16) for k in ("pins", "address", "data")] + [
@@ -33,7 +33,7 @@ read = bind("read", ct.c_int, Ptr, ct.c_char_p, ct.POINTER(U32))
 generate = bind("generate", None, U32, ct.c_uint, ct.POINTER(U16), ct.POINTER(U16))
 
 def smoke():
-    model = create(2, 16, 35)
+    model = create(2, 16, 39)
     assert model
     out, value = Output(), U32()
     calls = []
