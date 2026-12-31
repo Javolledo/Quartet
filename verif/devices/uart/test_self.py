@@ -61,12 +61,15 @@ async def every_format(dut):
 @cocotb.test()
 async def largest_clock_error_and_jitter(dut):
     """The limits of V.14 for the sender, every edge moved by almost 1/16 of a bit, with and without gaps."""
-    config = UartConfig(data_bits=9, parity="even")
-    jitter = 0.03 * config.bit_ns                     # the length between two edges moves by twice the jitter
-    for ppm in (23_000, -25_000):
-        for gap_ns in (0.0, 0.3 * config.bit_ns):
-            await transfer_is_clean(dut, config, [0x000, 0x155, 0x180, 0x1FF, 0x001, 0x0FE],
-                                    Timebase(ppm, jitter, seed=3), gap_ns=gap_ns)
+    for stop_bits in (1, 2):
+        config = UartConfig(data_bits=9, parity="even", stop_bits=stop_bits)
+        jitter = 0.03 * config.bit_ns                 # the length between two edges moves by twice the jitter
+        for ppm in (23_000, -25_000):
+            for gap_ns in (0.0, 0.3 * config.bit_ns):
+                await transfer_is_clean(dut, config, [0x000, 0x155, 0x180, 0x1FF, 0x001, 0x0FE],
+                                        Timebase(ppm, jitter, seed=3), gap_ns=gap_ns)
+    config = UartConfig(data_bits=8, parity="none", stop_bits=2)
+    await transfer_is_clean(dut, config, [0x00, 0x55, 0xAA, 0xFF, 0x01], rx_time=Timebase(-25_000))
 
 
 @cocotb.test()

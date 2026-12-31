@@ -7,7 +7,7 @@ from common import Timebase
 
 SEARCH, READ_ROM, MATCH, SKIP, ALARM_SEARCH, OD_SKIP, OD_MATCH = 0xF0, 0x33, 0x55, 0xCC, 0xEC, 0x3C, 0x69
 CONVERT, WRITE_SCRATCHPAD, READ_SCRATCHPAD, COPY_SCRATCHPAD, RECALL, READ_POWER = 0x44, 0x4E, 0xBE, 0x48, 0xB8, 0xB4
-MEMORY_WRITE, MEMORY_READ = 0x0F, 0xAA                 # the scratchpad of the DS2431
+MEMORY_WRITE, MEMORY_READ, MEMORY_COPY, READ_MEMORY = 0x0F, 0xAA, 0x55, 0xF0   # DS2431 memory commands
 
 
 def now_ns():
@@ -330,31 +330,69 @@ class Ds18b20(OneWireDevice):
 
 
 class Ds2431(OneWireDevice):
-    """Memory with overdrive and CRC-16. Only the commands of its scratchpad, a row of 8 bytes."""
+    """128-byte EEPROM with overdrive and CRC-16: Write/Read/Copy Scratchpad and Read Memory."""
 
     has_overdrive = True
 
-    def __init__(self, bus_pin, serial=0x112233445566, crc_flip=0, **options):
+    def __init__(self, bus_pin, serial=0x112233445566, crc_flip=0, program_ns=10e6, memory=None, **options):
         super().__init__(bus_pin, make_rom(0x2D, serial), **options)
-        self.crc_flip = crc_flip
-        self.row, self.address, self.last = bytearray(8), bytes(2), 7
+        self.crc_flip, self.program_ns = crc_flip, program_ns
+        self.memory = bytearray(b"\xff" * 128 if memory is None else memory)
+        self.row, self.address, self.es = bytearray(8), bytes(2), 7
+        self.pending_copy, self.busy_until = None, 0
+
+    def _busy(self):
+        if now_ns() < self.busy_until:
+            return True
+        if self.pending_copy is not None:
+            base, row = self.pending_copy
+            self.memory[base:base + 8] = row
+            self.es |= 0x80                            # AA: authorization accepted
+            self.pending_copy = None
+        return False
 
     async def _send_crc(self, message):
         low, high = crc16(message)
         await self.send([low ^ self.crc_flip, high])
 
     async def function(self, command):
-        if command == MEMORY_WRITE:
+        busy = self._busy()
+        if command == MEMORY_WRITE and not busy:
+            self.es = 0x20                             # PF=1 until the row reaches offset 7
             self.address = bytes([await self.receive(), await self.receive()])
             message = bytes([command]) + self.address
-            for self.last in range(self.address[0] & 7, 8):
-                self.row[self.last] = await self.receive()
-                message += self.row[self.last:self.last + 1]
+            for last in range(self.address[0] & 7, 8):
+                self.row[last] = await self.receive()
+                message += self.row[last:last + 1]
+            self.es = 7                                # PF=0, AA=0, E2:E0=7
             await self._send_crc(message)
-        elif command == MEMORY_READ:
-            message = self.address + bytes([self.last]) + self.row[self.address[0] & 7:self.last + 1]
+        elif command == MEMORY_READ and not busy:
+            end = self.es & 7
+            message = self.address + bytes([self.es]) + self.row[self.address[0] & 7:end + 1]
             await self.send(message)
             await self._send_crc(bytes([command]) + message)
+        elif command == MEMORY_COPY and not busy:
+            auth = bytes([await self.receive() for _ in range(3)])
+            addr = auth[0] | auth[1] << 8
+            if auth == self.address + bytes([self.es]) and self.es == 7 and addr < len(self.memory):
+                self.pending_copy = (addr & ~7, bytes(self.row))
+                self.busy_until = now_ns() + self.program_ns
+                bit = 0
+
+                def status():
+                    nonlocal bit
+                    if self._busy():
+                        return 1
+                    answer, bit = bit, bit ^ 1
+                    return answer
+
+                while True:
+                    await self.slot(status)
+        elif command == READ_MEMORY and not busy:
+            addr = await self.receive() | await self.receive() << 8
+            while True:
+                await self.send([self.memory[addr] if addr < len(self.memory) else 0xFF])
+                addr += 1
 
 
 @dataclass
@@ -524,3 +562,11 @@ class OneWireChecker:
             crc = yield from self._bytes("read", 2)
             if crc != crc16(bytes([command]) + data):
                 self.report.add("OW-CRC16", crc.hex())
+        elif command == MEMORY_COPY:
+            yield from self._bytes("write", 3)
+            while True:
+                yield "read"
+        elif command == READ_MEMORY:
+            yield from self._bytes("write", 2)
+            while True:
+                yield "read"

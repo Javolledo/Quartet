@@ -152,10 +152,7 @@ class UartReceiver:
         frame = UartFrame(data, start_ns, framing_ok=bits[-1] == 1)
         if self.cfg.parity != "none":
             frame.parity_ok = bits[-2] == self.cfg.parity_bit(data)
-        if frame.framing_ok and self.cfg.stop_bits > 1:  # and just before the end of a longer stop element
-            await self.time.wait((self.cfg.stop_bits - 0.75) * bit_ns)
-            frame.framing_ok = self.rx.read() == 1
-        elif not any(bits):
+        if not any(bits):
             frame.is_break = not await self.rx.wait_level(1, (self.cfg.stop_bits - 0.5) * bit_ns)
         self.frames.append(frame)
         return frame

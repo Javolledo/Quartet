@@ -7,9 +7,11 @@ from common import Report, Timebase, delay, pin, set_wire, settle
 from device import (
     CONVERT,
     COPY_SCRATCHPAD,
+    MEMORY_COPY,
     MEMORY_READ,
     MEMORY_WRITE,
     OVERDRIVE_TIMING,
+    READ_MEMORY,
     READ_POWER,
     READ_SCRATCHPAD,
     RECALL,
@@ -142,6 +144,48 @@ async def overdrive(dut):
         assert await controller.reset(overdrive=False) and not memory.overdrive
         await stop(tasks)
         report.clean()
+
+
+@cocotb.test()
+async def ds2431_copy_and_read_memory(dut):
+    """Copy Scratchpad checks authorization, stays busy for program_ns, then answers 0xAA; Read Memory reads EEPROM."""
+    row = bytes(range(0x21, 0x29))
+    memory = Ds2431(pin(dut, 0, 1), program_ns=2e6)
+    controller, _, report, tasks = await start(dut, memory)
+    await controller.select()
+    await controller.write([MEMORY_WRITE, 0x10, 0x00, *row])
+    assert await controller.read(2) == crc16([MEMORY_WRITE, 0x10, 0x00, *row])
+    await controller.select()
+    await controller.write([MEMORY_READ])
+    pad = await controller.read(13)
+    auth = pad[:3]
+    assert auth == b"\x10\x00\x07" and pad[3:11] == row
+    # Wrong authorization byte: rejected, memory stays erased (0xFF), no 0xAA
+    await controller.select()
+    await controller.write([MEMORY_COPY, 0x10, 0x00, 0x06])
+    assert await controller.read(2) == b"\xff\xff"
+    await controller.select()
+    await controller.write([READ_MEMORY, 0x10, 0x00])
+    assert await controller.read(8) == b"\xff" * 8
+    # Right authorization bytes: busy returns 1s, then alternating 0/1 (0xAA) after program_ns
+    await controller.select()
+    await controller.write([MEMORY_COPY, *auth])
+    assert await controller.read_bit() == 1
+    await delay(2e6)
+    assert await controller.read(2) == b"\xaa\xaa"
+    # Read Scratchpad now shows AA=1 in E/S (0x87), and Read Memory returns the written row
+    await controller.select()
+    await controller.write([MEMORY_READ])
+    assert (await controller.read(3))[2] == 0x87
+    await controller.select()
+    await controller.write([READ_MEMORY, 0x10, 0x00])
+    assert await controller.read(10) == row + b"\xff\xff"
+    # Past end of 128-byte memory returns 0xFF
+    await controller.select()
+    await controller.write([READ_MEMORY, 0x7E, 0x00])
+    assert await controller.read(4) == b"\xff\xff\xff\xff"
+    await stop(tasks)
+    report.clean()
 
 
 @cocotb.test()

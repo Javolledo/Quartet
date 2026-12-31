@@ -158,3 +158,19 @@ async def every_rule_has_a_negative_control(dut):
     await broken(dut, "PS2-ACK", 0xED, acknowledge=False)
     await broken(dut, "PS2-INHIBIT", 0xED, host=dict(inhibit_ns=50e3))
     await broken(dut, "PS2-REPLY", 0xED, reply_ns=21e6)
+
+
+@cocotb.test()
+async def short_clock_pulse_is_reported_not_fatal(dut):
+    """A 500 ns open-drain clock pulse during a frame is reported as PS2-CLK-LO and does not stop the simulation."""
+    keyboard, computer, _, report, tasks = await start(dut)
+    glitch = pin(dut, 1, 2)
+    keyboard.queue.append(0x5A)
+    await computer.clk.falling()
+    await computer.clk.rising()
+    await delay(10e3)
+    glitch.open_drain(0)
+    await delay(500)
+    glitch.release()
+    await stop(tasks, 1e6)
+    assert any(v.rule == "PS2-CLK-LO" for v in report.violations), report.violations
