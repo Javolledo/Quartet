@@ -110,3 +110,18 @@ async def long_waits_keep_their_picoseconds(dut):
     start = get_sim_time("ps")
     assert not await pin(dut, 5).wait_level(1, timeout_ns=1053286.853)
     assert get_sim_time("ps") - start == 1053286853
+
+
+@cocotb.test()
+async def who_drives_can_be_seen(dut):
+    """A wire driven to the level of its resistor looks released. `used` tells them apart."""
+    await settle()
+    listener, a, b = pin(dut, 6), pin(dut, 6, 0), pin(dut, 6, 1)
+    assert int(listener.used.value) == 0
+    a.drive(1)
+    b.drive(1)
+    await Timer(1, "ns")
+    assert (listener.read(), int(listener.used.value)) == (1, 0b11)
+    a.release()
+    await Timer(1, "ns")
+    assert int(listener.used.value) == 0b10

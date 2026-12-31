@@ -65,10 +65,14 @@ class Timebase:
 
 
 class Pin:
-    """One wire seen by one device. A pin without driver is only listened to."""
+    """One wire seen by one device. A pin without driver is only listened to.
 
-    def __init__(self, wire, driver=None):
-        self.wire, self.driver = wire, driver
+    `used` is a signal with one bit per device, 1 while that device drives the wire. With it a checker can tell a released
+    wire from one that is driven to the level of its resistor.
+    """
+
+    def __init__(self, wire, driver=None, used=None):
+        self.wire, self.driver, self.used = wire, driver, used
 
     def read(self):
         """0 or 1. A fight between two drivers, or an unknown value, raises an error."""
@@ -117,7 +121,7 @@ class Pin:
 def pin(dut, wire, device=None):
     """Pin number `wire` of wires.v, driven as device number `device`."""
     group = dut.pin[wire]
-    return Pin(group.w, None if device is None else group.dev[device])
+    return Pin(group.w, None if device is None else group.dev[device], group.used)
 
 
 def set_wire(dut, wire, pull=1, rise_ns=0.0):
