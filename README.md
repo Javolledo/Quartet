@@ -5,6 +5,17 @@ program in Verilog. It is made for the 8x4 tile of [Tiny Tapeout](https://tinyta
 
 ![Block diagram](docs/architecture.svg)
 
+## Words used here
+
+| Word | Meaning |
+|---|---|
+| **Cluster** | Half of the chip: four threads, their memories and two line units. The chip has two |
+| **Thread** | A small program that runs at the same time as the others |
+| **Line unit** | The fast part next to the pins: shift registers, bit timers, a CRC and one eFPGA |
+| **eFPGA** | 16 LUTs inside a line unit, programmed in Verilog |
+| **Group** | What belongs to one protocol: threads, line units, memory and pins that others cannot touch |
+| **Host** | The computer or microcontroller that loads the programs through an SPI port |
+
 ## What is different
 
 - **The line code is Verilog, not a program.** Manchester, NRZI, bit stuffing or a code that you invent today take a few LUTs, with a decision in every clock. A compiler turns the Verilog into 39 words and
@@ -69,3 +80,7 @@ details, the faults that were found, what is not checked, and how AI was used.
 | `phys/` | Layout |
 | `docs/` | Architecture, specification, verification, coding rules |
 | `prototype/` | The first models, and the study that chose the size of the eFPGA |
+
+## Licence
+
+[Apache 2.0](LICENSE). Copyright 2026 Javier Lledo.

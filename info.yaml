@@ -1,7 +1,7 @@
 # Tiny Tapeout project information
 project:
   title:        "Quartet"      # Project title
-  author:       "to be filled in"      # The Tiny Tapeout tools do not accept an empty author
+  author:       "Javier Lledo"
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
   description:  "Two clusters of four hardware threads, line units with an eFPGA and 1024-word memories, for exact I/O timing"
   language:     "SystemVerilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
