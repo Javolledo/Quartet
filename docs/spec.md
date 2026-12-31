@@ -261,7 +261,7 @@ Offsets from the base of the unit:
 | B, C | `POLYL`, `POLYH` | W | Polynomial, aligned to bit 31 |
 | D, E | `SEEDL`, `SEEDH` | W | Seed, aligned to bit 31 |
 | F | `MID` | W | 11:0 clocks from the start of a bit to its middle, or to the point where it has to be sampled |
-| `0x40` + i | `CFG` | W | Configuration words of the eFPGA. They count from four clocks after the write. If `FABEN` is 1, its outputs are not defined in between |
+| `0x40` + i | `CFG` | W | Configuration words of the eFPGA. They count from four clocks after the write. If `FABEN` is 1, its outputs are not defined in between. Up to `0xFF`, a word that does not exist is ignored without an error |
 
 **Signals of the eFPGA.** While `FABEN` is 0 its flip-flops are held at 0 and all its outputs are 0. So write `CFG` first, and then `FABEN`.
 

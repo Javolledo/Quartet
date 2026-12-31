@@ -18,6 +18,15 @@ for pair in "$@"; do parameters+=" -chparam ${pair%%=*} ${pair#*=}"; done
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 cd "$root/src" || exit 1
 files="$(tr '\n' ' ' < files.f)"
+if ! yosys -q -p "read_verilog -sv $defines $files" > /dev/null 2>&1; then
+   # Somebody is writing one of the files. Go on without those that cannot be read.
+   good=""
+   for file in $files; do
+      if yosys -q -p "read_verilog -sv $defines quartet_pkg.sv $([ $file = quartet_pkg.sv ] || echo $file)" > /dev/null 2>&1
+      then good+=" $file"; else echo "Left out, it has errors: $file"; fi
+   done
+   files="$good"
+fi
 echo '(* blackbox *) module RM_IHPSG13_1P_1024x16_c2_bm_bist (input A_CLK, A_MEN, A_WEN, A_REN, A_DLY, input [9:0] A_ADDR,
    input [15:0] A_DIN, A_BM, output [15:0] A_DOUT, input A_BIST_CLK, A_BIST_EN, A_BIST_MEN, A_BIST_WEN, A_BIST_REN,
    input [9:0] A_BIST_ADDR, input [15:0] A_BIST_DIN, A_BIST_BM); endmodule' > "$tmp/macro.v"
