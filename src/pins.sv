@@ -105,6 +105,7 @@ module pins #(
       logic [1:0]       c_grp0, c_grp1, c_grp2, c_grp3;
       logic [1:0]       now_group;
       logic [15:0]      c_now_mask, c_now_lvl, c_now_en;
+      logic             unused_now;
       logic [N_OUT-1:0] now_allow;
       logic [N_OUT-1:0] now_denied;
       logic [3:0]       c_t_pin0, c_t_pin1, c_t_pin2, c_t_pin3;
@@ -120,6 +121,7 @@ module pins #(
       assign c_now_mask = now_mask_i[c];
       assign c_now_lvl  = now_level_i[c];
       assign c_now_en   = now_enable_i[c];
+      assign unused_now = &{c_now_lvl[15:N_OUT], c_now_en[15:N_OUT], 1'b0};  // pins that do not exist: only their mask matters
       assign c_t_pin0   = timed_pin_i[c][0];
       assign c_t_pin1   = timed_pin_i[c][1];
       assign c_t_pin2   = timed_pin_i[c][2];

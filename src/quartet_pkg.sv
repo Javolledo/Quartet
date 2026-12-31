@@ -35,6 +35,8 @@ package quartet_pkg;
    localparam logic [3:0] OP_JAL   = 4'hE;
    localparam logic [3:0] OP_WAITE = 4'hF;
 
+   // Every code of the text is here, also the ones that the blocks reach as the default of a case.
+   // verilator lint_off UNUSEDPARAM
    // OP_CTRL, bits 11:8
    localparam logic [3:0] CTRL_NOP     = 4'h0;
    localparam logic [3:0] CTRL_SIGNAL  = 4'h1;
@@ -68,6 +70,7 @@ package quartet_pkg;
    localparam logic [2:0] JUMP_DUE     = 3'd5;
    localparam logic [2:0] JUMP_NOT_DUE = 3'd6;
    localparam logic [2:0] JUMP_REG     = 3'd7;
+   // verilator lint_on UNUSEDPARAM
 
    // OP_TIME, bits 8:7
    localparam logic [1:0] TIME_WAITT = 2'd0;

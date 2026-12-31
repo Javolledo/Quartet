@@ -81,8 +81,10 @@ module core #(
          assign in_set  = other_set[1-c];
          assign in_open = open[1-c];
       end else begin : g_one
-         assign in_set  = '0;
-         assign in_open = '0;
+         logic unused_link;
+         assign in_set      = '0;
+         assign in_open     = '0;
+         assign unused_link = &{other_set, open, 1'b0};   // there is nobody at the other end
       end
 
       cluster #(

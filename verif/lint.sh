@@ -1,21 +1,24 @@
 #!/bin/bash
-# Lint of src/ with the three tools that read the chip: Verilator, Icarus and Yosys. Ends with an error if any complains.
-# RELAX=1 allows unused and undriven signals, while some blocks are still empty.
+# Lint of the RTL (rule T-05), with one and two clusters: Verilator with every warning, Icarus and Yosys.
+# Any message is an error. Usage: verif/lint.sh
 cd "$(dirname "$0")/../src" || exit 1
-options=(--lint-only -Wall -Wno-PINCONNECTEMPTY)
-[ -n "$RELAX" ] && options+=(-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-UNDRIVEN)
-files=(); core=()
-while read -r file; do
-   files+=("$file")
-   [ "$file" = tt_um_quartet.sv ] || core+=("$file")
-done < files.f
-bad=0
-report() { if [ -n "$2" ]; then echo "== $1"; echo "$2" | head -40; bad=1; fi; }
+work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+files=(); while read -r f; do files+=("$f"); done < files.f
+top=tt_um_quartet
+# The library cell of the configuration latches, only for its ports.
+echo 'module sg13cmos5l_dlhrq_1 (input D, GATE, RESET_B, output Q); assign Q = D & GATE & RESET_B; endmodule' > "$work/sg13cmos5l_dlhrq_1.sv"
 for n in 1 2; do
-   report "Verilator, $n cluster(s)" "$(verilator "${options[@]}" --top-module core -GN_CLUSTER=$n "${core[@]}" 2>&1 | grep -E '^%')"
+   verilator --lint-only -Wall --top-module $top -GN_CLUSTER=$n "${files[@]}" > "$work/verilator.$n" 2>&1 &
+   verilator --lint-only -Wall -DCFG_LATCH --top-module $top -GN_CLUSTER=$n "${files[@]}" "$work/sg13cmos5l_dlhrq_1.sv" > "$work/verilator.latch.$n" 2>&1 &
+   iverilog -g2012 -Wall -Wno-timescale -s $top -P$top.N_CLUSTER=$n -o /dev/null "${files[@]}" > "$work/icarus.$n" 2>&1 &
+   # No latch, no loop and no net with two drivers. The memories of the simulation model stay as memories.
+   yosys -q -e "" -p "read_verilog -sv ${files[*]}; chparam -set N_CLUSTER $n $top; hierarchy -check -top $top; proc; flatten; opt_clean;
+      check -assert; select -assert-none t:\$dlatch t:\$_DLATCH*" > "$work/yosys.$n" 2>&1 &
 done
-report "Verilator, top" "$(verilator "${options[@]}" --top-module tt_um_quartet "${files[@]}" 2>&1 | grep -E '^%')"
-report "Icarus" "$(iverilog -g2012 -Wall -s tt_um_quartet -o /dev/null "${files[@]}" 2>&1 | grep -v timescale)"
-report "Yosys" "$(yosys -q -p "read_verilog -sv ${files[*]}; hierarchy -check -top tt_um_quartet; proc; check -assert" 2>&1)"
-[ $bad = 0 ] && echo "Lint clean"
+wait
+bad=0
+rm "$work/sg13cmos5l_dlhrq_1.sv"
+for log in "$work"/*; do
+   if [ -s "$log" ] && grep -qv '^- ' "$log"; then bad=1; echo "== $(basename "$log")"; grep -v '^- ' "$log" | head -40; else echo "$(basename "$log"): clean"; fi
+done
 exit $bad
