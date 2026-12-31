@@ -4,8 +4,8 @@ struct Counts {
 #define BINS(X) \
  X(pin_collision) X(priority_now) X(priority_pending) X(raise_clear) X(stale) X(stale_due) \
  X(fire) X(replace) X(drop_sync) X(drop_at) X(halt_pending) X(deny_pending) X(exact) X(schedule) X(late) \
- X(wait) X(host_busy) X(host_bypass) X(cancel) X(drop) X(timeout) X(herr) X(abort) \
- X(tx_midbit) X(rx_size_new) X(rx_size_hold) X(rx_normal_end) X(flush_write) X(flush_active) X(txs_stall) X(cut_partial) \
+ X(wait) X(grant_at_deadline) X(late_grant) X(late_after_drop) X(host_busy) X(host_bypass) X(cancel) X(drop) X(timeout) X(herr) X(abort) \
+ X(div_active) X(div_idle) X(tx_midbit) X(rx_size_new) X(rx_size_hold) X(rx_normal_end) X(flush_write) X(flush_active) X(txs_stall) X(cut_partial) \
  X(tx_disabled) X(flush) X(clear_full) X(load) X(load_more) X(load_crc_low) X(load_crc_high) \
  X(msb) X(lsb) X(tx_active) X(tx_step) X(tx_end) X(tx_stall) X(tx_last) X(underrun) X(idle_tag) \
  X(write_off) X(write_full) X(write_free) X(refill) X(txsync_wait) X(txsync_load) X(cfg_busy) \
@@ -90,6 +90,9 @@ struct Counts {
         }
         for(int u=0;u<2;u++){
             auto &b=a.lu[u];
+            if(req.valid&&req.cluster==c&&req.write&&(RTL_host_gnt>>c&1)&&
+               req.address==0x406+256*u&&!b.cfg_busy)
+                (b.tact?div_active:div_idle)++;
             int x=RTL_fab_in,y=RTL_fab_out;
             bool tx=b.ctrl&1, align=(y&128)&&(b.ctrl&64), sync=b.ctrl&4096;
             bool valid=y&32, cut=y&4096, end=x&32, stall=y&64;

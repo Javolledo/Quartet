@@ -126,9 +126,11 @@ struct Test {
         for(int u=0;u<2;u++) {
             auto &b=a.lu[u];
 #define LU(x) check(#x,RTL_##x,b.x,u)
-            LU(ctrl);LU(txc);LU(div);LU(mid);LU(sync);LU(psel);LU(poly);LU(seed);LU(crc);LU(cap);
-            LU(tbuf);LU(tctl);LU(tfull);LU(tact);LU(tcnt);LU(tag);LU(tmore);LU(tc);LU(cfg_busy);
-            LU(rsh);LU(rc);LU(ron);LU(hunt);LU(rxd);LU(rlen);LU(rnb);LU(rfull);LU(rcnt);LU(ev);LU(line_late);
+            // Timer state. Event timing comes from the model through fabric.inputs.
+            LU(div);LU(mid);LU(tc);LU(rc);
+            LU(ctrl);LU(txc);LU(sync);LU(psel);LU(poly);LU(seed);LU(crc);LU(cap);
+            LU(tbuf);LU(tctl);LU(tfull);LU(tact);LU(tcnt);LU(tag);LU(tmore);LU(cfg_busy);
+            LU(rsh);LU(ron);LU(hunt);LU(rxd);LU(rlen);LU(rnb);LU(rfull);LU(rcnt);LU(ev);LU(line_late);
 #undef LU
             W word=RTL_tsh;
             if(RTL_flip) {
@@ -247,6 +249,9 @@ struct Test {
             bins.abort+=!!tr.cut;
         }
         idle(32,1);
+        bins.grant_at_deadline+=port.grant_at_deadline;
+        bins.late_grant+=port.late_grant;
+        bins.late_after_drop+=port.late_after_drop;
         bins.cancel+=port.cancelled;bins.drop+=port.dropped;bins.timeout+=port.missed;
         for(int c=0;c<NC;c++)for(int i=0;i<1024;i++){memory(c,false,i);memory(c,true,i);}
     }
@@ -274,7 +279,7 @@ int main(int argc,char **argv){
     unsigned ran=0;
     int failed=0,unsafe=0;
     bool suite=getenv("SUITE")!=nullptr&&!getenv("REPLAY");
-    unsigned directed[]={0,1,2,1000001,1000002,1000003,1000004,1000005,1000006,1000007,1000008,
+    unsigned directed[]={0,1,2,1000001,1000002,1000003,1000004,1000005,1000006,1000007,1000008,1000009,1000014,
 #ifdef ALT
         1000010,1000011,1000012,1000013,
 #endif
@@ -283,7 +288,7 @@ int main(int argc,char **argv){
     unsigned extra=suite?std::size(directed):0;
     unsigned first_used=first;
     for(unsigned i=0;i<count+extra;i++){
-        if(limit>0 && i>=extra+52 && std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()>=limit)break;
+        if(limit>0 && i>=extra+compiled.size() && std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()>=limit)break;
         ++ran;
         unsigned seed=i<extra?directed[i]:first+i-extra;
         auto replay_path=getenv("REPLAY");

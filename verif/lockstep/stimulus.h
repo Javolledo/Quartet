@@ -16,6 +16,12 @@ Script generate(unsigned seed) {
     Random rnd{seed+2357};
     auto wr=[&](unsigned a,Words v){s.push_back({a|0x8000,v});};
     auto rd=[&](unsigned a,int size){s.push_back({a,Words(size+1)});};
+    if(seed==1000014){
+        // Write DIV while idle, then change it during a long word. The
+        // reference model alone decides when each timer should restart.
+        wr(0x405,{3,511});wr(0x401,{15});wr(0x400,{0xa55a});
+        wr(0x406,{3});rd(0x404,4);s.back().delay=4200;return s;
+    }
     if(seed==1000008){
         // Sweep every timed pin from every thread, including denied pins.
         Words code={0x12ff,0x13ff,0xc3ec,0xc3ed,0x1200,0xc3ec,0x1010};
@@ -55,8 +61,17 @@ Script generate(unsigned seed) {
         }
         return s;
     }
+    if(seed==1000009){
+        // RUN ends at R. All four threads load in every slot from R+4
+        // through R+199. Bit 15 arrives at R+200, the first free slot.
+        // The reply at R+201 missed the deadline by one clock.
+        for(int i=0;i<4;i++) wr(0x800+i*256,Words(49,0xb180));
+        wr(0,{0x7135,0x2424,0xf00d});wr(0x600,{15});rd(0,4);
+        s.back().delay=2;return s;
+    }
     if(seed==1000002){
-        // Grant a late read in the second word, after another read has been dropped.
+        // Deadline R+198. Drop the next read at R+204. The old read
+        // gets the bus at R+224. Its reply must leave this slot empty.
         for(int i=0;i<4;i++) wr(0x800+i*256,Words(55,0xb180));
         wr(0,{0x7135,0x2424,0xf00d});wr(0x600,{15});rd(0,4);return s;
     }

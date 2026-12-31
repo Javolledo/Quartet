@@ -5,6 +5,8 @@ struct Port {
     W held_addr{},held_data{},shift{}, sum{}, last{}, answer{};
     q_input pending{}, response{};
     unsigned cancelled{}, dropped{}, missed{};
+    unsigned grant_at_deadline{}, late_grant{}, late_after_drop{};
+    bool skipped{};
     W local(unsigned a) const {
         switch(a) {
         case 0:return 0x5110;
@@ -17,6 +19,9 @@ struct Port {
     template<class Check>
     q_input step(Vcore &d, Vcore___024root &r, const quartet::Model &m, Check check) {
         if(meaningful) check("miso",d.host_miso_o,miso>>15);
+        // A late answer may update the last word. It cannot satisfy a new
+        // read slot, even if the two slots would return identical MISO bits.
+        check("host.read_ready",RTL_read_ready,ready);
         if(response.valid) {
             check("host.rdata",W(RTL_host_rdata>>(16*response.cluster)),answer);
             last=answer;
@@ -68,7 +73,12 @@ struct Port {
                 if(req.cluster==7&&req.address==2) sum=req.data;
                 else sum+=req.data;
                 if(req.cluster==7&&req.address==3&&(req.data&1)) herr=false;
-            } else {response=req;stale_response=late;}
+            } else {
+                response=req;
+                stale_response=late;
+                late_grant+=late;
+                late_after_drop+=late&&skipped;
+            }
             pending={};
         }
         bool edge=d.host_sck_i&&!sck;
@@ -97,17 +107,18 @@ struct Port {
                 }
             } else {
                 if(index==(write?15:0)) {
-                    if(pending.valid) {error();++dropped;}
+                    if(pending.valid) {error();++dropped;skipped=true;}
                     else if(!write && target>=NC) {
                         last=target==7 ? local(addr) : 0;
                         ready=true;
                     } else {
                         pending={0,W(addr),shift,1,B(write),B(target),0};
-                        late=false;
+                        late=false;skipped=false;
                     }
                     addr=(addr+1)&4095;
                 }
                 if(!write&&index==15) {
+                    grant_at_deadline+=response.valid&&!stale_response;
                     if(!ready) {++missed;error();late=true;stale_response=true;}
                     miso=last;
                     meaningful=16;

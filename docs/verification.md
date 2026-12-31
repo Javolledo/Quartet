@@ -46,11 +46,11 @@ When they differ, one of the two is wrong or the text can be read in two ways. A
 | A thread that read its own program counter saw the next one | Model | The counter moved before the access |
 | The second of two writes of the host was served two clocks later than the model expected | The text | It did not say when the next request may start. Now it does |
 
-One minute on a laptop compares 160 million clocks. One hour on a desktop computer compared 9,500 million, from 102,125 random programs on chips of one and two clusters, without a difference. The random programs reach every branch of the RTL (318 of 318), 200 of 203 lines and 1,451 of 1,451 functional cases (each instruction with each result of its
+One minute on a laptop compares 160 million clocks. One hour on a desktop computer compared 9,500 million, from 102,125 random programs on chips of one and two clusters, without a difference. The random programs reach every branch of the RTL (318 of 318), 200 of 203 lines and 1,456 of 1,456 functional cases (each instruction with each result of its
 flags, each pair of actions on the same pin in the same clock, and so on).
 
-**Is it able to see an error?** A script makes 251 copies of the RTL with one change each: an inverted condition, an exchanged operand, a missing term. The comparison catches 249. The other two are known: one only
-makes a memory read more often than needed, and the other one is a gap in the test, a late read of the host with the bus busy.
+**Is it able to see an error?** A script makes 251 copies of the RTL with one change each: an inverted condition, an exchanged operand, a missing term. The comparison catches 250. The last one
+only makes a memory read more often than needed, and nobody uses what it reads. One more had escaped at first: a read of the host answered so late that its place in the SPI frame has passed. It has its own test now.
 
 ## 4. A proof for each function of the eFPGA
 

@@ -28,5 +28,5 @@ verilator --cc --top-module "$top" -GN_CLUSTER=$n --Mdir "$dir" \
     -CFLAGS "-std=c++17 -DNC=$n -I../../../model" "${flags[@]}" \
     "$dir/keep.vlt" "${files[@]}" --exe ${MAIN:-main.cpp} ../model/model.cpp
 if [ "${GEN:-0}" == 0 ]; then
-    exec make -s -C "$dir" -f Vcore.mk -j"${JOBS:-2}" OPT_SLOW=-O0 OPT_FAST=${OPT:--O3} Vcore
+    exec make -s -C "$dir" -f Vcore.mk -j"${JOBS:-1}" OPT_SLOW=-O0 OPT_FAST=${OPT:--O3} Vcore
 fi
