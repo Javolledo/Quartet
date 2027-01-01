@@ -296,12 +296,21 @@ e1c2a3c95d3351f2362bd7e84918a7ed07069c9bff556913cfad2acf52f2074a), from the pads
 shape of the signals; and JTAG, through which another tool can write the flash. **WP protects nothing here:** the makers of
 the card set the QUAD bit, and with it WP and HOLD are data lines (data sheet, section on WP#). The guard is the only barrier.
 
-**Left for the next bitstream:** a reset of the chip in the middle of an order releases CS and the clock at the same moment, and both rise with their
-pull-ups. If the clock is the faster one the flash counts one or two edges more with CS still low. They can end an order that had 6 or 7 bits: with the
-bits that the guard had let through, and MOSI that can only rise, it is one of `00` to `05`, `07`, `9C` to `9F`. `06` is not among them, and `01` and `02` do nothing without
-WEL and the bytes that they need (data sheet). A glitch of MOSI at that moment is not in this argument. Our scripts never get there: before each reset of the chip they
-turn the flash off with a register, and then the guard raises CS first and releases after it. But the guard should not depend on that: CS will go up first and the pads will be released after
-it. The flip-flops of CS and of the release will also get an initial value of 1 in the source; today Yosys gives it, because they are set by the reset.
+**Changed after run 5, for the next bitstream.** All the above is the guard of run 5, commit `688bc3f`. In it, a loss of lock of the clock generator in the middle of an order
+releases CS and the clock at the same moment, and both rise with their pull-ups. If the clock is the faster one, the flash counts one or two edges more with CS still low. An order with 6 or 7 bits could end so,
+with a byte that the guard had not seen whole. This file said before that a reset of the chip does this. That was wrong: a reset of the chip only lets go of its own pins, and then the guard raises CS as always.
+
+Now the release has no reset. It waits until CS has been driven high for a whole clock at least, and if the clock stops, CS stays driven high. Every register has a value from the configuration on. The proof
+has no exception any more for the moment of a reset, and it begins in the first clock after the configuration, with a reset or without one:
+
+| What | Result |
+|---|---|
+| Eight rules. The new one: pads released, CS high and the clock low until the program asks for the flash | proved |
+| The bench, with a reset a quarter of a clock before an edge at each of 23 moments, CCLK with its pull-up, and CS 10 ns slower than it | 52,450 runs. The guard of run 5 fails it |
+| 15 spoiled copies | all rejected |
+| `proof/built.py` on the netlist of this source (Yosys 0.70, 30 MHz; no bitstream was made of it) | the eight rules and the comparison proved, 52,450 runs, 60 of 60 spoiled copies rejected |
+
+The bench found a mistake in the first version of this change that the rules cannot see, because in them a reset lasts whole clocks: CS low for less than one clock was forgotten, and the pads were released 9 ns after it. It is now one of the spoiled copies.
 
 ### Speeds
 

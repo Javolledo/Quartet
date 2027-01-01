@@ -15,8 +15,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 GUARD = HERE.parent / "flash_guard.sv"
 RULES = ("only 9F, 05 and 03", "data stable around a clock", "CS apart from a clock", "closed for ever",
-         "released only with CS high", "spare clocks spent", "CS high for 4 clocks")
-# What is spoiled, the text, what replaces it, the rule that has to notice, and whether the simulation has to notice too
+         "released only with CS high", "spare clocks spent", "CS high for 4 clocks", "released until the program asks")
+# What is spoiled, the text, what replaces it, the rule that has to notice, and whether the simulation has to notice too.
+# None: no rule can, because there a reset lasts whole clocks.
 BROKEN = [
     ("06, write enable, is in the list", "{8'h9F, 8'h05, 8'h03}", "{8'h9F, 8'h05, 8'h06}", 0, True),
     ("any first byte", "allowed = (cnt_bit_q == BYTE_BITS);", "allowed = 1'b1;", 0, True),
@@ -28,9 +29,12 @@ BROKEN = [
     ("a wrong order is forgotten", "closed_next   = closed_q;", "closed_next   = closed_q && on_i;", 3, False),
     ("closed does not count", "!sck_i && !closed_q)", "!sck_i)", 3, True),
     ("no spare clocks", "sck_next = (cnt_q >= SPARE_FROM) && cnt_q[0];", "sck_next = 1'b0;", 5, True),
-    ("released at once", "if (cs_n_i || !on_i) begin", "if (!on_i) begin\n               released_next = 1'b1;\n"
-     "               cs_n_next = 1'b0;\n            end else if (cs_n_i) begin", 4, False),
     ("no time between two orders", "if ((cnt_q == GAP) &&", "if (", 6, False),
+    ("a reset releases the pads at once", "assign released_o = released_q;", "assign released_o = released_q || !rst_n;", 4, True),
+    ("the release does not wait for CS", "released_next && (released_q || (&high_q))", "released_next", 4, True),
+    ("CS low for less than a clock is forgotten", "{high_q[0], cs_n_next};", "{high_q[0], cs_n_q};", None, True),
+    ("no first value for the release", "released_q = 1'b1;", "released_q = 1'b0;", 7, False),
+    ("no first value for CS", "cs_n_q = 1'b1, sck_q", "cs_n_q = 1'b0, sck_q", 7, False),
 ]
 
 
@@ -95,7 +99,7 @@ def spoiled(case):
     with tempfile.TemporaryDirectory() as work:
         copy = Path(work, "flash_guard.sv")
         copy.write_text(text.replace(old, new))
-        return prove_rule(copy, rule, work), simulate(copy) if in_simulation else None
+        return prove_rule(copy, rule, work) if rule is not None else None, simulate(copy) if in_simulation else None
 
 
 def main():
@@ -113,10 +117,10 @@ def main():
         good &= right == 256
         print("netlist     %d of 256 first bytes go through or are stopped as they should" % right, flush=True)
         for (what, _, _, rule, _), (answer, line) in zip(BROKEN, pool.map(spoiled, BROKEN)):
-            seen = answer.startswith("broken") and (line is None or line.startswith("FAILED"))
+            seen = (answer or "broken").startswith("broken") and (line or "FAILED").startswith("FAILED")
             good &= seen
-            print("%-11s spoiled: %-42s %s: %s%s" % ("rejected" if seen else "NOT NOTICED", what, RULES[rule], answer,
-                                                    "; simulation " + line if line else ""), flush=True)
+            said = (["%s: %s" % (RULES[rule], answer)] if answer else []) + (["simulation " + line] if line else [])
+            print("%-11s spoiled: %-42s %s" % ("rejected" if seen else "NOT NOTICED", what, "; ".join(said)), flush=True)
     return not good
 
 

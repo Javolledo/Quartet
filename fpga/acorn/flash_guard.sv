@@ -13,6 +13,9 @@
 // - mosi_o moves only when sck_o is low or falls, so it is stable for a clock before and after each rising edge.
 // - cs_n_o never moves together with a rising edge of sck_o: a whole clock, 33 ns, is between them.
 // - After a wrong order CS stays high until the next load of the FPGA: closed_q has no reset.
+// - The pads are released only when CS has been driven high for a whole clock or two, also in a reset: released_q has
+//   none. A released CCLK rises by its pull-up, and that must not be a clock of the flash. If the clock stops, CS stays driven.
+// - Every register has a value from the configuration on, before the first reset and the first clock.
 // - STARTUPE2 swallows the first clocks after the configuration. SPARE clocks go out first, with CS high: else the
 //   flash would count fewer bits than the guard, and 03 with its first clock lost begins like 06, write enable.
 // ----------------------------------------------------------------------------
@@ -43,13 +46,19 @@ module flash_guard (
 
    typedef enum logic [2:0] {OFF, SPARE, IDLE, OPEN, LEAVE} state_e;
 
-   state_e           state_q, state_next;
-   logic [CNT_W-1:0] cnt_q, cnt_next;                 // clocks in SPARE, IDLE and LEAVE
-   logic [3:0]       cnt_bit_q, cnt_bit_next;         // rising edges of this order that have gone out, 8 and more are 8
-   logic [6:0]       first_q, first_next;             // their bits
-   logic             cs_n_q, cs_n_next, sck_q, sck_next, mosi_q, mosi_next, released_q, released_next;
-   logic             closed_next;
-   logic             closed_q = 1'b0;                 // the value of the configuration, and nothing else clears it
+   state_e           state_next;
+   state_e           state_q = OFF;
+   logic [CNT_W-1:0] cnt_next;
+   logic [CNT_W-1:0] cnt_q = '0;                      // clocks in SPARE, IDLE and LEAVE
+   logic [3:0]       cnt_bit_next;
+   logic [3:0]       cnt_bit_q = '0;                  // rising edges of this order that have gone out, 8 and more are 8
+   logic [6:0]       first_next;
+   logic [6:0]       first_q = '0;                    // their bits
+   logic             cs_n_next, sck_next, mosi_next, released_next, closed_next;
+   logic             cs_n_q = 1'b1, sck_q = 1'b0, mosi_q = 1'b0;
+   logic [1:0]       high_q = '1;                     // CS at the last two clocks. No reset moves it
+   logic             released_q = 1'b1;
+   logic             closed_q = 1'b0;                 // nothing but the configuration clears it
    logic             rise, allowed;
 
    assign rise = sck_i && !sck_q;
@@ -139,28 +148,29 @@ module flash_guard (
 
    always_ff @(posedge clk or negedge rst_n) begin : p_reg
       if (!rst_n) begin
-         state_q    <= OFF;
-         cnt_q      <= '0;
-         cnt_bit_q  <= '0;
-         first_q    <= '0;
-         cs_n_q     <= 1'b1;
-         sck_q      <= 1'b0;
-         mosi_q     <= 1'b0;
-         released_q <= 1'b1;
+         state_q   <= OFF;
+         cnt_q     <= '0;
+         cnt_bit_q <= '0;
+         first_q   <= '0;
+         cs_n_q    <= 1'b1;
+         sck_q     <= 1'b0;
+         mosi_q    <= 1'b0;
       end else begin
-         state_q    <= state_next;
-         cnt_q      <= cnt_next;
-         cnt_bit_q  <= cnt_bit_next;
-         first_q    <= first_next;
-         cs_n_q     <= cs_n_next;
-         sck_q      <= sck_next;
-         mosi_q     <= mosi_next;
-         released_q <= released_next;
+         state_q   <= state_next;
+         cnt_q     <= cnt_next;
+         cnt_bit_q <= cnt_bit_next;
+         first_q   <= first_next;
+         cs_n_q    <= cs_n_next;
+         sck_q     <= sck_next;
+         mosi_q    <= mosi_next;
       end
    end
 
-   always_ff @(posedge clk) begin : p_closed
-      closed_q <= closed_next;
+   // Without a reset.
+   always_ff @(posedge clk) begin : p_keep
+      closed_q   <= closed_next;
+      high_q     <= {high_q[0], cs_n_next};
+      released_q <= released_next && (released_q || (&high_q));
    end
 
    assign cs_n_o     = cs_n_q;

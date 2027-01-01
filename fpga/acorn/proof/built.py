@@ -5,7 +5,7 @@
 The file is the netlist that build.sh gives to nextpnr. Starting at the pads, this takes out of it the flip-flops of
 the guard and the logic before them, with the models of Yosys for the primitives. Then:
 
-1. The seven rules of flash_rules.sv. Whatever feeds the guard may have any value in any clock.
+1. The rules of flash_rules.sv. Whatever feeds the guard may have any value in any clock.
 2. At the same inputs the pads do in every clock what flash_guard.sv does, for any number of clocks.
 3. The whole bench of guard.py.
 4. Spoiled copies: the output of each LUT inverted, one at a time. The comparison has to reject every one, and each
@@ -113,6 +113,11 @@ class Built:
                 found["eos_i"] = net
         return found
 
+    def levels(self):
+        """The two inputs that do not come from the chip, tied to the ports of their name: the rules look at on_i."""
+        chip = self.chip()
+        return {chip["on_i"]: "on_i", chip["eos_i"]: "eos_i"}
+
     def verilog(self, pins=None, inverted=None, name="flash_guard"):
         """The module with the ports of flash_guard.sv. pins: net -> expression; the others may have any value."""
         pins = pins or {}
@@ -160,7 +165,7 @@ def find_pins(built):
     chip, right = built.chip(), []
     for values in itertools.permutations(chip["value"]):
         for enables in itertools.permutations(chip["enable"]):
-            pins = {chip["on_i"]: "on_i", chip["eos_i"]: "eos_i"}
+            pins = built.levels()
             pins.update(zip(values, (role + "_i" for role in ROLES)))
             pins.update((net, "1'b1") for net in enables)
             if bench(built.verilog(pins), 0x9F, 0x9F).startswith("ok:"):
@@ -172,14 +177,12 @@ def find_pins(built):
 
 
 SAME = """module flash_rules (input clk, rst_n, on, eos, cs_n_in, sck_in, mosi_in, output bad_o);
-   logic begun = 1'b0;
    logic [4:0] a, b;
-   always_ff @(posedge clk) begun <= 1'b1;
-   flash_guard u_rtl (.clk(clk), .rst_n(rst_n && begun), .on_i(on), .eos_i(eos), .cs_n_i(cs_n_in), .sck_i(sck_in),
+   flash_guard u_rtl (.clk(clk), .rst_n(rst_n), .on_i(on), .eos_i(eos), .cs_n_i(cs_n_in), .sck_i(sck_in),
       .mosi_i(mosi_in), .cs_n_o(a[0]), .sck_o(a[1]), .mosi_o(a[2]), .released_o(a[3]), .closed_o(a[4]));
-   guard_built u_built (.clk(clk), .rst_n(rst_n && begun), .on_i(on), .eos_i(eos), .cs_n_i(cs_n_in), .sck_i(sck_in),
+   guard_built u_built (.clk(clk), .rst_n(rst_n), .on_i(on), .eos_i(eos), .cs_n_i(cs_n_in), .sck_i(sck_in),
       .mosi_i(mosi_in), .cs_n_o(b[0]), .sck_o(b[1]), .mosi_o(b[2]), .released_o(b[3]), .closed_o(b[4]));
-   assign bad_o = begun && (a != b);
+   assign bad_o = (a != b);
 endmodule
 """
 
@@ -196,7 +199,7 @@ def prove(text, rule, same=False, bound=None):
 def rejects(built, luts, rule):
     """The first copy with one LUT inverted that breaks this rule within 120 clocks."""
     for name in luts:
-        answer = prove(built.verilog(inverted=name), rule, bound=120)
+        answer = prove(built.verilog(built.levels(), inverted=name), rule, bound=120)
         if answer.startswith("broken"):
             return answer
     return None
@@ -213,7 +216,7 @@ def main():
     pins = find_pins(built)
     with ThreadPoolExecutor(4) as pool:
         names = list(guard.RULES) + ["the same as flash_guard.sv in every clock"]
-        jobs = [pool.submit(prove, built.verilog(), rule) for rule in range(len(guard.RULES))]
+        jobs = [pool.submit(prove, built.verilog(built.levels()), rule) for rule in range(len(guard.RULES))]
         jobs.append(pool.submit(prove, built.verilog(pins, name="guard_built"), 0, True))
         benches = [pool.submit(bench, built.verilog(pins), first, first + 15) for first in range(0, 256, 16)]
         for name, job in zip(names, jobs):

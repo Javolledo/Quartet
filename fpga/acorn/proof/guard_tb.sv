@@ -1,5 +1,6 @@
 // Every first byte through flash_guard.sv, against a flash that counts real edges at the pads: plain, with a clock
-// that stops, with CS up in the middle, and with a glitch of one clock on each input at each moment. See guard.py.
+// that stops, with CS up in the middle, with a glitch of one clock on each input at each moment, and with a reset at each
+// moment. See guard.py.
 `timescale 1ns/1ps
 module guard_tb;
    localparam int LENGTH = 72;                     // clocks of one order with 3 bytes behind it, and some more
@@ -10,8 +11,10 @@ module guard_tb;
    int   edges = 0, orders = 0, errors = 0, passed = 0, refused = 0, runs = 0, most = 0;
    logic [31:0] seen = '0;
    logic [7:0]  last_order = '0;
-   wire  cclk = (sck === 1'b1) && !released;       // to the pad of CCLK
-   wire  pad_cs_n = released || cs_n;              // with the pull-up
+   wire  driven = (sck === 1'b1) && !released;
+   wire  cclk = (sck === 1'b1) || released;        // the pad of CCLK, with the pull-up
+   wire  pad_cs_n;                                 // with the pull-up, and slower than CCLK: the worst for the flash
+   assign #10 pad_cs_n = released || cs_n;
 
    flash_guard dut (
       .clk(clk), .rst_n(rst_n), .on_i(on), .eos_i(1'b1), .cs_n_i(cs_n_in), .sck_i(sck_in), .mosi_i(mosi_in),
@@ -23,7 +26,7 @@ module guard_tb;
    // The flash. An order counts when it has its 8 bits.
    always @(negedge pad_cs_n) begin edges = 0; seen = '0; end
    always @(posedge cclk) begin
-      if (gone < lost) gone = gone + 1;
+      if (driven && (gone < lost)) gone = gone + 1;
       else if (!pad_cs_n) begin
          if (edges < 32) seen = {seen[30:0], mosi};
          edges = edges + 1;
@@ -94,6 +97,25 @@ module guard_tb;
       end
    endtask
 
+   // An order cut by a reset a quarter of a clock before a rising edge. Nothing more may reach the flash. In the FPGA the
+   // same reset clears on. Where it does not, CS stays driven high.
+   task automatic cut_by_reset(input logic [7:0] first, input int at);
+      int had;
+      load();
+      fork
+         order(first, -1, 0, 99, -1, 0);
+         begin
+            repeat (at) @(negedge clk);
+            #8 had = edges;
+            rst_n = 1'b0;
+            on    = at[0];
+            repeat (6) @(negedge clk);
+            expect_that((edges == had) && pad_cs_n && (released == !on), "a clock after the reset", first);
+         end
+      join
+      on = 1'b0;
+   endtask
+
    logic good;                                     // the first byte of now is one of the three
 
    // One order and nothing else before it, for the netlist, where closed_q cannot be reached from here.
@@ -153,6 +175,7 @@ module guard_tb;
                order(8'h06, -1, 0, 99, -1, 0);
                expect_that(closed || !good, "06 did not close the guard", 8'(f));
             end
+         for (int k = 1; k < 24; k++) cut_by_reset(8'(f), k);
       end
       if (errors == 0) $display("ok: bytes %02h to %02h, %0d runs. Plain or with a clock that stops: %0d good orders whole, %0d others stopped, with %0d clocks at most",
                                 8'(first_byte), 8'(last_byte), runs, passed, refused, most);
