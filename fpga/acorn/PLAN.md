@@ -9,10 +9,14 @@ to.
 The frozen RTL of `src/`, unchanged, with two clusters, behind [`top.sv`](top.sv). Built by
 [`build.sh`](build.sh) with Yosys, nextpnr-xilinx 0.9.8 and Project X-Ray.
 
-**The clock is 30 MHz, not the 60 MHz of the chip.** After routing, the design reaches 36.5 MHz (36.5 to 38.9 MHz
-over other seeds and synthesis options). The worst path goes from the sequencer of cluster 1 through the pin matrix to
-the level flip-flop of a pin: 27.4 ns at a 60 MHz target, 4.5 in LUTs and carries, 22.9 in routing. The timing model of
-nextpnr-xilinx is not a vendor sign-off, hence the margin to 30 MHz. Every program gets the clock from `card.hz`.
+The bitstream is `quartet-acorn-d40-s3.bit`, built from a clean clone of commit 77dbc3d with Yosys 0.72. SHA-256:
+`f34b41ecb4ba4e00380b6462fbbe83bde203ea21e5d4f7cd655a4c35cb06bc02`. Read back with Project X-Ray, it gives the same
+configuration words, and only the eight balls of the wires and the LEDs can drive.
+
+**The clock is 30 MHz, not the 60 MHz of the chip.** After routing, seed 3 reaches 44.1 MHz. Seeds 1 to 9 give 39.2 to
+44.1, and 36.5 to 38.9 with Yosys 0.64. The worst path goes from the sequencer of cluster 1 through the pin matrix to the
+level flip-flop of a pin, and most of it is routing. The timing model of nextpnr-xilinx is not a vendor sign-off and
+checks no hold times, hence the margin to 30 MHz. Every program gets the clock from `card.hz`.
 
 Differences from the chip: a level reaches a wire one clock (33 ns) later; the memories are block RAM; the host port
 comes from JTAG, not from pins; a `ui` pin with no wire on it reads 0.
@@ -56,7 +60,8 @@ as in `user/boards/acorn/load.md` and `boards/acorn/setup/rpi-5/pi-settings.md`:
 ```sh
 echo 1 | sudo tee /sys/bus/pci/devices/0001:01:00.0/remove
 sudo gpiodetect            # openFPGALoader opens gpiochip0: link it to the pinctrl-rp1 chip if it is another one
-openFPGALoader --cable libgpiod --pins 10:9:11:8 quartet-acorn-d40-s1.bit
+sha256sum quartet-acorn-d40-s3.bit      # the one above: the file has no CRC of its own for the FPGA to check
+openFPGALoader --cable libgpiod --pins 10:9:11:8 quartet-acorn-d40-s3.bit
 for p in 8 9 10 11; do sudo pinctrl set $p ip pd; done
 export PYTHONPATH=sw:sw/demo_board:fpga/acorn
 python3 fpga/acorn/acorn.py id
@@ -82,7 +87,7 @@ script for the Pi that is not written yet.
 
 ### T0: load and host port
 
-**Pass:** the loader ends with `done 1`; `acorn.py id` prints 30000000 Hz, ID `0x5112`, SIZE `0x0102`; `TIMEH:TIMEL`
+**Pass:** the SHA-256 of the file on the Pi is the one above; the loader ends with `done 1`; `acorn.py id` prints 30000000 Hz, ID `0x5112`, SIZE `0x0102`; `TIMEH:TIMEL`
 read twice, 10 s apart by the Pi's clock, gives 30 MHz within 0.5 %; 1,024 words of seed 100 written to the data memory
 of each cluster read back equal, and `HERR` stays 0. The time of that transfer is recorded (it gives the TCK that
 OpenOCD reaches; `top.sv` follows up to 1.5 MHz).
