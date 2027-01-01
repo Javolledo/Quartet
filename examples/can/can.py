@@ -20,6 +20,7 @@ JOIN, RECOVER = 2, 128              # GROUPS
 
 STRICT, NEED_ACK, K_ARBITRATION, K_RECEIVER = 0x10, 0x40, 0x8000, 0x28
 ONES = 0xFFFF
+ZEROS = isa.TXC_CRC | 5 - 1          # TXC of five dominant bits: the CRC register, which is 0 outside of a frame
 MAX_WAIT = 32767                    # clocks, for `sync`
 SYNC = 25                           # clocks from the start of a word to the `sync` of the program, at least
 START = 47                          # clocks from the deadline of the intermission to the shifter, at most
@@ -83,11 +84,11 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0",), h
     delimiter = _word(5, STRICT) + _word(3, STRICT) + [_intermission(3, bit)]
     lists = page + P_LISTS
     ring = [page + P_RING + SLOT_WORDS * i for i in range(SLOTS)]
-    # The times of a flag are measured from where the program is then, some 70 clocks after the error and 30 after a change.
+    # The times of a flag are measured from where the program is then, some 62 clocks after the error and 30 after a change.
     constants = [OFF, _listen(13), SEND, TRAILER, _listen(5), _listen(8), _listen(9), _listen(15), _listen(16),
                  bit - 16, 5 * bit + bit // 2 - 33, 8 * bit, 11 * bit,
-                 page + TEC, page + REC, page + P_LIST, lists, 10 * bit + bit // 2 - 12, lists + len(good + damaged), ONES,
-                 7 * bit + 23, 6 * bit + bit // 2 - 70]
+                 page + TEC, page + REC, page + P_LIST, lists, 10 * bit + bit // 2 - 12, lists + len(good + damaged), ZEROS,
+                 7 * bit + 23, 6 * bit + bit // 2 - 62]
     data = dict.fromkeys(range(256), 0)         # the whole page, because the host reads slots that were not filled up
     data.update({GROUPS: JOIN, HEAD: ring[0], TAIL: ring[-1]})
     data.update(enumerate(constants, CONSTANTS))

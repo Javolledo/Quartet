@@ -4,7 +4,7 @@
 # The numbers are what the Python driver of the example writes at 60 MHz, from its slowest rate to its fastest.
 
 = can/can.s
-# a bit has 60 to 2849 clocks: bit - 16, 5.5 bits - 33, 7 bits + 23, 6.5 bits - 70
+# a bit has 60 to 2849 clocks: bit - 16, 5.5 bits - 33, 7 bits + 23, 6.5 bits - 62
 ld r0, [BITS8] | r0 = 480..22792
 # after a loop with `bndue` the deadline is due, and these only move it on
 waitt r0 #1 | may be late
@@ -12,7 +12,7 @@ waitt r0 #3 | may be late
 ld r0, [BITS1] | r0 = 44..2833
 ld r0, [BITS5] | r0 = 297..15636
 ld r0, [BITS7] | r0 = 443..19966
-ld r0, [BITS6] | r0 = 320..18448
+ld r0, [BITS6] | r0 = 328..18456
 
 = i2c/controller.s
 ld r1, [A] | r1 = 8..260

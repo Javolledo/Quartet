@@ -19,6 +19,9 @@ BUS = "uio0"
 ERR, ERR2 = isa.sys_address("ERR"), isa.sys_address("ERR2")
 MODEL_ONLY = dict(skip=RTL)
 RATES = 1_000_000, 800_000, 500_000           # at 1 Mbit/s the program has 15 instructions for a bit, and then 18 and 30
+# A thread has one clock in four. The bits of a frame that the chip sends can start in any of them, and then the program sees each bit
+# up to three clocks later. That decides at the fastest rate.
+TURNS = ("rate", "turn"), [(RATES[0], 0), (RATES[0], 1), (RATES[0], 2), (RATES[0], 3), (RATES[1], 0), (RATES[2], 0)]
 
 
 def same(mine, other):
@@ -31,15 +34,16 @@ class Rig:
     """A chip with the controller, some nodes on the same wire and a checker that only listens."""
 
     def __init__(self, dut, rate=1_000_000, nodes=1, chip_ppm=0, node_ppm=(0, 0, 0), jitter=0.0, hz=60_000_000, wrong_hz=None,
-                 thread=0, pins=(BUS,)):
-        """With two pins the first one is the bus, as after a transceiver, and the second one goes to the transceiver."""
+                 thread=0, pins=(BUS,), turn=None):
+        """With two pins the first one is the bus, as after a transceiver, and the second one goes to the transceiver.
+        turn: the bit timer starts once more, so many clocks later."""
         self.chip = Chip(dut, {pin: i for i, pin in enumerate(pins)}, hz=hz, ppm=chip_ppm)
         self.rate, self.thread, self.jitter, self.pins = rate, thread, jitter, pins
         self.board = Board()
         self.port = can.add(self.board, threads=(thread,), rate=rate, hz=wrong_hz or hz, pins=pins)
         self.board.interrupts(events=3 << 2 * thread)
         self.timing = device.Timing(rate=rate)
-        self.node_ppm, self.count = node_ppm, nodes
+        self.node_ppm, self.count, self.turn, self.clock = node_ppm, nodes, turn, 1e9 / hz
 
     @property
     def bit(self):
@@ -56,6 +60,9 @@ class Rig:
         if len(self.pins) > 1:
             self.chip.spawn(self.transceiver())
         await self.chip.load(self.board, {self.thread: assemble_file(can.HERE / "can.s")})
+        if self.turn is not None:
+            await delay((self.turn + 1) * self.clock)
+            await self.chip.write(0, isa.lu_address(self.thread // 2, "DIV"), can.bit_time(1e9 / self.clock, self.rate)[1])
         await delay(40 * self.bit)       # until it takes part
         return self
 
@@ -443,9 +450,10 @@ async def overload(dut):
 
 
 @cocotb.test(**MODEL_ONLY)
-async def nobody_listens(dut):
+@cocotb.parametrize(TURNS)
+async def nobody_listens(dut, rate, turn):
     """Without acknowledge the frame is repeated. The error counter stops at 128, where the chip becomes error passive."""
-    async with Rig(dut) as rig:
+    async with Rig(dut, rate=rate, turn=turn) as rig:
         await rig.give(SAMPLES[0])
         for _ in range(60):
             await delay(50 * rig.bit)
@@ -621,10 +629,10 @@ async def shoot(rig, frame, *dominant):
 
 
 @cocotb.test(**MODEL_ONLY)
-@cocotb.parametrize(rate=RATES, extended=(False, True))
-async def spoiled_stuff_bits(dut, rate, extended):
+@cocotb.parametrize(TURNS, extended=(False, True))
+async def spoiled_stuff_bits(dut, rate, turn, extended):
     """Every recessive stuff bit that the chip sends is pulled down, also after the CRC. In the arbitration that costs nothing."""
-    async with Rig(dut, rate=rate) as rig:
+    async with Rig(dut, rate=rate, turn=turn) as rig:
         for frame in dict.fromkeys(frame for key, frame in field_endings(extended).items() if key[3] and not key[1]):
             wire, last = device.encode(frame)
             rtr = last if extended else last - 1 - ((last - 1) in stuff_bits(wire))     # for the standard `last` is the bit after it
@@ -640,10 +648,10 @@ async def spoiled_stuff_bits(dut, rate, extended):
 
 
 @cocotb.test(**MODEL_ONLY)
-@cocotb.parametrize(rate=RATES)
-async def spoiled_end(dut, rate):
+@cocotb.parametrize(TURNS)
+async def spoiled_end(dut, rate, turn):
     """Each bit after the CRC of a frame that the chip sends is pulled down. The flag comes in the next bit."""
-    async with Rig(dut, rate=rate) as rig:
+    async with Rig(dut, rate=rate, turn=turn) as rig:
         for frame in (SAMPLES[0], SAMPLES[5], *(frame for key, frame in crc_endings(False).items() if key[1])):
             end = len(device.encode(frame)[0]) - 10
             for at in (0, *range(2, 10)):                       # the CRC delimiter, and from the acknowledge delimiter on
@@ -738,14 +746,14 @@ async def after_long_flags(dut, rate, extra):
 
 
 @cocotb.test(**MODEL_ONLY)
-@cocotb.parametrize(rate=RATES)
-async def passive_sender(dut, rate):
+@cocotb.parametrize(TURNS)
+async def passive_sender(dut, rate, turn):
     """An error passive sender without an acknowledge keeps its counter, but only if nobody moves the wire in its flag. Any other error
     at the end of the frame costs 8, also if the acknowledge was there."""
     frame = SAMPLES[0]
     acknowledge = len(device.encode(frame)[0]) - 9
     none, one = range(0), range(acknowledge, acknowledge + 1)
-    async with Rig(dut, rate=rate) as rig:
+    async with Rig(dut, rate=rate, turn=turn) as rig:
         await rig.give(frame)
         while (await rig.host("status")).transmit_errors < 128:
             await delay(20 * rig.bit)

@@ -3,7 +3,8 @@
 ;
 ; At 1 Mbit/s and 60 MHz a bit is 15 instructions. "Within the bit" marks what has to be done before the next sample point:
 ; at most 13 instructions after the waite that saw the last one. That is what stops the rate at 60 clocks per bit.
-; The next waite has to come within 16, because the next bit can be an error too.
+; The next waite has to come within 17, because the next bit can be an error too. Then what it is late adds to the time of the
+; answer, so an error flag takes only 11.
 ;
 ; Where this is not the standard:
 ; - An edge more than a quarter of a bit away from its place is ignored, and one within it is corrected completely.
@@ -24,7 +25,7 @@
 .equ ERRORS, 6
 .equ LAST_ERROR, 7          ; what we were doing, see below
 .equ GROUPS, 8              ; groups of 11 recessive bits before we take part
-.equ FLAG, 9                ; an error flag: zeros, or ones when error passive
+.equ FLAG, 9                ; TXC of an error flag: see `flag`
 ; Written once by the host, from the clock and the bit rate
 .equ C_OFF, 10              ; values of CTRL
 .equ C_LISTEN, 11
@@ -45,7 +46,7 @@
 .equ P_LIST, 25
 .equ P_GOOD, 26
 .equ P_DELIMITER, 28
-.equ MINUS_1, 29
+.equ C_ZEROS, 29            ; TXC of 5 dominant bits
 .equ BITS7, 30              ; clocks
 .equ BITS6, 31
 ; LIST, 29 words from here on, and then
@@ -172,27 +173,27 @@ crc:    st    isr, LU.CTRL
 answer: st    osr, LU.TXD           ; its lowest bit, without tags: 0 is our acknowledge, and with a 1 somebody else may give it
         st    r4, LU.TXC            ; for the delimiter
         call  started
-        jmp   finish
+finish: ld    r1, [C_LISTEN]
+        jmp   ending
 
 ; The two dominant bits after the arbitration have started, and nobody took the last bit from us. So the bus is ours.
 won:    ld    r0, [C_SEND]
         st    r0, LU.CTRL
         ldi   osr, K_SENDER
         ld    r4, [BODY]
-        ld    r1, [C_TRAILER]
+        ld    r1, [C_LISTEN]        ; here, because between the next short words there is no time for it
         waitp LU.LINE3, 0           ; a stuff bit before the first of those two can be wrong, and `send` would see it too late
         call  check
 body:   call  send
         djnz  r4, body
-        st    r1, LU.CTRL           ; within the bit: no stuffing after the CRC
+        st    r1, LU.CTRL           ; within the bit: no stuffing after the CRC, and the search for the next start bit
         call  send                  ; and the acknowledge slot
         ldi   osr, K_ACK
 
 ; End of a frame, or of an error delimiter. The first word of the list has bits that must be recessive. In the second one a
 ; dominant bit is an overload flag. The last item is the time until the second bit of the intermission.
-finish: ld    r1, [C_LISTEN]        ; here, because after `send` there is no time for it
-        call  send
-        st    r1, LU.CTRL
+ending: call  send
+        st    r1, LU.CTRL           ; for a receiver. A sender has it already
         call  send
         ld    r1, [r2]
         sync  r1
@@ -206,7 +207,8 @@ finish: ld    r1, [C_LISTEN]        ; here, because after `send` there is no tim
 ; it waits for the idle bus or for the start of a flag or a frame, where nothing can be wrong before the sixth bit.
 settle: tsti  osr, IS_FRAME
         bz    settled
-        ld    r4, [MINUS_1]
+        ldi   r4, 0
+        addi  r4, -1
         call  count
         tsti  osr, IS_RECEIVER
         bz    sent
@@ -263,10 +265,8 @@ flag:   ld    r0, [C_OFF]
         st    r0, LU.CTRL
         ld    r0, [C_LISTEN]
         st    r0, LU.CTRL
-        addi  r3, 4                 ; 5 bits, with the tag
-        st    r3, LU.TXC
-        st    r1, LU.TXD
-        addi  r3, -4
+        st    r1, LU.TXC
+        st    r0, LU.TXD            ; five ones. With the CRC in their place they are zeros, because C_LISTEN clears it
         ld    r0, [BITS6]           ; from here, because the next TXE can be an old one, of a word that C_OFF dropped
         sync  r0
         ret
@@ -300,7 +300,7 @@ alone:  ld    r1, LU.STAT
         andi  osr, ROLE + ALONE
         jmp   level
 
-overload: ldi r1, 0
+overload: ld  r1, [C_ZEROS]
         call  flag
         jal   r1, settle            ; the frame before
 
@@ -364,8 +364,9 @@ state:  ld    r0, [TEC]
 low:    or    r0, r3
         cmpi  r0, 128
         bn    active
-        ldi   r3, 255
-active: st    r3, [FLAG]
-        andi  r3, PASSIVE
+        ldi   r3, PASSIVE
+active: ld    r0, [C_ZEROS]
+        sub   r0, r3                ; the tag in place of the CRC: five ones
+        st    r0, [FLAG]
         ret
 
