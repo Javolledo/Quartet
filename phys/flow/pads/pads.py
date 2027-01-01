@@ -230,6 +230,7 @@ def main():
     parser.add_argument("--ff-um", type=float, default=0.175, help="capacitance of the top wires: guess")
     parser.add_argument("--ohm-um", type=float, default=0.8, help="resistance of the top wires: guess")
     parser.add_argument("--load", type=int, nargs="+", default=[15, 30, 40], help="pF on an output")
+    parser.add_argument("--pins", action="store_true", help="also ui0 to ui7 one by one, in the nearest and the farthest tile")
     args = parser.parse_args()
     folder = args.folder.resolve()
     (folder / "work").mkdir(exist_ok=True)
@@ -240,6 +241,12 @@ def main():
     print(f"{'':20}" + "".join(f"{corner:>14}" for corner in CORNERS))
     for key in table["slow"]:
         print(f"{key:20}" + "".join(f"{f'{min(t[key]):.1f}-{max(t[key]):.1f}':>14}" for t in table.values()))
+    if args.pins:
+        print("\nui0 to ui7, rising edge / falling edge. In one tile only the difference between two pins counts")
+        for corner, times in table.items():
+            for place, way in enumerate(("nearest", "farthest")):
+                rise, fall = (times["input"][2 * len(UI) * edge + place:2 * len(UI) * (edge + 1):2] for edge in range(2))
+                print(f"{corner + ', ' + way:20}" + "  ".join(f"{r:.2f}/{f:.2f}" for r, f in zip(rise, fall)))
 
 
 if __name__ == "__main__":

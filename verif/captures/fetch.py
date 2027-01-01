@@ -43,6 +43,7 @@ SUBSET = ("hello_world_8n1_115200", "hello_world_7e1_115200", "uart/errors/glitc
           "24aa025uid_bytewrite128_6ms_delay", "usb_led_eeprom_and_sensor_snippet",
           "ir/sirc/sirc-2", "caliper55.55mm", "am2302_1mhz_3samples", "am2301_24mhz", "lan8720a_read_write_read",
           "cmd55_r1_acmd51_r1", "flash_prog/sample1:entry", "maplin_l95ar_three_a", "em4100_01092ade55_keyfob",
+          "0x02_32bytes:listen", "152bit_spi:listen", "2ch-32bit-8khz",
           "midi_idle:midi", "flexray_2s16_1d2_one_cycle", "sle4442_atr", "blaupunkt-enter-wrong-code2")
 
 
@@ -132,7 +133,7 @@ def frame_counter(case, names, rate):
                 until[0] = at + busy
                 return True
         return starts
-    if case.protocol in ("spi", "tap"):
+    if case.protocol in ("spi", "tap", "listen"):
         cs = 1 << names.index(case.channels["cs"])
         return lambda at, old, new: bool(old & cs and not new & cs)
     if case.protocol == "i2c":                              # a START: SDA falls while SCL stays high
@@ -316,6 +317,11 @@ def expect_spi(case, run, rate):
     return result
 
 
+def expect_i2s(case, run, rate):
+    rows = run("i2s:sck=0:ws=1:sd=2", "i2s=left:right")
+    return dict(items=[[text.split()[0], int(text.split()[-1], 16)] for _, _, text in rows], at=[start for start, _, _ in rows])
+
+
 def expect_i2c(case, run, rate):
     names = list(case.channels)
     rows = run(f"i2c:sda={names.index('sda')}:scl={names.index('scl')}",
@@ -343,8 +349,8 @@ def expect_i2c(case, run, rate):
     return dict(transfers=transfers)
 
 
-EXPECT = dict(uart=expect_uart, can=expect_can, ps2=expect_ps2, lin=expect_lin, spi=expect_spi, tap=expect_spi, i2c=expect_i2c,
-              **witness.EXPECT)
+EXPECT = dict(uart=expect_uart, can=expect_can, ps2=expect_ps2, lin=expect_lin, spi=expect_spi, tap=expect_spi, listen=expect_spi,
+              i2s=expect_i2s, i2c=expect_i2c, **witness.EXPECT)
 
 
 def prepare(case, digests):

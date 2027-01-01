@@ -25,16 +25,32 @@ OTHER = "no program of ours that only listens"
 
 # Captures that are played a second time, with another program: {the protocol of those cases: its name in the table}
 AGAIN = dict(tap="SPI tap", midi="MIDI", dmx_lamp="DMX512 lamp", nmea="NMEA 0183", modbus="Modbus RTU", max72xx="MAX7219",
-             em4305="EM4305")
+             em4305="EM4305", listen="SPI listen")
 
 # Flash captures that examples/spi_tap can follow: one data line, 8.8 MHz at most, 4 samples per bit. The tap is in the
 # wire of MISO. The mode is 0: the clock is low when the select falls
 TAPPED = ("spi/spiflash/adesto_at25sf041/adesto_at25sf041.sr",
           "spi/spiflash/adesto_at45db161e/adesto_at45db161e_basic.sr")
 
+# Probes of the captures with a clock that is too fast for the target, and that examples/external_clock can follow:
+# {part of the path: (select, clock, MOSI, MISO)}
+LISTENED = {"/enc28j60/": ("CS", "CLK", "MOSI", "MISO"), "/max3420e/": ("CS#", "CLK", "MOSI", "MISO"),
+            "/wordwidths/": ("CS#", "CLK", "MOSI", "MISO"),
+            "/adesto_at25sf041/": ("cs", "clk", "mosi", "miso"), "/fidelix_fm25q32/cmd/": ("CS#", "CLK", "MOSI", "MISO")}
+
 
 def again(path):
     """The cases of a capture with a second program."""
+    first = classify(path)[1]
+    if first == FAST and "/9bit_spi" not in path:               # there the select never moves
+        probes = next(probes for part, probes in LISTENED.items() if part in path)
+        extra = [Case(f"{path[:-3]}:listen", path, "listen", dict(zip(("cs", "sck", "mosi", "miso"), probes)),
+                      dict(mode=0, frames=5000))]
+        return extra + more(path)
+    return more(path)
+
+
+def more(path):
     def case(protocol, channels, **settings):
         return [Case(f"{path[:-3]}:{protocol}", path, protocol, channels, settings)]
     if path in TAPPED:
@@ -395,6 +411,11 @@ def classify(path):
         return "I2C", _i2c(path)
     if top == "onewire":
         return "1-Wire", "the chip is the controller, it does not listen"
+    if path == "i2s/2ch-32bit-8khz/2ch-32bit-8khz.sr":
+        probes = dict(sck="CLOCK", ws="FRAME", sd="DATA")
+        return "I2S", [Case(path[:-3], path, "i2s", probes, dict(seconds=0.03))]
+    if top == "i2s":
+        return "I2S", "no sample rate in the file"
     if top == "usb":
         return "USB", "the chip is a device that has to answer"
     if top in NEW:

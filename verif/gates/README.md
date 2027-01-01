@@ -55,6 +55,28 @@ What it does not say:
 - That a cell does what its `.lib` says, or what is inside the memory.
 - That Yosys reads the RTL as the standard says. Synthesis uses the same reader, so both would be wrong; the simulators are others.
 
+## external_clock
+
+Not run yet. [These programs](../../examples/external_clock/README.md) read a clock of up to 25 MHz from outside, and their limits leave 0.3 ns for the flip-flop and for the
+difference between two inputs inside the tile. Only the netlist with delays can say if that is enough. In both corners:
+
+```sh
+python verif/gates/cases.py --layout DIR --case external_clock --corner slow --corner fast -j 4
+```
+
+| Test | What it shows | Left, ns |
+|---|---|---|
+| `i2s_receive`, `spi_listen` (two corners of the clocks each) | 25 MHz, equal halves | 2.8 |
+| | 25 MHz, halves of 45 % | 0.8 |
+| | 25 MHz, 49 %, each edge up to 1 ns early or late | 0.4 |
+| `i2s_clock`, `spi_clock` (four each) | 23.1, 25.7, 17.9 and 20.0 MHz at the limit of the count. 3 % more has to fail | 0.3 |
+| `data_window` | Hold of 17.5 ns and set-up of 2 ns. 16 and 1 have to fail | 0.3 |
+| `gaps` | Transfers close together: two threads and the line unit, no delay | |
+
+The test adds the pads. If a rate that has to work fails only here, the tile delays `ui3` more than `ui4` to `ui6`, or its rise more than its fall: compare them in the SDF, from the port to
+the first flip-flop, and move the clock to another pin or lower the rate in the README. A rate that has to fail and works is no problem of the chip: the count is too careful. The
+synchronisers have no timing checks, so metastability is not in it. `spi_stream` is not in the list: its test already adds 7 ns for the outputs of the tile.
+
 ## Results on the layout `i5`
 
 Two clusters, `src/` of d64713c, programs of dbfd946: `cases.py` (slow and fast: every example but `any`, the self-test of `sw/demo_board`, `test/`), `sdf.py` (all annotated), `netlist.py` (passes), `pads.py`. 72 simulations: **no setup, hold, recovery or width violation**. 79 of 86 tests pass. The other 7:

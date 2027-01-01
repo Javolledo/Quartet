@@ -37,6 +37,8 @@ The wires of their top level are a guess (length from the layout), and the pad t
 | Output, tile to pin | 10.3 to 15.2 | 6.5 to 11.1 | 4.7 to 8.5 |
 | Output enable, on and off | 6.7 to 13.7 | 4.4 to 9.7 | 3.2 to 7.4 |
 
+Between two input pins of one tile the difference is at most 1.5 ns, or 3.0 with the worst of the guesses, and a rising edge comes 0.1 to 0.5 ns later than a falling one.
+
 Our pages use 6.5 in and 15.5 out. [How to repeat it](../phys/flow/pads/README.md). Sources:
 [PDK](https://github.com/IHP-GmbH/IHP-Open-PDK/tree/main/ihp-sg13cmos5l/libs.ref), [multiplexer](https://github.com/TinyTapeout/tt-multiplexer/tree/ihp-sg13cmos5l), [shuttle](https://github.com/TinyTapeout/tinytapeout-ihp-27a).
 

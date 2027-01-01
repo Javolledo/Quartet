@@ -20,11 +20,12 @@ from tools import Line, Poll, clean, compare, errors, record, times
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 sys.path += [str(EXAMPLES / name) for name in ("pulse_family", "coded_family", "ir_rc5", "mdio", "avr_pdi", "dcf77",
-                                               "xy2_100", "sdcard_sd")]
+                                               "xy2_100", "sdcard_sd", "external_clock")]
 
 import avr_pdi                                                              # noqa: E402
 import coded_family as coded                                               # noqa: E402
 import dcf77                                                                # noqa: E402
+import external_clock as external                                          # noqa: E402
 import ir_rc5                                                               # noqa: E402
 import mdio                                                                 # noqa: E402
 import pulse_family as pulse                                                # noqa: E402
@@ -547,6 +548,81 @@ async def play_sd(dut, case, data):
                                   gap_ms=1, poll_ms=0.5, open_drain=True, watch=watch, what="commands [index, argument]",
                                   expected=asked)
     return differences, len(items)
+
+
+def pieces(data, words, selects):
+    """The capture in parts that fit in one capture of the listener, cut where a select begins: [data]. The select is bit 0 and
+    the clock bit 1."""
+    parts, part, previous = [], [], data["first"]           # a part: the edges from the fall of a select to the next one
+    for at, levels in data["edges"]:
+        if previous & 1 and not levels & 1:
+            parts.append(part)
+            part = []
+        part.append((at, levels))
+        previous = levels
+    parts.append(part)
+    result, edges, first, begin, full, count, last = [], [], data["first"], 0, 0, 0, data["first"]
+    for part in parts:
+        bits = sum(levels & 2 and not before & 2 and not levels & 1 for (_, levels), (_, before) in zip(part[1:], part))
+        if edges and part and (full + bits // 8 + 4 > words or count == selects):
+            result.append(dict(data, first=first, edges=edges, samples=part[0][0] - 1 - begin))
+            edges, first, begin, full, count = [], last, part[0][0] - 1, 0, 0
+        edges += [[at - begin, levels] for at, levels in part]
+        full, count, last = full + bits // 8, count + 1, part[-1][1] if part else last
+    return [*result, dict(data, first=first, edges=edges, samples=data["samples"] - begin)]
+
+
+async def play_listen(dut, case, data):
+    """SPI listen: both lines, in as many captures of the chip as the recording needs. Of a transfer that is longer than the
+    memory, its first bytes. Selects without a whole byte do not count, as in sigrok."""
+    words, wanted = 512, data["expected"]
+    pins = [external.LISTEN_PINS[name] for name in case.channels]
+    got = []
+    async with Chip(dut, {pin: i for i, pin in enumerate(pins)}) as chip:
+        clean(chip)
+        board = Board()
+        external.add_listener(board, words=words)
+        Playback(chip, data, pins).idle(data["first"] | 1)
+        await chip.load(board)
+        for piece in pieces(data, words, external.LIST_ROOM):
+            wires = Playback(chip, piece, pins, gap_ns=20_000)
+            wires.idle(piece["first"] | 1)
+            await chip.host(lambda link: external.Listener(link).start())
+            await delay(2000)
+            await wires.run()
+            chip.wire(pins[0], 0).drive(1)                  # a recording can end inside a transfer
+            await delay(1500)
+            got += await chip.host(lambda link: external.Listener(link).transfers(rest=True))
+        differences = await errors(chip)
+    got = [one for one in got if one.mosi]
+    for name, lines in (("MOSI", wanted["transfers"]), ("MISO", wanted.get("replies"))):
+        if lines is not None:
+            differences += compare(name, [list(getattr(one, name.lower())) for one in got], [line[:words] for line in lines],
+                                   times(data, wanted["at"]))
+    return differences, len(got)
+
+
+async def play_i2s(dut, case, data):
+    """I2S receive: one capture, as long as the memory allows. The first frames of the recording show the chip its place."""
+    pins = [external.I2S_PINS[name] for name in case.channels]
+    async with Chip(dut, {pin: i for i, pin in enumerate(pins)}) as chip:
+        clean(chip)
+        wires = Playback(chip, data, pins)
+        wires.idle()
+        board = Board()
+        external.add_i2s(board, words=896, where=0x080)
+        await chip.load(board)
+        await chip.host(lambda link: external.Capture(link).start())
+        await delay(2000)
+        await wires.run()
+        done = await chip.host(lambda link: external.Capture(link).done())
+        words = await chip.host(lambda link: external.Capture(link).words()) if done else []
+        got = [[side, high << 16 | low] for side, high, low in zip(("Left", "Right") * len(words), words[::2], words[1::2])]
+        items = data["expected"]["items"]
+        skip = next((k for k in range(1, 6) if items[k:k + 8] == got[:8]), 1)
+        differences = compare("words", got, items[skip:skip + 448], times(data, data["expected"]["at"][skip:]))
+        differences += await errors(chip)
+    return differences, len(got)
 
 
 PLAY = {name[5:]: function for name, function in list(globals().items()) if name.startswith("play_")}

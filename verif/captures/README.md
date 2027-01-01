@@ -24,8 +24,10 @@ Results of 2027-01-01.
 | CAN | 16 | 6 | 6 | 0 | 8 FD, 2 undersampled |
 | PS/2 | 2 | 2 | 1 | 1 | |
 | SPI target | 158 | 39 | 39 | 0 | 22 fast, 28 mode, 29 undersampled, 25 select, 15 other |
+| SPI listen (the 22 fast ones, again) | 22 | 20 | 20 | 0 | 1 without a transfer, 1 without a select |
 | SPI tap (flash, again) | 29 | 2 | 2 | 0 | 10 fast, 12 undersampled, 5 multi-line |
 | I2C | 147 | 139 | 123 | 16 | 3 undersampled, 2 too large, 1 analog, 1 no rate, 1 mute |
+| I2S | 2 | 1 | 1 | 0 | 1 no rate |
 | AM2302, AM2301, DHT11 | 30 | 24 | 24 | 0 | 6 without an answer |
 | EM4100 | 16 | 16 | 15 | 1 | |
 | T55xx; again as EM4305, equal | 2 | 2 | 1 | 1 | |
@@ -44,6 +46,9 @@ Results of 2027-01-01.
 | MIDI, DMX512 lamp, Modbus, NMEA, MAX7219 (again) | 30 | 30 | 30 | 0 | |
 | ST7735, SDQ, AUD | 7 | 0 | | | 4 undersampled, 2 another kind, 1 fast |
 | USB, 1-Wire | 44 | 0 | | | left out |
-| Others | 230 | 0 | | | no listener |
+| Others | 228 | 0 | | | no listener |
+
+SPI listen: [external_clock](../../examples/external_clock/README.md) plays all transfers, 6,429, in captures of 512 bytes. Of the four longer ones only the first 512 count.
+I2S: the first 224 frames. On the RTL: 15 of these 20, not the five of the MAX3420E nor the one of I2S.
 
 USB and 1-Wire are left out: a recorded partner cannot react to packets or pulses other than the ones it answered.

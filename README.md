@@ -46,6 +46,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [SPI](examples/spi_target) | A sensor with 64 registers | 5 MHz | 1, 1, 16 |
 | [SPI](examples/spi_flash) | The boot flash of a microcontroller, 1,024 bytes | 5 MHz, fast read 5.9 MHz | 1, 1, 15 |
 | [SPI](examples/spi_tap) | In the middle of the wire between a controller and its flash: changes bytes on the fly, keeps a log, and gives a trigger in an exact clock | 4.2 MHz, or 6 when it only listens | 2, 1, 16 |
+| [SPI, and I2S receive, with a fast clock](examples/external_clock) | Listens to both data lines of a bus, or receives I2S. A capture of up to 512 or 896 words, not a flow | 25 MHz with equal halves of the clock, 17.9 with 35 % and 1 ns of jitter | 2 or 1, 1, 7 or 5 |
 | [NES gamepad, SSI encoder, AD7920, MAX7219, SD card in SPI mode, EDID, MCP23008, SMBus](examples/bus_family) | Each of these devices, and the one that talks to it. The first four are one program with other tables | 83 kHz to 4 MHz. EDID and MCP23008 400 kbit/s, SMBus 100 | 1 or 2, 1 or 0, 7 |
 | [Microwire, SLE4442, TLC5620, ST7735, TDM, SDA2506, AC'97, Maple, FlexRay, AUD](examples/clocked_family) | Both ends of each, but AC'97 only as the controller. FlexRay: coding and frame, no cycle | 50 kHz to 15 MHz. FlexRay 10 Mbit/s, AC'97 12.288 MHz | 1, 1 or 0, 5 to 16 |
 | [I2C](examples/i2c) | Controller, with stretching, lost arbitration and a memory driver | Modes of 100 kbit/s, 400 kbit/s and 1 Mbit/s: 99, 395 and 883 with the slowest pull-ups | 1, 0, 0 |
