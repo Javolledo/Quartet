@@ -56,9 +56,9 @@ jobs:
           mkdir -p build/ihp
           curl -sSfL -o build/ihp/sg13cmos5l_stdcell_typ_1p20V_25C.lib "https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/$version/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/lib/sg13cmos5l_stdcell_typ_1p20V_25C.lib"
       - name: Proof for every register, memory pin and output
-        run: IHP_LIB=build/ihp python3 verif/gates/equal.py --netlist build/official/tt_submission/tt_um_quartet.v
+        run: IHP_LIB=build/ihp python3 verif/gates/equal.py --netlist build/official/tt_submission/tt_um_javolledo_quartet.v
       - name: Planted errors are noticed
-        run: IHP_LIB=build/ihp python3 verif/gates/equal.py --netlist build/official/tt_submission/tt_um_quartet.v --broken 200
+        run: IHP_LIB=build/ihp python3 verif/gates/equal.py --netlist build/official/tt_submission/tt_um_javolledo_quartet.v --broken 200
 
   viewer:
     needs: gds

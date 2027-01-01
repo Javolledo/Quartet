@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
-TOP = "tt_um_quartet"
+TOP = "tt_um_javolledo_quartet"
 LATCH = "sg13cmos5l_dlhrq_1"
 MACRO = "RM_IHPSG13_1P_1024x16_c2_bm_bist"
 CELLS = f"""(* blackbox *) module {LATCH} (input D, GATE, RESET_B, output Q); endmodule
@@ -30,7 +30,7 @@ FIRST, SECOND, RESET = "u_input_sync.pin_q1", "u_input_sync.pin_q2", "u_reset_sy
 
 # Rule, file, text, what replaces it
 BROKEN = [
-    ("S-04", "tt_um_quartet.sv", ".host_mosi_i(pin_sync[2])", ".host_mosi_i(pin_raw[2])"),
+    ("S-04", "tt_um_javolledo_quartet.sv", ".host_mosi_i(pin_sync[2])", ".host_mosi_i(pin_raw[2])"),
     ("S-04", "input_sync.sv", "assign level_o = pin_q2;", "assign level_o = pin_q2 | pin_q1;"),
     ("S-05", "pins.sv", "assign level_o   = level_q;", "assign level_o   = level_next;"),
     ("S-05", "host_regs.sv", "assign irq_o = irq_q;", "assign irq_o = irq_q && !herr_q;"),
@@ -180,7 +180,7 @@ def broken(case):
         path = src / name
         text = path.read_text()
         if rule == "C-03":                         # one block with the reset pin itself
-            path, old, new = src / "tt_um_quartet.sv", ".rst_n(rst_sync_n),", ".rst_n(rst_n),"
+            path, old, new = src / "tt_um_javolledo_quartet.sv", ".rst_n(rst_sync_n),", ".rst_n(rst_n),"
             text = path.read_text()
         assert text.count(old) == 1, (name, old)
         path.write_text(text.replace(old, new))

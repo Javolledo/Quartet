@@ -16,7 +16,7 @@ for name in (src/'files.f').read_text().splitlines():
     edits = []
     reset = False
     for i, line in enumerate(lines):
-        if name in ('quartet_pkg.sv','reset_sync.sv','input_sync.sv','tt_um_quartet.sv'):
+        if name in ('quartet_pkg.sv','reset_sync.sv','input_sync.sv','tt_um_javolledo_quartet.sv'):
             continue
         if 'if (!rst_n) begin' in line:
             reset = True

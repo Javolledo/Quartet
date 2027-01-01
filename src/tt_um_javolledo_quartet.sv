@@ -1,10 +1,10 @@
 // ----------------------------------------------------------------------------
-// Module    : tt_um_quartet
+// Module    : tt_um_javolledo_quartet
 // Purpose   : pins of the Tiny Tapeout tile: reset and input synchronisers, and one instance of the core.
 // Interface : fixed by Tiny Tapeout. The use of each pin is in docs/spec.md, sections 11 and 12.
 // Latency   : inputs, two clocks.
 // ----------------------------------------------------------------------------
-module tt_um_quartet #(
+module tt_um_javolledo_quartet #(
    parameter int unsigned N_CLUSTER = 1            // 1 or 2
 ) (
    input  logic [7:0] ui_in,

@@ -15,7 +15,7 @@ from build import HERE, BUILD, native, fabric, logic
 
 ROOT = HERE.parents[1]
 DEV = HERE.parent / "devices"
-TOP = ROOT / "src/tt_um_quartet.sv"
+TOP = ROOT / "src/tt_um_javolledo_quartet.sv"
 SIM = os.environ.get("SIM", "icarus")
 
 

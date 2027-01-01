@@ -21,7 +21,7 @@ def synthesise(out):
     script.write_text("\n".join([
         f"read_liberty -lib {lib}",
         f"read_verilog -sv -DSRAM_MACRO -DCFG_LATCH {' '.join(files)} {(src / 'sram_bb.v').as_posix()}",
-        "synth -flatten -top tt_um_quartet",
+        "synth -flatten -top tt_um_javolledo_quartet",
         f"dfflibmap -liberty {lib}",
         f"abc -liberty {lib}",
         "hilomap -hicell sg13cmos5l_tiehi L_HI -locell sg13cmos5l_tielo L_LO",
@@ -43,7 +43,7 @@ def main():
     parser.add_argument("--netlist", type=Path)
     args = parser.parse_args()
     need("vsim", "iverilog", "yosys")
-    netlist = args.netlist.resolve() if args.netlist else OUT / "netlist/tt_um_quartet.v"
+    netlist = args.netlist.resolve() if args.netlist else OUT / "netlist/tt_um_javolledo_quartet.v"
     if not args.netlist:
         synthesise(netlist)
     print("flip-flops %d, latches %d, SRAM macros %d" % census(netlist), flush=True)

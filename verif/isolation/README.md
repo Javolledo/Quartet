@@ -2,7 +2,7 @@
 
 Whatever the other groups do, the threads, line units, memory blocks and pins of group g are the same in every clock.
 
-Two copies of `tt_um_quartet` share clock, reset and protocol pins. The group, its cluster and the configuration are symbolic, and everything of the others
+Two copies of `tt_um_javolledo_quartet` share clock, reset and protocol pins. The group, its cluster and the configuration are symbolic, and everything of the others
 is free in each copy. `isolation.py` gives every flip-flop an owner and stops if one has none. If all of g is equal in one clock, SAT shows that it is
 equal in the next. It is equal after reset. A chip loaded by its host and then copied is equal to itself, so any finished load is a valid start.
 

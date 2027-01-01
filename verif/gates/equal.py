@@ -25,7 +25,7 @@ from pathlib import Path
 from aig import ALL, WIDTH, Aig, also_never, never
 
 ROOT = Path(__file__).resolve().parents[2]
-TOP, MACRO = "tt_um_quartet", "RM_IHPSG13_"
+TOP, MACRO = "tt_um_javolledo_quartet", "RM_IHPSG13_"
 LIBRARY = "sg13cmos5l_stdcell_typ_1p20V_25C.lib"
 STATE = re.compile(r"\$_(DFF|DLATCH)_([PN])(?:([PN])([01]))?_")      # kind, edge or level, level of the reset, value of the reset
 CODES = 256                                      # largest table of codes of the state machines
