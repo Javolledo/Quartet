@@ -8,6 +8,7 @@ run in the container of verif/sigrok (docker build -t quartet-sigrok verif/sigro
 comes from code of ours. The captures are untrusted data: they are only read as a zip with a text and bytes.
 """
 from argparse import ArgumentParser
+from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 import configparser
 import hashlib
@@ -21,6 +22,7 @@ import urllib.request
 import zipfile
 
 import catalogue
+import witness
 
 HERE = Path(__file__).resolve().parent
 BUILD = HERE / "sim_build"
@@ -38,7 +40,10 @@ SUBSET = ("hello_world_8n1_115200", "hello_world_7e1_115200", "uart/errors/glitc
           "spi/adf4351/set-4000mhz", "spi/max7219/max7219_4x",
           "at45db161e_basic:tap", "at25sf041:tap",
           "ad5258_read_32_write_63_read_63", "24aa025uid_seqrndread8_pagewrite8", "wii_nunchuk_init_reg_3xdata",
-          "24aa025uid_bytewrite128_6ms_delay", "usb_led_eeprom_and_sensor_snippet")
+          "24aa025uid_bytewrite128_6ms_delay", "usb_led_eeprom_and_sensor_snippet",
+          "ir/sirc/sirc-2", "caliper55.55mm", "am2302_1mhz_3samples", "am2301_24mhz", "lan8720a_read_write_read",
+          "cmd55_r1_acmd51_r1", "flash_prog/sample1:entry", "maplin_l95ar_three_a", "em4100_01092ade55_keyfob",
+          "midi_idle:midi", "flexray_2s16_1d2_one_cycle", "sle4442_atr", "blaupunkt-enter-wrong-code2")
 
 
 def select(wanted):
@@ -91,13 +96,22 @@ class Capture:
         chunks = [n for n in self.zip.namelist() if re.fullmatch(r"logic-1(-\d+)?", n)]
         self.chunks = sorted(chunks, key=lambda n: int(n.split("-")[2]) if n.count("-") > 1 else 0)
 
-    def samples(self, names):
-        """Bytes per chunk of the file, with the wire names[i] in bit i."""
-        bits = [self.probes[name] for name in names]
+    def parts(self, every):
+        """The bytes of the samples, chunk by chunk. every: only one sample of so many, for hours of a slow signal."""
         for chunk in self.chunks:
-            if self.zip.getinfo(chunk).file_size > MAX_CHUNK:
-                raise ValueError("chunk too large")
-            data = self.zip.read(chunk)
+            if every == 1:
+                if self.zip.getinfo(chunk).file_size > MAX_CHUNK:
+                    raise ValueError("chunk too large")
+                yield self.zip.read(chunk)
+                continue
+            with self.zip.open(chunk) as file:
+                while data := file.read(every * self.unit << 16):
+                    yield b"".join(data[i:i + self.unit] for i in range(0, len(data), every * self.unit))
+
+    def samples(self, names, every=1):
+        """Bytes per part of the file, with the wire names[i] in bit i."""
+        bits = [self.probes[name] for name in names]
+        for data in self.parts(every):
             count = len(data) // self.unit
             word = 0
             for i, bit in enumerate(bits):
@@ -108,7 +122,7 @@ class Capture:
 
 def frame_counter(case, names, rate):
     """Function of (sample, levels before, levels after) that says when a frame begins. To cut long captures."""
-    if case.protocol == "uart":
+    if "fmt" in case.settings:
         data, parity = int(case.settings["fmt"][0]), case.settings["fmt"][1] != "n"
         busy = (0.9 + data + parity) * rate / case.settings["baud"]
         until = [0]
@@ -133,21 +147,40 @@ def frame_counter(case, names, rate):
             elif old & 1:
                 return since[0] is None or at - since[0] >= gap
         return starts
+    if case.protocol == "led":                              # a picture: the line goes up after 50 us or more
+        fell = [None]
+
+        def starts(at, old, new):
+            if not new & 1:
+                fell[0] = at
+            elif fell[0] is None or at - fell[0] > 50e-6 * rate:
+                return True
+        return starts
     return None
 
 
 def read(case, path):
     """(rate, samples as one byte each, first levels, [(sample, levels)]) of the wires of the case, cut."""
     capture = Capture(path)
-    capture.rate = case.settings.get("samplerate", capture.rate)
+    every = case.settings.get("every", 1)
+    capture.rate = case.settings.get("samplerate", capture.rate) // every
     names = list(case.channels.values())
     starts = frame_counter(case, names, capture.rate)
+    limit, last_sample = case.settings.get("frames", FRAMES), round(case.settings.get("seconds", 1e9) * capture.rate)
+    begin = round(case.settings.get("begin", 0) * capture.rate)     # before it the wires rest, so the times stay right
     data, edges, frames = bytearray(), [], 0
     first = last = None
-    for chunk in capture.samples(names):
+    for chunk in capture.samples(names, every):
         offset = len(data)
+        chunk = chunk[:max(0, last_sample + 1 - offset)]
         if not chunk:
             continue
+        if offset < begin:
+            rest = min(begin - offset, len(chunk))
+            chunk = chunk[rest - 1:rest] * rest + chunk[rest:]
+            first = last = chunk[0]
+            data[:] = chunk[:1] * offset
+            edges.clear()
         if first is None:
             first = last = chunk[0]
         before = int.from_bytes(bytes((last,)) + chunk[:-1], "little")
@@ -157,19 +190,22 @@ def read(case, path):
             at, value = offset + match.start(), chunk[match.start()]
             if starts and starts(at, last, value):
                 frames += 1
-                if frames > FRAMES:
+                if frames > limit:
                     return capture.rate, data[:at], first, edges, True
             edges.append((at, value))
             last = value
             if len(edges) > MAX_EDGES:
                 raise ValueError("too many edges")
+        if len(data) > last_sample:
+            return capture.rate, data[:last_sample], first, edges[:bisect_left(edges, (last_sample, 0))], True
     return capture.rate, data, first, edges, False
 
 
 def sigrok(binary, rate, channels, decoders, annotations):
     """[(first sample, last sample, text)] of sigrok-cli over a file of one byte per sample."""
     command = ["docker", "run", "--rm", "--network", "none", "-v", f"{binary.parent}:/w:ro", "quartet-sigrok",
-               "-i", f"/w/{binary.name}", "-I", f"binary:numchannels={channels}:samplerate={rate}",
+               "-i", f"/w/{binary.name}", *(() if binary.suffix == ".sr" else
+                                            ("-I", f"binary:numchannels={channels}:samplerate={rate}")),
                "-P", decoders, "-A", annotations, "--protocol-decoder-samplenum"]
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode or "Error" in result.stderr:
@@ -307,21 +343,36 @@ def expect_i2c(case, run, rate):
     return dict(transfers=transfers)
 
 
-EXPECT = dict(uart=expect_uart, can=expect_can, ps2=expect_ps2, lin=expect_lin, spi=expect_spi, tap=expect_spi, i2c=expect_i2c)
+EXPECT = dict(uart=expect_uart, can=expect_can, ps2=expect_ps2, lin=expect_lin, spi=expect_spi, tap=expect_spi, i2c=expect_i2c,
+              **witness.EXPECT)
 
 
 def prepare(case, digests):
-    file = download(case.path, digests[case.path])
-    rate, data, first, edges, cut = read(case, file)
+    rate, data, first, edges, cut = read(case, download(case.path, digests[case.path]))
+    if "after" in case.settings:                            # another capture of the same wires goes before
+        _, start, level, before, _ = read(case, download(case.settings["after"], digests[case.settings["after"]]))
+        edges = [*before, (len(start), first), *((len(start) + at, value) for at, value in edges)]
+        data, first = start + data, level
     name = stem(case)
-    binary = CASES / (name + ".bin")
-    binary.write_bytes(data)
+    binary = CASES / (name + (".sr" if case.protocol == "swim" else ".bin"))
     try:
-        def run(decoders, annotations):
-            return sigrok(binary, rate, len(case.channels), decoders, annotations)
+        def run(decoders, annotations, begin=0, end=None):
+            """What sigrok reads in the capture, or only from one sample to another."""
+            if binary.suffix == ".sr":                      # this decoder wants the rate before the first sample
+                probes = "".join(f"probe{i + 1}={i}\n" for i in range(len(case.channels)))
+                with zipfile.ZipFile(binary, "w", zipfile.ZIP_DEFLATED) as file:
+                    file.writestr("version", "2")
+                    file.writestr("metadata", "[device 1]\ncapturefile=logic-1\nunitsize=1\n"
+                                  f"total probes={len(case.channels)}\nsamplerate={rate} Hz\n{probes}")
+                    file.writestr("logic-1-1", bytes(data[begin:end]))
+            else:
+                binary.write_bytes(data[begin:end])
+            rows = sigrok(binary, rate, len(case.channels), decoders, annotations)
+            return [(begin + start, begin + stop, text) for start, stop, text in rows]
+        run.edges = edges
         expected = EXPECT[case.protocol](case, run, rate)
     finally:
-        binary.unlink()
+        binary.unlink(missing_ok=True)
     result = dict(rate=rate, samples=len(data), cut=cut, first=first, edges=edges, expected=expected)
     if case.protocol == "i2c":                              # the speed that a user would set, from the faster periods
         scl = 1 << list(case.channels).index("scl")
@@ -350,7 +401,7 @@ def main():
             print(f"FAILED {case.name}: {error}", flush=True)
             return False
         expected = result["expected"]
-        count = len(next(v for k, v in expected.items() if k in ("frames", "codes", "transfers")))
+        count = len(next(v for k, v in expected.items() if k in ("frames", "codes", "transfers", "items")))
         print(f"{case.name}: {len(result['edges'])} edges, sigrok reads {count}" + (", cut" if result["cut"] else ""),
               flush=True)
         return True

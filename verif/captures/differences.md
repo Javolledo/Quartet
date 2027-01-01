@@ -43,6 +43,43 @@ with 1.3 us low pass.
 1.66 times the nominal time. LIN 2.2A, 2.3.2, leaves that maximum to the tools that test a network: nodes do not check
 it, and take a frame up to the next break.
 
+**13. Open: a real AM2301 is not understood.** `am230x/am2301/*` (five). It sends 64 bits: the five bytes and 24
+zeros. `read()` takes the last 40 bits (`pulse_family.py:613`) and gives `None` for every answer. Smallest cut: one
+answer, `am2301_24mhz` from 0.207570 s. The first 40 bits are right.
+
+**14. Open: the EM4100 reader does not take the pulses of a real reader module.** `rfid/em4100/*`, 7 of 16. An RDM630 gives half bits of 151 to 191 us and whole ones of 321 to 354 or 642 us. Ours takes 192 to 320 and 410
+to 614 us (`pulse_family.py:485-489`), 256 and 512 us with a tolerance. Smallest cut: one pulse of 176 us in
+`em4100_8400043916` at 0.069090 s. With 77 to 384 and 384 to 666 us in a copy, 15 of 16 captures are equal.
+
+**15. Open: the PDI device does not leave the programming mode as an XMEGA does.** `avr_pdi/*` (three). Smallest cut:
+`STCS STATUS, 0x00` and `LDCS STATUS` in the identify capture at 0.023727 s: the XMEGA answers `00`, we answer `02`. We
+wait for a 1 in NVMEN (`target.s:364-365`). It is the only answer that differs of 1153, 1042 and 30.
+
+**16. Open: the Qi charger loses packets of real telephones.** `qi/*`, 6 of 24 and 2 of 18. (a) The level before the
+preamble may last 625 to 900 us, which is no class and no end of a message (`coded_family.py:141`): 740 us in nexus5 at
+0.424890 s. (b) Two equal half bits before the preamble are taken for the start bit (`coded_family.py:152-153`): nexus5 at
+2.151220 s, samsung5 at 0.412396 s. With an end of 640 us, and the start bit searched after 16 alternate halves, both
+captures are equal in a copy.
+
+**17. Open: the SWIM device does not answer the entry of a real ST-Link.** `swim/*` (four). Its four pulses of 750 Hz and
+four of 1.5 kHz have periods of 1333 and 667 us. Ours takes 800 to 1070 and 400 to 670 us (`coded_family.py:312`).
+Smallest cut: the first 10.2 ms of `flash_prog/sample1`. The cases `:entry` play the entry at 3/4 of its length, and then
+every bit of the device is equal.
+
+**18. Open: the FlexRay receiver goes on after the end of a dynamic frame.** `flexray_2s16_1d2_one_cycle` at 0.000122 s.
+After the frame the sender holds the bus low for its trailing sequence. We take it for a new frame (`flexray.v:34-35`),
+read the idle bus as bytes `FF`, write over the frame that the host has not read, and lose the next one:
+`flexray_coldstart_..._multiple_cycles` has 28 good frames of 32 and 48 false errors. In a copy that stops when the byte
+start sequence has no 0, both are equal.
+
+**19. Open: the SD card in SPI mode checks a CRC that hosts do not send.** `write_single_block/data_transfer_complete_*`,
+after the block: `FF FF`, and the card takes it, also the real one (0.004283 s). In SPI mode the CRC is off until `CMD59`.
+Ours refuses the block (`sdcard.s:205`). The case `:crc` has the right CRC in its place and is equal.
+
+**20. Open: a pulse on CE with one clock changes our SDA2506.** `blaupunkt-start-*` (four), 0.0098 s in `-unknown`: the
+radio is switched on, CE falls after one clock, and we write or erase address 0 (`sda.s:23-25`). Nobody reads that byte
+in the captures, and every byte read is equal.
+
 ## The capture is outside its standard, or too coarse
 
 **6. UART glitches: sigrok reads another byte.** A pulse of one sample (0.5 us) falls on the instant where sigrok
@@ -71,6 +108,19 @@ also misses a STOP after SCL was held for 2.3 s, and counts one acknowledge a cl
 from 0.142 s. A "write" to `0x52` where 1031 of 1538 bytes are not acknowledged and the controller goes on is not I2C
 (3.1.6: STOP or repeated START). The transfers of the EEPROM at `0x50` are equal.
 
+**21. `led/ws2812b_neopixel24/ws2812b_neopixel24_4mhz_verylong`: 60 of 300 pictures lack a lamp.** At 4 MHz, 246 bits of 1.25 us were
+recorded with 1.0 us (first at 0.019098 s), and the chip loses one where a word ends. The same strip at 6 and 24 MHz is
+equal.
+
+**22. `led/ws281x/ws281x_4ch_5mhz` and its snippet: sigrok is wrong.** A 1 was recorded with 0.6 us, and sigrok wants
+0.625. The chip reads full colours (`ffff00`), sigrok `7efb00`.
+
+**23. `ac97/realtek_alc655/*` (three): bit 7 of the samples.** SDATA_IN falls in the same sample of 20 ns as BIT_CLK, where
+both take it. The chip reads the level before, sigrok the one after. sigrok itself jumps between `0x32x` and `0x3Ax`.
+
+**24. `ir/rc-5/.../vcr_philips_0082_button1_hold_one_bogus_packet:carrier`: the chip reads one key more.** The receiver
+module split pulses of the packet at 0.375200 s, and sigrok reads that wire. The light is whole, and the chip reads it.
+
 ## The capture cannot be replayed as it is
 
 **10. PS/2 with a host that inhibits: every frame is reported broken.** `ps2/keyboard/ps2_keyboard_asdfgh`, first at
@@ -82,6 +132,15 @@ mind: the program cannot listen next to another host.
 **11. Six captures of `spi/allmodes/*_trigger_clk_*_ok`: the chip counts one command more.** The capture begins inside a
 select (0 s). sigrok needs the fall of the select; the chip took the 7 clocks that remain as a command and counted it.
 No register changed. The program now counts from eight clocks on, and the six are equal.
+
+**25. What sigrok reads wrong or not at all.** `witness.py` goes around it. J1850: an exception at the end of frames of
+mode 1. SWIM: the reset by the programmer is called a synchronization. T55xx: a reset at 2.426500 s, where the field goes
+off after two zeros (`t5557_write:2`, different). DCF77: two parts of a disturbed second are two bits. MAX72xx: the
+first 16 bits of a select that is too long.
+
+**26. Played in part, or not at their speed.** DCF77 a thousand times faster, with the program told so. TDM with 8 channels
+at 48 kHz, not 96. The SD write at 2 MHz, not 2.4. AC'97 in parts of seven frames, from where SYNC of the chip
+fits. SD mode up to 1.428300 s, where the card changes to High Speed.
 
 ## The recorded device is not our device
 

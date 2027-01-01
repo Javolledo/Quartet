@@ -17,16 +17,18 @@ import sys
 
 import cocotb
 from cocotb.simtime import get_sim_time
-from cocotb.triggers import Event, First, Timer, ValueChange
+from cocotb.triggers import Timer
 
 from bench import Chip
 from common import delay
-from quartet import isa
 from quartet.board import Board
 
+import buses
 import catalogue
 import fetch
-from play import Playback, invert, level
+import listeners
+from play import Playback, hold, invert, level, without_pulse
+from tools import MODEL, Poll, clean, compare, errors, peek, record, times
 
 HERE = Path(__file__).resolve().parent
 EXAMPLES = HERE.parents[1] / "examples"
@@ -42,71 +44,6 @@ import uart as uart_lib                                                    # noq
 
 os.environ.setdefault("SPAN", "1024")               # clocks the model runs ahead: an edge of a capture throws them away
 RESULTS = HERE / "sim_build" / "results"
-MODEL = os.environ.get("CHIP", "model") == "model"
-
-
-def compare(what, got, expected, when):
-    """[] if equal. Else the first difference, with the time in the capture of that item."""
-    if got == expected:
-        return []
-    i = next((i for i, (a, b) in enumerate(zip(got, expected)) if a != b), min(len(got), len(expected)))
-    wrong = sum(a != b for a, b in zip(got, expected))
-    time = f" at {when[i]:.6f} s of the capture" if i < len(when) else ""
-    return [f"{what}: chip {len(got)}, sigrok {len(expected)}, {wrong} differ in place. First is item {i}{time}: "
-            f"chip {got[i:i+4]}, sigrok {expected[i:i+4]}"]
-
-
-def times(data, samples):
-    return [s / data["rate"] for s in samples]
-
-
-def clean(chip):
-    """The wires stay between the tests of one simulation: releases what an earlier one drove or pulled."""
-    for name in chip.routes:
-        chip.pull(name)
-        for number in range(4):
-            chip.wire(name, number).release()
-
-
-async def errors(chip):
-    """Error flags of threads and line units."""
-    words = await chip.read(0, isa.sys_address("ERR")), await chip.read(0, isa.sys_address("ERR2"))
-    return [] if words == (0, 0) else [f"error flags of the chip: ERR=0x{words[0]:04x} ERR2=0x{words[1]:04x}"]
-
-
-def peek(chip, address):
-    """A word of the data memory of the model. It takes no time, so no gap of the capture changes."""
-    from ctypes import byref, c_uint
-    value = c_uint()
-    assert chip.transport.lib.q_read(chip.transport.handle, b"c0.data%d" % address, byref(value))
-    return value.value
-
-
-class Poll:
-    """Calls a function of the host again and again while the capture plays, as a program on the computer would."""
-
-    def __init__(self, chip, every_ns, function):
-        self.chip, self.every, self.function = chip, every_ns, function
-        self.done = Event()
-        self.task = chip.spawn(self.run())
-
-    async def run(self):
-        while True:
-            last = self.done.is_set()
-            await self.chip.host(lambda link: self.function())
-            if last:
-                return
-            await First(self.done.wait(), Timer(round(self.every * 1000), "ps"))
-
-    async def finish(self):
-        self.done.set()
-        await self.task
-
-
-async def record(wire, changes):
-    while True:
-        await ValueChange(wire)
-        changes.append((round(get_sim_time("ps")), str(wire.value)))
 
 
 async def play_uart(dut, case, data, baud=None):
@@ -559,7 +496,8 @@ async def play_i2c(dut, case, data):
     return differences, len(data["expected"]["transfers"])
 
 
-PLAY = dict(uart=play_uart, lin=play_lin, can=play_can, ps2=play_ps2, spi=play_spi, tap=play_tap, i2c=play_i2c)
+PLAY = dict(uart=play_uart, lin=play_lin, can=play_can, ps2=play_ps2, spi=play_spi, tap=play_tap, i2c=play_i2c,
+            **listeners.PLAY, **buses.PLAY)
 
 
 def chosen():
@@ -578,7 +516,7 @@ def chosen():
 
 def report(case, differences, items, data, suffix=""):
     RESULTS.mkdir(parents=True, exist_ok=True)
-    protocol = "SPI tap" if case.protocol == "tap" else catalogue.classify(case.path)[0]
+    protocol = catalogue.AGAIN.get(case.protocol) or catalogue.classify(case.path)[0]
     result = dict(name=case.name, protocol=protocol, path=case.path, items=items,
                   cut=data["cut"], note=case.settings.get("note", ""), differences=differences)
     (RESULTS / (fetch.stem(case) + suffix + ".json")).write_text(json.dumps(result))
@@ -606,9 +544,23 @@ def middle(items):
     return len(items) // 2
 
 
+# The wire that carries the data, where it is not the last one of the case
+DATA_WIRE = dict(sd="cmd", ac97="sdata", microwire="di", sd_spi="mosi", modbus="rx")
+# What begins where sigrok reads an item, where the chip sends some of them itself: only what it has to understand
+STARTS = dict(sle4442=lambda expected: [at for at, _ in expected["commands"]],
+              pdi=lambda expected: [at for at, (_, device) in zip(expected["at"], expected["items"]) if not device])
+
+
 def broken(case, data):
-    """The capture with one bit inverted in the middle of a frame."""
+    """The capture with one bit inverted in the middle of a frame, or, in the newer protocols, without one pulse of the
+    item in the middle. A tag counts the periods of the field: there the field stops for 500 us."""
     expected, rate = data["expected"], data["rate"]
+    if case.protocol in listeners.PLAY or case.protocol in buses.PLAY:
+        starts = STARTS.get(case.protocol, lambda expected: expected["at"])(expected)
+        at, line = starts[middle(starts)], list(case.channels).index(DATA_WIRE.get(case.protocol, [*case.channels][-1]))
+        if "coil" in case.channels:
+            return hold(data, line, at + 2e-3 * rate, at + 2.5e-3 * rate)
+        return without_pulse(data, line, at)
     if case.protocol == "uart":
         bit = rate / case.settings["baud"]
         at = expected["at"][middle(expected["at"])]                     # where data bit 0 begins
@@ -659,20 +611,43 @@ def add_negative(name, case, suffix, **change):
         played = dict(data) if change else broken(case, data)
         differences, items = await PLAY[case.protocol](dut, case, played, **change)
         report(case, differences, items, data, suffix)
+        if case.protocol in DIFFERENT:                                  # not the difference that is there without it
+            whole, _ = await PLAY[case.protocol](dut, case, fetch.prepared(case))
+            assert differences != whole, "the error was not noticed"
         assert differences, "the error was not noticed"
     test.__name__ = test.__qualname__ = name
     globals()[name] = cocotb.test()(test)
 
 
+CONTROLS = dict(
+    uart="uart/hello_world/8n1/hello_world_8n1_115200", lin="uart/lin/lin_generated/single_frame",
+    can="can/microchip_mcp2515dm-bm/mcp2515dm-bm-125kbits_msg_222_5bytes", ps2="ps2/keyboard/ps2_keyboard_asdfgh_no_inhibit",
+    spi="spi/adf4351/set-4000mhz", tap="spi/spiflash/adesto_at45db161e/adesto_at45db161e_basic:tap",
+    i2c="i2c/potentiometer/analog_devices_ad5258/ad5258_read_32_write_63_read_63",
+    ac97="ac97/analog_devices_ad1981a/ac97_ad1981a_powerup2", am230x="am230x/am2302/tests/am2302_1mhz_3samples",
+    pdi="avr_pdi/atxmega128a1/atxmega128a1-pdi-flash-verify-blinky", caliper="caliper/caliper55.55mm",
+    cec="cec/tv_sony_amp_yamaha_switch_off_seq:amplifier", dcf77="dcf77/pollin_dcf1_module/dcf77_480s",
+    dmx_lamp="dmx512/sgm/regia_0:dmx_lamp", dsi="dsi/rako_wda-600/rako_wda-600_dsi",
+    flexray="flexray/arbitrary_traffic/flexray_2s16_0d_one_cycle",
+    rc5="ir/rc-5/hama_8in1/vcr_philips_0082_button1_hold_one_bogus_packet",
+    rc6="ir/rc-6/philips/philips_rc2143604_numbers", sirc="ir/sirc/sirc-2",
+    led="led/ws281x_rgbw/ws281x_RGBW_4MHz_snippet", maple="maple_bus/bus_enumeration",
+    mdio="mdio/lan8720a/lan8720a_read_write_read", microwire="microwire/microchip_93lc46b/microchip_93lc46b",
+    sda2506="nonstandard_eeproms/siemens_sda2506/blaupunkt-enter-wrong-code", qi="qi/noname-samsung5/noname-samsung5",
+    pt2262="rc/pt2262/maplin_l95ar/maplin_l95ar_three_a", em4100="rfid/em4100/rdm630/em4100_01092ade55_keyfob",
+    t55xx="rfid/t55xx/em4305_write", em4305="rfid/t55xx/em4305_write:em4305",
+    j1850="sae-j1850/vpw/P01_bench_by_itself/P01_bench_by_itself",
+    sd="sdcard/sd_mode/card_reader/unknown_card/cmd55_r1_acmd51_r1",
+    sd_spi="sdcard/spi_mode/write_single_block/data_transfer_complete_simulated:crc",
+    sle4442="sle44xx/sle4442/sle4442_psc_correct", max72xx="spi/max7219/max7219:max72xx",
+    swim="swim/flash_prog/sample1:entry", tdm="tdm_audio/tdm-8ch-16bit-cap1",
+    nmea="uart/gps/mtk3339/mtk3339_8n1_9600:nmea", midi="uart/midi/rockband_wireless_keyboard_wii/midi_idle:midi",
+    modbus="uart/modbus_rtu/flowmeter/flowmeter_graph_tool:modbus", wiegand="wiegand/36bit/wiegand-8a640910",
+    xy2_100="xy2-100/xy2-100_16Mhz_Testfile")
+DIFFERENT = ("pdi", "qi")                                               # no capture of theirs is equal
+
 if os.getenv("NEGATIVE", "1") != "0":
     every = {c.name: c for c in catalogue.cases()}
-    CONTROLS = dict(uart="uart/hello_world/8n1/hello_world_8n1_115200",
-                    lin="uart/lin/lin_generated/single_frame",
-                    can="can/microchip_mcp2515dm-bm/mcp2515dm-bm-125kbits_msg_222_5bytes",
-                    ps2="ps2/keyboard/ps2_keyboard_asdfgh_no_inhibit",
-                    spi="spi/adf4351/set-4000mhz",
-                    tap="spi/spiflash/adesto_at45db161e/adesto_at45db161e_basic:tap",
-                    i2c="i2c/potentiometer/analog_devices_ad5258/ad5258_read_32_write_63_read_63")
     picked = {c.name for c in chosen()}
     for protocol, name in CONTROLS.items():
         if name in picked:

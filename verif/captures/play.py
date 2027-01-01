@@ -24,7 +24,7 @@ class Playback:
             length = round((sample - at) * self.period)
             at, when = sample, when + (length if self.gap is None else min(length, self.gap))
             self.marks.append((at, when))
-        self.start = None
+        self.start, self.before = None, self.first
 
     def _set(self, levels, changed):
         for i, wire in enumerate(self.wires):
@@ -32,13 +32,15 @@ class Playback:
                 value = levels >> i & 1
                 wire.open_drain(value) if self.open_drain else wire.drive(value)
 
-    def idle(self):
-        """The levels before the capture starts. Set before the chip is loaded."""
-        self._set(self.first, -1)
+    def idle(self, rest=None):
+        """The levels before the capture starts. Set before the chip is loaded. rest: others than the first ones."""
+        self.before = self.first if rest is None else rest
+        self._set(self.before, -1)
 
     async def run(self):
         self.start = round(get_sim_time("ps"))
         levels = self.first
+        self._set(levels, levels ^ self.before)
         for (_, when), edge in zip(self.marks[1:], [*self.edges, None]):
             left = self.start + when - round(get_sim_time("ps"))
             if left > 0:
@@ -74,6 +76,57 @@ def invert(data, channel, begin, end):
             edges.append([point, value])
             last = value
     return dict(data, edges=edges)
+
+
+def hold(data, channel, begin, end):
+    """The same capture with one wire that stays as it is from sample `begin` to sample `end`."""
+    mask, edges, last = 1 << channel, [], data["first"]
+    kept = level(data, channel, begin) << channel
+    for at, value in sorted([*map(tuple, data["edges"]), (end, None)], key=lambda edge: edge[0]):
+        now = value if value is not None else now if at > data["edges"][0][0] else data["first"]
+        value = now & ~mask | kept if begin <= at < end else now
+        if value != last:
+            edges.append([at, value])
+            last = value
+    return dict(data, edges=edges)
+
+
+def without_pulse(data, channel, sample):
+    """The same capture without the first pulse of a wire that begins after this sample: the other negative control."""
+    moves = [at for (at, new), (_, old) in zip(data["edges"], [(0, data["first"]), *data["edges"]])
+             if (new ^ old) >> channel & 1 and at > sample]
+    return hold(data, channel, moves[0] - 1, moves[1])
+
+
+def release(data, channel, spans):
+    """The same capture with one wire high in these spans [first sample, end): the chip answers there, in the place of the
+    recorded device."""
+    mask, points = 1 << channel, {at: None for span in spans for at in span}
+    points |= {at: value for at, value in data["edges"]}
+    begins, ends = {begin for begin, _ in spans}, {end for _, end in spans}
+    levels = last = data["first"]
+    edges, inside = [], False
+    for at in sorted(points):
+        levels = levels if points[at] is None else points[at]
+        inside = at in begins or inside and at not in ends
+        value = levels | mask if inside else levels
+        if value != last:
+            edges.append([at, value])
+            last = value
+    return dict(data, edges=edges)
+
+
+def join(one, other):
+    """Two captures of the same wires, one after the other."""
+    end = one["samples"]
+    edges = [*one["edges"], [end, other["first"]], *([end + at, level] for at, level in other["edges"])]
+    return dict(other, first=one["first"], edges=edges, samples=end + other["samples"])
+
+
+def rises(data, channel):
+    """The samples where a wire goes up."""
+    return [at for (at, new), (_, old) in zip(data["edges"], [(0, data["first"]), *data["edges"]])
+            if new >> channel & 1 and not old >> channel & 1]
 
 
 def level(data, channel, sample):

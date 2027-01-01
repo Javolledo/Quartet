@@ -23,17 +23,38 @@ FAST = "SPI clock above the 5 MHz of the target"
 OTHER = "no program of ours that only listens"
 
 
-# Flash captures that examples/spi_tap can follow: one data line, 8.8 MHz at most, 4 samples per bit. They are played a
-# second time with the tap in the wire of MISO. The mode is 0: the clock is low when the select falls
+# Captures that are played a second time, with another program: {the protocol of those cases: its name in the table}
+AGAIN = dict(tap="SPI tap", midi="MIDI", dmx_lamp="DMX512 lamp", nmea="NMEA 0183", modbus="Modbus RTU", max72xx="MAX7219",
+             em4305="EM4305")
+
+# Flash captures that examples/spi_tap can follow: one data line, 8.8 MHz at most, 4 samples per bit. The tap is in the
+# wire of MISO. The mode is 0: the clock is low when the select falls
 TAPPED = ("spi/spiflash/adesto_at25sf041/adesto_at25sf041.sr",
           "spi/spiflash/adesto_at45db161e/adesto_at45db161e_basic.sr")
 
 
-def tapped(path):
-    if path not in TAPPED:
-        return []
-    probes = ("CS", "CLK", "MOSI", "MISO") if "45db" in path else ("cs", "clk", "mosi", "miso")
-    return [Case(path[:-3] + ":tap", path, "tap", dict(zip(("cs", "sck", "mosi", "miso"), probes)), dict(mode=0))]
+def again(path):
+    """The cases of a capture with a second program."""
+    def case(protocol, channels, **settings):
+        return [Case(f"{path[:-3]}:{protocol}", path, protocol, channels, settings)]
+    if path in TAPPED:
+        probes = ("CS", "CLK", "MOSI", "MISO") if "45db" in path else ("cs", "clk", "mosi", "miso")
+        return case("tap", dict(zip(("cs", "sck", "mosi", "miso"), probes)), mode=0)
+    if "/midi/rockband" in path:
+        return case("midi", {"rx": "RX"}, baud=31250, fmt="8n1")
+    if path.startswith("dmx512/") and "/500khz_" not in path:
+        return case("dmx_lamp", {"rx": "DMX" if "dmx4all" in path else "DMX+"}, baud=250000, fmt="8n2", frames=1700)
+    if "/mtk3339/" in path:
+        return case("nmea", {"rx": "TX"}, baud=9600, fmt="8n1", frames=1000)
+    if "/wizmodbus/" in path:
+        return case("modbus", {"rx": "RX", "tx": "TX"}, baud=9600, fmt="8n1")
+    if "/flowmeter/" in path:
+        return case("modbus", {"rx": "RXTX"}, baud=9600, fmt="8n1")
+    if "/max7219/" in path:
+        return case("max72xx", {"cs": "CS#", "sck": "CLK", "mosi": "MOSI"}, chips=4 if "4x" in path else 1)
+    if path.endswith("em4305_write.sr"):
+        return case("em4305", {"coil": "0"})
+    return []
 
 
 def uart(path, baud, fmt, *probes, note=""):
@@ -181,6 +202,173 @@ def _i2c(path):
     return [Case(path[:-3], path, "i2c", {"sda": sda, "scl": scl}, settings)]
 
 
+# ---- the other protocols: pulse_family, coded_family, clocked_family and the folders of one protocol
+
+# Lamps that the chip takes the place of, pictures to play, and the order of the colours on the wire
+LED_STRIPS = {"ws281x_rgbw": ("D0", 4, 300, "GRBW"), "ws281x_4ch": ("UNI1", 200, 8, "GRB"),
+              "neopixel24": ("DATA_IN", 24, 300, "GRB")}
+
+
+def one(path, protocol, wires, /, **settings):
+    return [Case(path[:-3], path, protocol, wires, settings)]
+
+
+def _ir(path):
+    if "/sirc/" in path:
+        return "SIRC", one(path, "sirc", {"ir": "IR"})
+    if "/rc-6/" in path:
+        return "RC-6", one(path, "rc6", {"ir": "IR"})
+    if "/rc-5/" in path:
+        toy = "IRToy " if "bogus" in path else "IR Toy "
+        plain = one(path, "rc5", {"ir": toy + "IRRX"})
+        light = Case(path[:-3] + ":carrier", path, "rc5", {"raw": toy + "IRDETECT", "ir": toy + "IRRX"}, {})
+        return "RC-5", [*plain, light]                          # the program also takes the light with its carrier
+    return "other protocols", OTHER
+
+
+def _led(path):
+    for word, (probe, lamps, frames, order) in LED_STRIPS.items():
+        if word in path:
+            cases = [Case(f"{path[:-3]}:{p}" if word == "ws281x_4ch" else path[:-3], path, "led", {"din": p},
+                          dict(lamps=lamps, frames=frames, order=order))
+                     for p in (("UNI1", "UNI2", "UNI3", "UNI4") if word == "ws281x_4ch" else (probe,))]
+            return "WS2812, SK6812", cases
+    return "other protocols", OTHER
+
+
+def _rfid(path):
+    if "/t55xx/" in path:
+        if "t5557" in path:                                     # in three parts. The rest is the tag that is read
+            return "T55xx", [Case(f"{path[:-3]}:{i}", path, "t55xx", {"coil": "1"}, dict(begin=begin, seconds=end))
+                             for i, (begin, end) in enumerate(((1.3, 1.7), (1.7, 2.3), (2.3, 3.25)))]
+        return "T55xx", one(path, "t55xx", {"coil": "0"})
+    return "EM4100", one(path, "em4100", {"data": "1" if "copier" in path else "RFID"})
+
+
+def _am230x(path):
+    probe = "RHT_IO" if "rht03" in path else "SDA"
+    if re.search(r"delay0us_50ms_low|delay2000us_[1235]00us_low|_triggered", path):
+        return "AM2302, DHT11", "the sensor does not answer"
+    return "AM2302, DHT11", one(path, "am230x", {"sda": probe}, device="dht11" if "dht11" in path else "am2302")
+
+
+def _cec(path):
+    """Once as the television and once as the amplifier, which are the two ends of every capture."""
+    return "HDMI CEC", [Case(f"{path[:-3]}:{name}", path, "cec", {"cec": "CEC"}, dict(address=address))
+                        for name, address in (("tv", 0), ("amplifier", 5))]
+
+
+# The first register of clause 45 that the chip has in the place of the recorded module, which shows 292 of them
+WINDOWS_45 = dict(identity=0x8000, vendor=0x8080, control=0xA000)
+
+
+def _mdio(path):
+    if "dp83848cvv" in path:
+        return "MDIO", "MDC of 4 MHz, above the 2.5 MHz of the standard"
+    wires = {"mdc": "MDC", "mdio": "MDIO"}
+    if "pluggable" in path:
+        return "MDIO", [Case(f"{path[:-3]}:{name}", path, "mdio", wires, dict(base=base))
+                        for name, base in WINDOWS_45.items()]
+    return "MDIO", one(path, "mdio", wires, base=0)
+
+
+def _avr_pdi(path):
+    """The window of the chip is over the registers with the identity, and once over the flash."""
+    return "AVR PDI", [Case(path[:-3] + name, path, "pdi", {"clk": "reset", "data": "data"}, dict(base=base))
+                       for name, base in (("", 0x0100_0000), (":flash", 0x0080_0000)) if not name or "verify" in path]
+
+
+# The parts of the long captures where the clock is under 3 MHz, in seconds. Faster, it has under 2 samples per period. From
+# 1.4283 s on the card is in High Speed
+SD_PARTS = (("imx6_quad/working.sr", ":loader", 0, 1.122), ("imx6_quad/working.sr", ":kernel", 1.417, 1.4283),
+            ("imx6_quad/failing.sr", "", 0, 0.4622))
+
+
+def _sdcard(path):
+    if "/spi_mode/" in path:
+        wires = {"cs": "CS", "sck": "CLK", "mosi": "MOSI", "miso": "MISO"}
+        return "SD card, SPI mode", ("old card: CMD1, CMD9 and addresses in bytes" if "/xmore" in path else
+                                     "ends inside the block" if "start_snippet" in path else
+                                     "block 15: our card has two" if "simulated" not in path else
+                                     [Case(path[:-3] + name, path, "sd_spi", wires, dict(crc=bool(name)))
+                                      for name in ("", ":crc")])
+    if "cmd23_cmd18" in path:
+        return "SD card", FEW
+    if "cmd13_r1_2" in path:
+        return "SD card", "25 MHz, above the 3 MHz of our card"
+    wires = {"cmd": "CMD", "clk": "CLK"}
+    return "SD card", [Case(path[:-3] + name, path, "sd", wires, dict(begin=begin, seconds=end))
+                       for word, name, begin, end in SD_PARTS if word in path] or one(path, "sd", wires)
+
+
+def _swim(path):
+    """Also with the entry sequence at 3/4 of its length: our device does not take the recorded one, of 0.75 and 1.5 kHz."""
+    if path.endswith("tests/sample2.sr"):
+        return "SWIM", "the recorded device was already awake"
+    # the first ones until the third block, the others until the programmer asks for the high speed
+    end = 0.0125 if "flash" in path else 0.0131 if "4" in path else 0.03
+    return "SWIM", [Case(path[:-3] + name, path, "swim", {"swim": "SWIM"}, dict(seconds=end, entry=entry))
+                    for name, entry in (("", 1), (":entry", 0.75))]
+
+
+def _flexray(path):
+    probes = {":a": ("A", "A"), ":b": ("B", "B")} if "_ab_" in path else {"": ("A", "A")}
+    return "FlexRay", [Case(path[:-3] + name, path, "flexray", {"rx": probe}, dict(channel=channel))
+                       for name, (probe, channel) in probes.items()]
+
+
+# Seven frames of each codec, because the ring of the chip holds eight and its host is not faster: where they begin, in s
+AC97_PARTS = {"powerup_snippet2": 0.000106, "powerup_snippet": 0.00098, "ac97_powerup": 0.1000, "powerup1": 0.0100,
+              "powerup2_100mhz": 0.00052, "powerup2": 0.00096}
+
+
+def _ac97(path):
+    dash = "-" if "alc655" in path else "_"
+    begin = next(begin for word, begin in AC97_PARTS.items() if word in path)
+    return "AC'97", one(path, "ac97", {"clk": f"BIT{dash}CLK", "sdata": f"SDATA{dash}IN", "sync": "SYNC"}, begin=begin,
+                        seconds=begin + 0.000175)
+
+
+def _sle4442(path):
+    """The card that is written had got its code before the capture starts, so the capture of the code goes before."""
+    wires = {"rst": "RST", "clk": "CLK", "io": "I/O"}
+    return "SLE4442", one(path, "sle4442", wires, **({"after": path.rsplit("/", 1)[0] + "/sle4442_psc_correct.sr"}
+                                                    if "write" in path else {}))
+
+
+def _microwire(path):
+    if "93lc46b" not in path:
+        return "Microwire", "93C56 and 93C66: two address bits more than our 93C46"
+    return "Microwire", one(path, "microwire", {"cs": "CS", "sk": "CLK", "di": "DI", "do": "DO"})
+
+
+def _display(path):
+    if "/st7735/" in path:
+        return "ST7735", FEW                                        # 24 MHz for an SCL of 8 MHz
+    return "other protocols", OTHER
+
+
+NEW = {"swim": _swim, "ir": _ir, "mdio": _mdio, "avr_pdi": _avr_pdi, "sdcard": _sdcard, "led": _led, "rfid": _rfid,
+       "am230x": _am230x, "cec": _cec, "flexray": _flexray, "ac97": _ac97, "sle44xx": _sle4442, "microwire": _microwire,
+       "display": _display,
+       "aud": lambda path: ("AUD", "CK of 100 MHz, above the 500 kHz of our probe"),
+       "sdq": lambda path: ("SDQ", "another kind: bits of 10 us, ours last 100 us"),
+       "maple_bus": lambda path: ("Maple", one(path, "maple", {"a": "1", "b": "5"})),
+       "tdm_audio": lambda path: ("TDM", one(path, "tdm", {"clk": "Bitclk", "sync": "Framesync", "data": "Data"},
+                                             channels=4 if "4ch" in path else 8)),
+       "nonstandard_eeproms": lambda path: ("SDA2506", one(path, "sda2506", {"ce": "CE#", "clk": "CLK", "d": "D"})),
+       "dsi": lambda path: ("DSI", one(path, "dsi", {"dsi": "D0"})),
+       "qi": lambda path: ("Qi", one(path, "qi", {"qi": "0"})),
+       "sae-j1850": lambda path: ("J1850 VPW", one(path, "j1850", {"bus": "D0"})),
+       "rc": lambda path: ("PT2262", one(path, "pt2262", {"data": "D0"})),
+       "dcf77": lambda path: ("DCF77", "sigrok reads no whole minute" if re.search("_20s|_120s|_pon_", path) else
+                              one(path, "dcf77", {"data": "DATA"}, every=100)),
+       "xy2-100": lambda path: ("XY2-100", FEW if "4MHz" in path else
+                                one(path, "xy2_100", dict(clk="CLK", sync="SYNC", data="DATA"))),
+       "caliper": lambda path: ("Calipers", one(path, "caliper", {"clk": "CLK", "data": "DATA"})),
+       "wiegand": lambda path: ("Wiegand", one(path, "wiegand", {"d0": "0", "d1": "1"}))}
+
+
 def classify(path):
     """(protocol of the table, cases or the reason to skip)"""
     top = path.split("/")[0]
@@ -209,6 +397,8 @@ def classify(path):
         return "1-Wire", "the chip is the controller, it does not listen"
     if top == "usb":
         return "USB", "the chip is a device that has to answer"
+    if top in NEW:
+        return NEW[top](path)
     return "other protocols", OTHER
 
 
@@ -221,7 +411,7 @@ def cases():
     result = []
     for path in manifest():
         one = classify(path)[1]
-        result += ([] if isinstance(one, str) else one) + tapped(path)
+        result += ([] if isinstance(one, str) else one) + again(path)
     return result
 
 
@@ -235,7 +425,7 @@ def survey(clone):
             skipped[protocol, result] += 1
         else:
             played[protocol] += 1
-        if not isinstance(result, str) or path in TAPPED:
+        if not isinstance(result, str) or again(path):
             hashes[path] = hashlib.sha256(file.read_bytes()).hexdigest()
     MANIFEST.write_text("".join(f"{path}\t{digest}\n" for path, digest in sorted(hashes.items())))
     for protocol, count in found.most_common():
