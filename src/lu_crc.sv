@@ -1,6 +1,6 @@
 // ----------------------------------------------------------------------------
 // Module    : lu_crc
-// Purpose   : serial CRC register and transmit half formatter of a line unit (spec, section 9).
+// Purpose   : CRC of a line unit, bit by bit, with the word of it that is sent (spec, section 9).
 // Interface : load_seed_i loads seed_i and takes priority over crc_valid_i. crc_half_o selects the upper or lower
 //             16-bit half of the next CRC value (including this clock's bit) and applies crcinv_i; lu_tx shifts CRC
 //             bits out from bit 15 downward so no 16-bit bit-reversal multiplexer is needed here.

@@ -4,14 +4,13 @@ from dataclasses import dataclass
 import hashlib
 from importlib.metadata import version, PackageNotFoundError
 from pathlib import Path
-import shutil
 import tempfile
-from time import monotonic
 
-from .frontend import HERE, FabricError, Source
+from .frontend import HERE, FabricError, Source, find_yosys
 from .pins import NAMES, OUT
 
 CACHE = HERE / "__pycache__"
+MAPPINGS = 40                                      # tried before giving up. The designs of this repository need up to 5
 
 
 @dataclass(frozen=True)
@@ -48,9 +47,9 @@ def _place(net):
     best = None
     attempts = 0
     timed_out = False
-    deadline = monotonic() + 4
-    for m in _mappings(net):
-        if attempts and monotonic() > deadline:
+    # Every limit is a count and none is a time, so that a slow computer finds the same words as a fast one.
+    for tried, m in enumerate(_mappings(net)):
+        if tried == MAPPINGS:
             timed_out = True
             break
         for candidate in (placer.share(m), m):
@@ -71,7 +70,7 @@ def _place(net):
     costs = Counter(labels[0].removeprefix("feeds ").lstrip("~").split("[")[0] for labels in _labels(best))
     size = len(best["elements"])
     if timed_out:
-        reason = f"placement search timed out after {attempts} attempts"
+        reason = f"no placement found in {attempts} attempts"
     elif size > 16:
         reason = f"best mapping needs {size} LUTs of 16"
     else:
@@ -198,7 +197,7 @@ def _fingerprint():
             digest.update(version(name).encode())
         except PackageNotFoundError:
             pass
-    tool = shutil.which("yosys") or shutil.which("yowasp-yosys")
+    tool = find_yosys()
     if tool:
         digest.update(str((tool, Path(tool).stat().st_mtime_ns)).encode())
     return digest.digest()

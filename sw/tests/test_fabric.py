@@ -9,9 +9,10 @@ import pytest
 from quartet import fabric
 from quartet.board import Board, BoardError
 from quartet.fabric import FabricError, compile_file
+from quartet.fabric.frontend import find_yosys
 
 pytest.importorskip("pysat")
-pytestmark = pytest.mark.skipif(not (shutil.which("yosys") or shutil.which("yowasp-yosys")),
+pytestmark = pytest.mark.skipif(not find_yosys(),
                                 reason="optional compiler tools missing")
 SW = Path(__file__).resolve().parents[1]
 STUDY = sorted((SW / "fabric").glob("*.v"))
@@ -182,7 +183,7 @@ def test_placement_failure(tmp_path, monkeypatch, timeout):
     monkeypatch.setattr(placer, "place", refuse)
     path = tmp_path / "input.v"
     path.write_text("module fabric(input tx_bit, output rx_bit); assign rx_bit = tx_bit; endmodule")
-    with pytest.raises(FabricError, match="timed out" if timeout else "proved no placement"):
+    with pytest.raises(FabricError, match="no placement found" if timeout else "proved no placement"):
         compile_file(path)
 
 
@@ -199,8 +200,10 @@ def test_separate_taps_for_current_and_delayed_bits(tmp_path):
 
 def test_tool_fallback(tmp_path, monkeypatch):
     from quartet.fabric.frontend import Source
-    monkeypatch.setattr(shutil, "which", lambda name: name if name == "yowasp-yosys" else None)
+    monkeypatch.setattr(shutil, "which", lambda name, path=None: name if name == "yowasp-yosys" and not path else None)
     assert Source("user.v", "", tmp_path).tool == "yowasp-yosys"
-    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name, path=None: f"{path}/{name}" if path or name == "yosys" else None)
+    assert Source("user.v", "", tmp_path).tool == str(Path(sys.executable).parent / "yowasp-yosys")
+    monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
     with pytest.raises(FabricError, match="requirements.txt"):
         Source("user.v", "", tmp_path)

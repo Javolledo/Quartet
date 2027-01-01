@@ -1,6 +1,6 @@
 // ----------------------------------------------------------------------------
 // Module    : lu_rx
-// Purpose   : receive bit timer, start-pattern hunter and deserializer of a line unit (spec, section 9).
+// Purpose   : receiver of a line unit: bit timer, start pattern, bits into words (spec, section 9).
 // Interface : rx_bit_i and rx_valid_i shift bits into rsh_o; rx_cut_i ends a non-empty word early. rxd_read_i clears
 //             rfull_o when no new word completes in the same clock. raise_rxf_o and overrun_o are combinational.
 // Latency   : a completed word appears in rxd_o on the next clock. All outputs to the eFPGA come from registers and

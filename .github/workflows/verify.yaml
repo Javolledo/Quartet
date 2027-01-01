@@ -18,6 +18,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          version: '2026-12-31'
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -42,6 +44,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          version: '2026-12-31'
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'

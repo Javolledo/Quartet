@@ -48,7 +48,7 @@ file by file, and that the open tools (Yosys, Verilator, Icarus) read the same w
 | N-05 | Instances | prefix `u_` | `u_fabric` |
 | N-06 | Blocks | prefix `p_` for processes, `g_` for generate | `p_next`, `g_lut` |
 | N-07 | Flip-flop output, its next value | suffix `_q`, suffix `_next` | `state_q`, `state_next` |
-| N-08 | Copies delayed by n clocks | suffix `_q1`, `_q2` | `sck_q2` |
+| N-08 | A chain of copies, each one clock later. A single copy is N-07. | suffix `_q1`, `_q2` | `pin_q2` |
 | N-09 | Counters | prefix `cnt_` | `cnt_bit_q` |
 | N-10 | Active low | suffix `_n`. Anything else is active high. | `cs_n_i` |
 | N-11 | Signals of one pipeline stage | prefix of the stage: `f_`, `d_`, `x_`, `w_` | `x_opcode_q` |

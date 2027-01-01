@@ -1,6 +1,6 @@
 // ----------------------------------------------------------------------------
 // Module    : lu_tx
-// Purpose   : transmitter buffer, bit timer and serializer of a line unit (spec, section 9).
+// Purpose   : transmitter of a line unit: buffer, bit timer, words into bits (spec, section 9).
 // Interface : txd_we_i queues wdata_i together with txc_i. raise_txe_o, lost_word_o and underrun_o are combinational,
 //             high in the clock of the event. All outputs to the eFPGA depend only on registers and configuration.
 // Latency   : a queued word starts shifting one clock after load, at the next bit boundary if txsync_i is set.

@@ -2,9 +2,11 @@
 
 Times are from the start of the capture. Capture names are paths in sigrok-dumps without `.sr`.
 
-## Our programs are wrong
+## Our programs were wrong
 
-**1. SPI target takes address bit 1 as bit 0 when the clock is slow.** `spi/max7219/max7219` and `_4x_cascaded_chips`.
+The text of each one is the fault as it was found.
+
+**1. Corrected: the SPI target took address bit 1 as bit 0 when the clock is slow.** `spi/max7219/max7219` and `_4x_cascaded_chips`.
 Smallest cut: one select of 16 clocks, `09 FF` (0.002850 s in the single chip) writes register `0x08`, not `0x09`.
 With an ideal controller in mode 0, writes and reads go to the wrong register at 50, 100, 250, 500, 800, 1000 and
 1500 kHz and are right at 2000 and 3000 kHz. At 50 kHz a read of `0x21` returns `0x20`. The README states 50 kHz to
@@ -19,7 +21,7 @@ that has bit 3 set (`9Fh`, `ABh`, `5Ah`, `4Bh`, `0Fh` tried) followed by exactly
 applies the fast-read bit and its clamp to these opcodes too. A JEDEC ID is 3 bytes (W25Q64JV data sheet, `9Fh`).
 The bytes on MISO are right.
 
-**3. I2C target on one thread: a STOP inside the acknowledge clock makes it miss the next transfer.**
+**3. Corrected: a STOP inside the acknowledge clock made the I2C target on one thread miss the next transfer.**
 `i2c/rding_temper/*` (four captures, first missed address at 0.008100 s in `_snippet`),
 `eeprom_24xx/siemens_sla24c02-s-3` (0.866898 s) and `st_m24c02` (0.754267 s). The controller acknowledges the last byte
 of a read and raises SDA in the same SCL high. `target.s` waits there for SCL to fall without watching for START or STOP,
@@ -28,7 +30,7 @@ ended so, then an address (ideal controller at 100 kbit/s). With the line unit (
 controller is wrong (UM10204, 3.1.6: a controller that receives does not acknowledge its last byte), and so are we
 (3.1.10: a device resets on any START, also one out of format).
 
-**4. I2C target on one thread: SDA held through a STOP, and the next address stored as data.**
+**4. Corrected: the I2C target on one thread held SDA through a STOP, and stored the next address as data.**
 `i2c/eeprom_24xx/microchip_24aa025uid/24aa025uid_bytewrite128_6ms_delay`, 1.310708 s. Smallest cut: that transfer
 alone, `A0 4B 4B`, wrong at 9 of 12 phases of the chip clock, right at all 12 with the line unit. After an odd register
 the program is still storing when the ninth clock falls, releases the acknowledge one clock late, and the STOP cannot

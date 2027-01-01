@@ -98,11 +98,11 @@ def place(mapping, st):
         else:
             for p in range(st.ce):
                 reach([-gat(what[1], p)], src, set(st.control_sources[2 * st.cnt + p]))
-    # Fixed conflict budget so processor speed never changes which mapping wins.
+    # Fixed conflict budget so processor speed never changes which mapping wins. The designs of this repository need up to 600.
     if not clauses:
         return dict(slot=[], pins=[], counter=[], group=[])
     with Solver(name="glucose4", bootstrap_with=clauses) as solver:
-        solver.conf_budget(300000)
+        solver.conf_budget(30000)
         ok = solver.solve_limited()
         if ok is None:
             raise TimedOut("placement search exhausted its conflict budget")

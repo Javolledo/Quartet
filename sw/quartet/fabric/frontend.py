@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 from .pins import INPUTS, OUTPUTS
 
@@ -18,11 +19,18 @@ class FabricError(ValueError):
     pass
 
 
+def find_yosys():
+    """The Yosys of requirements.txt if it is installed next to this Python, and only then the one on PATH: with the same
+    version, the same Verilog gives the same words in every computer."""
+    return (shutil.which("yowasp-yosys", path=str(Path(sys.executable).parent)) or shutil.which("yosys")
+            or shutil.which("yowasp-yosys"))
+
+
 class Source:
     def __init__(self, path, text, folder):
         self.path, self.folder = path, folder
         self.code = re.sub(r"/\*.*?\*/|//[^\n]*", lambda m: "\n" * m[0].count("\n"), text, flags=re.S)
-        self.tool = shutil.which("yosys") or shutil.which("yowasp-yosys")
+        self.tool = find_yosys()
         if not self.tool:
             self.fail("fabric", "install requirements.txt or put yosys on PATH")
         (folder / "user.v").write_text(text)

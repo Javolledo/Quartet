@@ -1,6 +1,6 @@
 // ----------------------------------------------------------------------------
 // Module    : lu_regs
-// Purpose   : register interface and configuration storage of a line unit (spec, section 9).
+// Purpose   : registers of a line unit, with the configuration of its eFPGA (spec, section 9).
 // Interface : we_i writes at the end of the clock. rdata_o answers addr_i in the same clock without depending on re_i.
 //             Configuration words share one data flip-flop and one strobe flip-flop each, so a write in the clock right
 //             after another configuration write is dropped and asserts cfg_lost_word_o.
