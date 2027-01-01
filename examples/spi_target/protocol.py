@@ -27,7 +27,8 @@ FASTEST, FASTEST_OTHER = 200, 230   # ns of a clock: in thread 0, in any other
 SHORTEST_HIGH = 35                  # ns of select high
 SHORTEST_LEAD, SHORTEST_LAG = 5, 20 # ns from the select to SCK, and back
 SHORTEST_SCK, SHORTEST_LOW = 18, 75 # ns of SCK high, and of SCK low, which has to be long enough for MISO
-TURN = 60                           # the same, and from select to SCK, when the checker looks: MISO turns on and off in 50 ns
+TURN = 60                           # the same, and from select to SCK, when the checker looks: MISO turns on and off in three clocks
+RELEASE = 3 * 1000 / 60 + 8         # ns from select high to a free MISO: three clocks and the delay of the output, 1.2 at the worst corner
 GAP = 2_000                         # enough for a change of the host at any clock
 
 WHO_AM_I, CTRL_REG1, READ, NEXT = 0x0F, 0x20, 0x80, 0x40
@@ -54,7 +55,7 @@ class Bus:
 
     def check(self, timing=None):
         """Without other limits, MISO has to settle in time for a controller that samples half a clock later."""
-        timing = timing or replace(LIS3DH, output=self.period / 2 - AROUND)
+        timing = timing or replace(LIS3DH, output=self.period / 2 - AROUND, disable=RELEASE)
         used = self.chip.wire(target_mod.DEFAULT_PINS["miso"]).used
         self.chip.spawn(Checker(self.pins, self.chip.report, self.fmt, timing, so_driven=used).run())
 
