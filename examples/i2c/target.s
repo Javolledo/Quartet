@@ -1,8 +1,10 @@
 ; I2C target on one thread, without a line unit: a sensor with 256 registers. The first byte of a write is the register
 ; number, which goes up by one with every byte, written or read.
 ;
-; A START or a STOP is a change of SDA while SCL stays high. Between transfers the thread waits on SDA, inside a byte
-; it reads the two wires in turn. It never stretches.
+; A START or a STOP is a change of SDA while SCL stays high. Between transfers the thread waits on SDA. Wherever a
+; controller can move SDA in a high time of SCL it reads the two wires in turn; it waits on SCL alone only while SCL is
+; low or the chip itself holds SDA down. A controller may end a read with a STOP in the acknowledge clock. It never
+; stretches.
 ;
 ; Spikes of 50 ns (UM10204), three clocks at 60 MHz: every edge and every bit gets a second look at the pin at least
 ; four clocks after the first, and two looks that differ on a bit get a third.
@@ -13,27 +15,26 @@
 .pin SCL, uio1
 .equ ADDRESS, 0             ; host: own address, 7 bits
 .equ SNAP, 1                ; thread: the word that is being sent
-.equ HELD, 2                ; thread: 0x100 | high byte of a write, until its low byte comes
+.equ HELD, 2                ; thread: 1 while the high byte of a write waits in r3 for its low byte
 .equ COUNT, 3               ; thread: bytes that the controller has written into registers
 .equ REGISTERS, 128         ; 128 words
 
-; r0 register number, r2 word address, r4 bit count, r5 return address
+; r0 register number, r2 word address, r3 the word of a write, r4 bit count, r5 return address
         ldi r0, 0                   ; a read before any write starts at register 0
 idle:   hi SDA
         waitp SDA, 1
+stopped:                            ; SDA has just been high: the next START may be here already, SDA low
         waitp SDA, 0
         waitp SDA, 0
         tstp SCL, 1
         bz idle
 
 started:
-        waitp SCL, 0
-        waitp SCL, 0
         ldi osr, 0xFF               ; nothing but released bits
         ldih osr, 0xFF
         ldi isr, 0
-        ldi r4, 7
-        call bits
+        ldi r4, 8
+        call from_low               ; SCL falls, or it is a STOP; then seven bits
         mov r1, isr
         ld r2, [ADDRESS]
         cmp r1, r2
@@ -54,45 +55,45 @@ started:
         call byte
         mov r0, isr                 ; the register number
         lo SDA
+        call word                   ; for a write that begins at an odd register
         waitp SCL, 1
         waitp SCL, 1
         waitp SCL, 0
         waitp SCL, 0
         hi SDA
+; The byte is stored under the acknowledge, which has to end with the ninth clock: held longer, it hides the STOP that
+; may come next. So only what cannot wait is done here, 13 instructions at most; the count follows.
 store:  call byte
         lo SDA
-        tsti r0, 1                  ; the rest goes during the ninth clock, which is waited for after it
+        tsti r0, 1
         bnz odd
-        mov r1, isr
-        ldih r1, 1
+        call word
+        mov r3, isr
+        swap r3, r3                 ; in its place, until the low byte comes
+        ldi r1, 1
         st r1, [HELD]
         jmp stored
-odd:    call word
-        ld r1, [HELD]
+odd:    ld r1, [HELD]
         cmpi r1, 0
-        bz only_low
-        swap r1, r1
-        addi r1, -1                 ; the high byte that was held, in its place
-        jmp merge
-only_low:
-        ld r1, [r2]
-        swap r1, r1
-        andi r1, 0xFF
-        swap r1, r1
-merge:  or r1, isr
-        st r1, [r2]
+        bnz merge
+        ld r3, [r2]                 ; the write began here: the high byte stays
+        swap r3, r3
+        andi r3, 0xFF
+        swap r3, r3
+merge:  or r3, isr
+        st r3, [r2]
         ldi r1, 0
         st r1, [HELD]
-stored: addi r0, 1
+stored: waitp SCL, 1
+        waitp SCL, 1
+        waitp SCL, 0
+        waitp SCL, 0
+        hi SDA                      ; the acknowledge ends here
+        addi r0, 1
         andi r0, 0xFF
         ld r1, [COUNT]
         addi r1, 1
         st r1, [COUNT]
-        waitp SCL, 1
-        waitp SCL, 1
-        waitp SCL, 0
-        waitp SCL, 0
-        hi SDA
         jmp store
 
 ; The address was acknowledged and SCL is low.
@@ -100,55 +101,38 @@ sending:
         call word                   ; also for an odd first register
         ld r1, [r2]
         st r1, [SNAP]
-        call fetch
-        waitp SCL, 1
-        waitp SCL, 1
-        waitp SCL, 0                ; the acknowledge clock
-        waitp SCL, 0
-send:   out SDA, msb                ; first bit, at once after the fall
-        ldi isr, 0
-        ldi r4, 8
-        call rest                   ; the last bit that goes out is the released one, for the answer of the controller
-        addi r0, 1
+        ldi r3, 0xFF                ; goes under a byte: the ninth bit that goes out is released
+        tsti r0, 1
+        bz first
+        swap r1, r1
+first:  or r1, r3
+        mov osr, r1
+        ldi r4, 9                   ; our acknowledge, and the eight bits
+        call rest
+; The next byte is fetched before the controller answers, into r1: osr gets it only if the byte was acknowledged. The
+; clock of the answer is watched like a bit, and it has to be reached early, so nothing is called on the way.
+send:   addi r0, 1
         andi r0, 0xFF
         tsti r0, 1
-        bnz same_word
-        call word
+        bnz low_byte
+        shr r2, r0
+        addi r2, 127
+        addi r2, REGISTERS - 127
+        own r2, r2
         ld r1, [r2]
         st r1, [SNAP]
-same_word:
-        call fetch
-        waitp SCL, 1
-        waitp SCL, 1
-        in SDA, msb
-        tsti isr, 1
-        bz looks_acked
-        tstp SDA, 1
-        bnz idle                    ; refused: a STOP or a repeated START follows
-        tstp SDA, 1
-        bnz idle
-        jmp acked
-looks_acked:
-        tstp SDA, 0
-        bnz acked
-        tstp SDA, 0
-        bz idle
-acked:  waitp SCL, 0
-        waitp SCL, 0
-        jmp send
-
-; osr = the byte of register r0 from SNAP, followed by a 1
-fetch:  ld r1, [SNAP]
-        tsti r0, 1
-        bnz low_byte
-        swap r1, r1
+        jmp picked
 low_byte:
-        andi r1, 0xFF
+        ld r1, [SNAP]
         swap r1, r1
-        addi r1, 127
-        addi r1, 1
-        mov osr, r1
-        ret
+picked: or r1, r3
+        ldi r4, 1
+        call answer
+        tsti isr, 1
+        bnz idle                    ; refused: nothing went out at the fall, what is left in osr is ones
+        ldi r4, 8
+        call rest
+        jmp send
 
 ; r2 = address of the word of register r0
 word:   shr r2, r0
@@ -156,6 +140,23 @@ word:   shr r2, r0
         addi r2, REGISTERS - 127
         own r2, r2
         ret
+
+; The clock of the controller's answer: rest, but the byte in r1 goes to osr only if the answer is an acknowledge.
+answer: waitp SCL, 1
+        waitp SCL, 1
+        in SDA, msb
+        tsti isr, 1
+        bz answered_low
+        tstp SDA, 1
+        bnz from_high               ; refused
+        tstp SDA, 1
+        bnz from_high
+        addi isr, -1
+        mov osr, r1
+        jmp from_low
+answered_low:
+        mov osr, r1
+        jmp looks_low
 
 ; Receives a byte into isr.
 byte:   ldi osr, 0xFF
@@ -221,16 +222,13 @@ condition:
         ld r1, [HELD]
         cmpi r1, 0
         bz held_done
-        call word
-        swap r1, r1
-        addi r1, -1
         ld r5, [r2]
         andi r5, 0xFF
-        or r1, r5
-        st r1, [r2]
+        or r5, r3
+        st r5, [r2]
         ldi r1, 0
         st r1, [HELD]
 held_done:
         cmpi r4, 0
-        bnz idle
+        bnz stopped
         jmp started

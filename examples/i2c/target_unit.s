@@ -19,7 +19,6 @@
 .equ NINES, 0x08C7          ; CTRL: while sending, nine bits: the last one is the answer of the controller
 .equ ACKNOWLEDGE, 0x10      ; TXC: one bit, tag 1
 .equ DATA, 0x28             ; TXC: nine bits, tag 2
-.equ LOOK, 200               ; clocks between two looks for a STOP while SCL stays high
 .equ TXE, 1
 .equ RXF, 2
 .equ START, 4
@@ -38,6 +37,9 @@ sleep:  waite LU.EV0 | LU.EV1, get
 started:
         li r1, BYTES
         st r1, LU.CTRL
+addressed:                          ; bytes are being received already
+        teste LU.RXF                ; a byte that was cut off may have left its flag
+        ld r1, LU.RXD
         ldi r1, ACKNOWLEDGE
         st r1, LU.TXC
         ld r3, [ADDRESS]
@@ -99,19 +101,19 @@ stored: addi r0, 1
         jmp store
 
 ; Receives a byte into r7 and acknowledges it. The byte counts when its eighth clock has ended: until then that clock
-; can turn out to be the one of a START or a STOP.
+; can turn out to be the one of a START or a STOP, so the events are read in turn with the wire. The next START may
+; follow a STOP after 500 ns.
 byte:   waite LU.RXF | LU.EV0 | LU.EV1, get
         cmpi r7, RXF
         bnz condition
         st r4, LU.TXD
-        ldi r1, LOOK
-eighth: sync r1                     ; a STOP leaves SCL high: without the limit it would only be seen at the next START
-        waitp SCL, 0, to
-        bnz fallen
+eighth: tstp SCL, 0
+        bnz low
         teste LU.EV0 | LU.EV1, get
         bz eighth
         jmp condition
-fallen: waitp SCL, 0                ; a second look: a spike is over by now
+low:    tstp SCL, 0                 ; a second look: a spike is over by now
+        bz eighth
         teste LU.EV0 | LU.EV1, get
         bnz condition
         ld r7, LU.RXD
@@ -124,13 +126,24 @@ sending:
         li r1, NINES
         st r1, LU.CTRL
         teste LU.TXE                ; the acknowledge has been loaded: the next one is the load of this byte
-        waitp SCL, 0                ; as in byte
-        waitp SCL, 0
+        waitp SCL, 0                ; not fall: the byte has to be queued before SCL rises again. SDA is high here,
+        waitp SCL, 0                ; only a repeated START can come, and it is still in time at the fall
         teste LU.EV0 | LU.EV1, get
         bnz condition
         st r6, LU.TXD
         addi r0, 1
         andi r0, 0xFF
+; The size of a word is taken with its first bit. Nine is set only until then: after a START at any later time, bytes
+; of eight are on already, however busy the thread is.
+sized:  ld r1, LU.STAT              ; 11:8: bits of the word so far
+        swap r1, r1
+        andi r1, 15
+        bnz taken
+        teste LU.EV0 | LU.EV1, get  ; a STOP may still come in the clock of the answer
+        bz sized
+        jmp condition
+taken:  li r1, BYTES
+        st r1, LU.CTRL
 send:   call fetch
         waite LU.TXE | LU.EV0 | LU.EV1, get
         cmpi r7, TXE
@@ -141,10 +154,14 @@ send:   call fetch
         bnz condition
         ld r1, LU.RXD
         tsti r1, 1
-        bz send
-        addi r0, -1                 ; refused: the byte that was queued has not been sent
+        bnz refused
+        li r1, NINES                ; acknowledged: before the first clock of the next byte
+        st r1, LU.CTRL
+        jmp sized
+refused:
+        addi r0, -1                 ; the byte that was queued has not been sent
         andi r0, 0xFF
-        jmp idle
+        jmp stopped
 
 ; r6 = the byte of register r0 followed by a 1, and r0 goes to the next one
 fetch:  tsti r0, 1
@@ -168,6 +185,8 @@ picked: andi r6, 0xFF
 
 ; r7: the flags found. A high byte that waits for its low byte is written now.
 condition:
+        li r1, BYTES                ; first: after a START the first rise of SCL may be 760 ns away
+        st r1, LU.CTRL
         ld r1, LU.RXD               ; a byte that was cut off may be there: unread, the next one would be an overrun
         ld r1, [HELD]
         cmpi r1, 0
@@ -185,5 +204,12 @@ condition:
         st r4, [HELD]
 held_done:
         tsti r7, START
-        bnz started
-        jmp idle
+        bnz addressed
+; After a STOP or a refused byte, bytes stay switched on, so that nothing is left to do but to wait for the START: it
+; may be 500 ns after a STOP, and the first rise of SCL 760 ns after it.
+stopped:
+        waite LU.RXF | LU.EV0 | LU.EV1, get
+        tsti r7, START
+        bnz addressed
+        ld r1, LU.RXD               ; clocks without a START, as a controller makes to free a bus: not read, an overrun
+        jmp stopped

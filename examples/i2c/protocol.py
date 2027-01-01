@@ -857,6 +857,159 @@ async def refused_values(dut):
     raise AssertionError("done, with the thread stopped")
 
 
+async def read_to_stop(master, register, count):
+    """A read whose last byte the controller acknowledges too, with the STOP in that same clock: SDA low, SCL high,
+    SDA rises. No such controller is in the standard; real ones do it."""
+    result = device.I2cResult()
+    master.inject, master.clocks = device.I2cErrorInjection(), 0
+    await master._start()
+    assert await master._send(SENSOR << 1, result) and await master._send(register, result)
+    await master._repeated_start()
+    assert await master._send(SENSOR << 1 | 1, result)
+    got = [await master._receive(ack=True) for _ in range(count - 1)]
+    value = 0
+    for _ in range(8):
+        value = value << 1 | await master._clock()
+    await master._stop()
+    return bytes(got + [value])
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(mode=["standard", "fast", "fast_plus"])
+async def target_stop_in_acknowledge(dut, mode):
+    """A controller that acknowledges the last byte it reads and raises SDA in the same high time of SCL: a STOP, and
+    the next START is answered (UM10204 3.1.10; seen in captures of real devices). Also a STOP in that high time with
+    nothing read before it, after the address of a write and with SCL high from the START to the STOP."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, mode, check=False, registers=pattern(16, 9))
+        await bench.load()
+        master = bench.master
+        for count in (1, 2, 3):                         # ends at an even and at an odd register
+            for _ in range(3):
+                assert (await bench.transfer(SENSOR, [0], read=1)).data == [pattern(16, 9)[0]]
+                got = await read_to_stop(master, 0, count)
+                assert got == pattern(16, 9)[:count], (count, got)
+        bench.sda.drive(0)                              # START and STOP with no clock between them
+        await delay(1_000)
+        bench.sda.release()
+        await delay(5_000)
+        r = await bench.transfer(SENSOR, [4], read=2)
+        assert r.acks == [True] * 3 and bytes(r.data) == pattern(16, 9)[4:6], r
+        for _ in range(27):                             # clocks after a STOP with no START, as to free a bus
+            bench.scl.drive(0)
+            await delay(5_000)
+            bench.scl.release()
+            await delay(5_000)
+        r = await bench.transfer(SENSOR, [4], read=2)
+        assert r.acks == [True] * 3 and bytes(r.data) == pattern(16, 9)[4:6], r
+        assert await chip.read(0, isa.sys_address("ERR"), 2) == [0, 0]
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(mode=["standard", "fast", "fast_plus"])
+async def target_cut_then_at_once(dut, mode):
+    """A STOP or a repeated START at every clock of a write of four bytes and of a read, wherever the controller has
+    SDA, and the next transfer after the shortest bus free time of the mode. Every byte is ones, so that a read leaves
+    SDA to the controller."""
+    registers = bytearray(b"\xff" * 256)
+    registers[0x80:0x90] = pattern(16, 11)
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, mode, check=False, registers=bytes(registers))
+        await bench.load()
+        master = bench.master
+        master.slack = 0
+        good = [True] * 3, list(pattern(16, 11)[:2])
+
+        async def cut(read, clocks, condition):
+            result = device.I2cResult()
+            master.inject, master.clocks = device.I2cErrorInjection(), 0
+            await master._start()
+            assert await master._send(SENSOR << 1, result), (read, clocks, condition, "address")
+            if read:
+                assert await master._send(0, result)
+                await master._repeated_start()
+                assert await master._send(SENSOR << 1 | 1, result)
+            for i in range(clocks):                     # a read: the ninth is the controller's acknowledge
+                await master._clock(0 if read and i % 9 == 8 else 1)
+            if condition == "stop":
+                await master._stop()                    # no delay: the transfer below waits the bus free time
+                return await master.transfer(SENSOR, [0x80], read=2)
+            await master._repeated_start()
+            after = device.I2cResult()
+            if await master._send(SENSOR << 1, after) and await master._send(0x80, after):
+                await master._repeated_start()
+                if await master._send(SENSOR << 1 | 1, after):
+                    after.data = [await master._receive(True), await master._receive(False)]
+            await master._stop()
+            return after
+
+        for condition in ("stop", "start"):
+            for read in (False, True):
+                for clocks in range(18 if read else 36):
+                    if not read and clocks % 9 == 8:    # the chip holds SDA there
+                        continue
+                    r = await cut(read, clocks, condition)
+                    assert (r.acks[:3], r.data) == good, (condition, read, clocks, r)
+        await delay(5_000)
+        assert await chip.read(0, isa.sys_address("ERR"), 2) == [0, 0]
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(mode=["fast", "fast_plus"])
+async def target_start_while_sending(dut, mode):
+    """A repeated START in the first bits that the chip sends, at every 20 ns of the high time of SCL for 1.5 us: the
+    thread may be queueing the next byte just then, and that byte must not delay the next acknowledge."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, mode, check=False, registers=bytes([0xFF] * 128 + list(pattern(16, 11))))
+        await bench.load()
+        master = bench.master
+        shortest = int(master.timing.su_sta)
+        for clocks in (0, 1):
+            for setup in range(shortest, shortest + 1_500, 20):
+                result = device.I2cResult()
+                master.inject, master.clocks = device.I2cErrorInjection(), 0
+                await master._start()
+                for value in (SENSOR << 1, 0):
+                    assert await master._send(value, result), (clocks, setup)
+                await master._repeated_start()
+                assert await master._send(SENSOR << 1 | 1, result), (clocks, setup)
+                for _ in range(clocks):
+                    await master._clock(1)
+                master.inject = device.I2cErrorInjection(su_sta=setup)
+                await master._repeated_start()
+                master.inject = device.I2cErrorInjection()
+                after = device.I2cResult()
+                assert await master._send(SENSOR << 1, after), (clocks, setup)
+                await master._stop()
+                r = await master.transfer(SENSOR, [0x80], read=2)
+                assert r.data == list(pattern(16, 11)[:2]), (clocks, setup, r)
+        assert await chip.read(0, isa.sys_address("ERR"), 2) == [0, 0]
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(low_ns=[1_000, 1_250])
+async def target_releases_in_time(dut, low_ns):
+    """The times of a controller in a capture: SCL low shorter than Fast mode allows and 2.25 us from one fall of SCL to
+    the next, with no rise time. The chip lets go of SDA after an acknowledge before the STOP, whatever it has to store.
+    Writes that begin at an even and at an odd register, at many phases of the chip's clock."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, "fast", rise_ns=0, check=False, registers=bytes(256))
+        await bench.load()
+        short = device.I2cErrorInjection(low=low_ns, high=2_250 - low_ns)
+        written = 0
+        for i in range(12):
+            await delay(21 * i + 1)
+            for first, data in ((0x4B, [0x4B]), (0x21, [i, i + 1, i + 2]), (0x60, [i, i + 1])):
+                r = await bench.master.transfer(SENSOR, [first, *data], inject=short)
+                await delay(3_000)
+                written += len(data)
+                assert r.acks == [True] * (2 + len(data)), (i, first, r.acks)
+                assert await bench.host("read", first, len(data)) == bytes(data), (i, first)
+                assert await bench.host("written") == written, (i, first)
+                await bench.host("write", first, bytes(len(data)))
+        assert await chip.read(0, isa.sys_address("ERR"), 2) == [0, 0]
+
+
 # --------------------------------------------------------------------------------------------- README and placing
 
 def readme_text():
@@ -1117,6 +1270,11 @@ async def target_works(dut, timing, jitter_ns=25, rounds=12, rise_ns=100, **sett
                 assert bytes(r.data) == data and all(r.acks), r
                 r = await bench.transfer(SENSOR, [i], read=3)
                 assert bytes(r.data) == pattern(32, 2)[i:i + 3], r
+                r = await bench.transfer(SENSOR, bytes([101]) + data)       # begins at an odd register
+                assert r.acks == [True] * 7, r.acks
+                assert await read_to_stop(bench.master, 101, 2) == data[:2]
+                r = await bench.transfer(SENSOR, [101], read=5)             # and the next START is answered
+                assert bytes(r.data) == data and all(r.acks), r
             MEASURED["target"] = 63e6 / (falls[-1] - falls[0])      # kbit/s on the wire, the rise times in it
         except (AssertionError, TimeoutError) as error:
             return str(error).split("\n")[0][:60]
@@ -1286,8 +1444,8 @@ async def resources(dut):
     words = len(controller.words), len(target.words), len(unit.words)
     data = lib.LIST + lib.LIST_SIZE, 4 + lib.REGISTERS
     print("resources: controller 1 thread, 0 line units, 0 LUTs, %d program words, %d data words, 883.2 kbit/s; target "
-          "1 thread, 0 line units, 0 LUTs, %d program words, %d data words, 418 kbit/s; target 1 thread, 1 line unit, "
-          "%d LUTs, %d program words, %d data words, 1130 kbit/s"
+          "1 thread, 0 line units, 0 LUTs, %d program words, %d data words, 492 kbit/s; target 1 thread, 1 line unit, "
+          "%d LUTs, %d program words, %d data words, 1179 kbit/s"
           % (words[0], data[0], words[1], data[1], luts, words[2], data[1]), flush=True)
     text = readme_text()
     for claim in ("Controller: %d program words, %d data words" % (words[0], data[0]),

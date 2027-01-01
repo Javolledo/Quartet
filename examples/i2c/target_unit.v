@@ -9,8 +9,9 @@
 // the line takes the new bit when SCL is low again. START and STOP are events 0 and 1. START restarts the unit.
 // TXC tag 1: the acknowledge of the chip, a clock that the receiver does not count. Tag 2: a byte that is sent with
 // a released ninth bit. If SDA is high there, the controller refused it and the line stays released.
-// From a START to the first rise of SCL the line is released as well: a word that the thread wrote just after it,
-// for the transfer that ended, goes by without being seen.
+// From a START to the first rise of SCL the unit stays restarted: a word that the thread writes just after the START,
+// for the transfer that ended, is dropped. Sent, it would keep the shifter for nine clocks and delay the acknowledge
+// of the address.
 module fabric (
    input clk, input rst_n, input [3:0] pin, input tx_bit, input tx_act, input rx_last, input [3:0] tag,
    input [1:0] pin_q, output [0:0] line, output rx_bit, output rx_valid, output tx_stall, output restart,
@@ -23,8 +24,8 @@ module fabric (
    fabric_counter #(.LIMIT(5)) u_sda (.clk(clk), .rst_n(rst_n), .en(1'b1), .clr(pin[1] ~^ sda), .q(), .tc(due));
    wire start = due & scl & sda & ~pin[1], stop = due & scl & ~sda & pin[1];
    assign ev = {stop, start};
-   assign restart = start;
-   assign rx_bit = sda, rx_valid = rise & ~(tx_act & tag[0] & ~fresh);
+   assign restart = start | (fresh & ~rise);
+   assign rx_bit = sda, rx_valid = rise & ~(tx_act & tag[0]);
    assign tx_stall = ~rise;
    assign line[0] = ~low;                               // open drain: 1 releases the bus
    always @(posedge clk or negedge rst_n)
@@ -43,5 +44,5 @@ module fabric (
       else fresh <= start | (fresh & ~rise);
    always @(posedge clk or negedge rst_n)
       if (!rst_n) low <= 0;
-      else low <= scl ? low : tx_act & ~tx_bit & ~refused & ~fresh;
+      else low <= scl ? low : tx_act & ~tx_bit & ~refused;
 endmodule
