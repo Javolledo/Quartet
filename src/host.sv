@@ -2,9 +2,9 @@
 // Module    : host
 // Purpose   : host port: SPI target that turns each word into one access to a cluster or to the registers of the chip
 //             (spec, sections 7 and 12).
-// Interface : req_o stays the same until gnt_i, or until a new command cancels it. Address and data of a request, and of a write
-//             to the pin matrix, keep their value in the two clocks after they are served. The answer of a read comes one clock
-//             after gnt_i.
+// Interface : req_o stays the same until gnt_i, or until a new command cancels it. Address and data of a request, and
+//             of a write to the pin matrix, keep their value in the two clocks after they are served. The answer of a
+//             read comes one clock after gnt_i.
 // Latency   : miso_o changes at most four clocks after the rising edge of the SPI clock at the pin.
 // ----------------------------------------------------------------------------
 module host #(
@@ -137,7 +137,7 @@ module host #(
 
       assign cmd_sel_cur = cmd_sel_q;
       assign req_sel_cur = req_sel_q;
-      assign req_sel_o   = req_valid_q ? (req_sel_q ? 2'b10 : 2'b01) : 2'b00;
+      assign req_sel_o   = {req_valid_q && req_sel_q, req_valid_q && !req_sel_q};
       assign gnt_hit     = req_valid_q && (req_sel_q ? gnt_i[1] : gnt_i[0]);
       assign rdata_sel   = req_sel_q ? rdata_i[1] : rdata_i[0];
    end else begin : g_one

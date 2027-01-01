@@ -1,8 +1,8 @@
 // ----------------------------------------------------------------------------
 // Module    : cfg_word
 // Purpose   : configuration bits that are written together. The kind of cell is chosen here and nowhere else.
-// Interface : we_i comes straight from a flip-flop. data_i keeps its value in the clock of we_i and in the next one. With both,
-//             a latch is safe: its gate has no glitches, and its data does not change while it closes.
+// Interface : we_i comes straight from a flip-flop. data_i keeps its value in the clock of we_i and in the next one.
+//             With both, a latch is safe: its gate has no glitches, and its data does not change while it closes.
 // Latency   : none. word_o is already data_i in the clock of we_i, with latches and with flip-flops.
 // ----------------------------------------------------------------------------
 module cfg_word #(

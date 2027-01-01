@@ -304,8 +304,8 @@ module seq (
    // two low bits, which do not change on the way, say in which of them.
    assign soon1      = (lag1_q[15:2] == '1);
    assign due_now[0] = soon0_q && (lag0_q[1:0] == 2'd0);
-   assign due_now[1] = soon1   && (lag1_q[1:0] == 2'd3);
-   assign due_now[2] = soon2_q && (lag2_q[1:0] == 2'd2);
+   assign due_now[1] = soon1   && (lag1_q[1:0] == 2'd3);      // waive L-08: the low bits of -1
+   assign due_now[2] = soon2_q && (lag2_q[1:0] == 2'd2);      // waive L-08: the low bits of -2
    assign due_now[3] = soon3_q && (lag3_q[1:0] == 2'd1);
 
    always_ff @(posedge clk or negedge rst_n) begin : p_places

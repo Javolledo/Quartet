@@ -167,7 +167,7 @@ module seq_alu (
             case ({first_high, four})
                2'b00:   r_sel = R_DOWN1;
                2'b01:   r_sel = R_DOWN4;
-               2'b10:   r_sel = R_UP1;
+               2'b10:   r_sel = R_UP1;             // waive L-08: {first_high, four}
                default: r_sel = R_UP4;
             endcase
          end

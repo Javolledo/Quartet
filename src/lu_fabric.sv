@@ -1,9 +1,9 @@
 // ----------------------------------------------------------------------------
 // Module    : lu_fabric
-// Purpose   : eFPGA of a line unit (spec, section 10): elements of one LUT and one flip-flop in two levels, one counter, and
-//             the selectors between them. Every connection below is a rule of that section, not a table.
-// Interface : en_i = 0 holds the flip-flops and the outputs at 0. cfg_we_i has one strobe per word, straight from flip-flops,
-//             and goes only to cfg_word, which needs that.
+// Purpose   : eFPGA of a line unit (spec, section 10): elements of one LUT and one flip-flop in two levels, one
+//             counter, and the selectors between them. Every connection below is a rule of that section, not a table.
+// Interface : en_i = 0 holds the flip-flops and the outputs at 0. cfg_we_i has one strobe per word, straight from
+//             flip-flops, and goes only to cfg_word, which needs that.
 // Latency   : chosen by the program: from the same clock to one clock more per flip-flop in the path.
 // ----------------------------------------------------------------------------
 module lu_fabric #(
@@ -32,9 +32,9 @@ module lu_fabric #(
    localparam int unsigned N_PAIR     = 2;                              // signals of each group that an input can take
    localparam int unsigned AT_POOL    = N_IN * N_PAIR;                  // first choice that comes from the pool
    localparam int unsigned N_RX       = 3;                              // rx_last, rx_hunt, crc_msb
-   localparam int unsigned N_POOL     = CNT_W + 1 + N_RX + N_LUT;       // counter and its end, those three, the elements
+   localparam int unsigned N_POOL     = CNT_W + 1 + N_RX + N_LUT;       // counter, its end, those three, elements
    localparam int unsigned N_OWN      = N_POOL / N_IN;                  // every input has its own quarter of the pool
-   localparam int unsigned N_FAR      = N_CHOICE - AT_POOL - N_OWN;     // and a few signals of the quarter two places away
+   localparam int unsigned N_FAR      = N_CHOICE - AT_POOL - N_OWN;     // and a few of the quarter two places away
    localparam int unsigned AT_FAR     = AT_POOL + N_OWN;
    localparam int unsigned FAR_STEP   = 2;
 
@@ -61,7 +61,8 @@ module lu_fabric #(
    localparam int unsigned WORD_CNT   = WORD_OUT + N_OUT / OUT_PER_W;   // shared with the last output
    localparam int unsigned WORD_CTL   = WORD_CNT + 1;
 
-   // Place of element e in the selector of output j: after the constant 0 and after the elements before it that j can take
+   // Place of element e in the selector of output j: after the constant 0 and after the elements before it that j can
+   // take
    function automatic int unsigned out_place(input int unsigned j, input int unsigned e);
       out_place = 1;
       for (int unsigned k = 0; k < e; k++) begin
@@ -71,9 +72,10 @@ module lu_fabric #(
       end
    endfunction
 
-   logic [1:0]                pin_q;               // pins 0 and 1 one clock later. Also while en_i is 0: no false edge at the start
+   // Pins 0 and 1 one clock later. Also while en_i is 0, so there is no false edge at the start.
+   logic [1:0]                pin_q;
    logic [N_LUT-1:0]          elem_q, elem_next, lut, elem_take;
-   logic [N_FIRST-1:0]        y_first, y_second;   // LUT or flip-flop. Two vectors, because the second depends on the first
+   logic [N_FIRST-1:0]        y_first, y_second;   // LUT or flip-flop. Two vectors: the second depends on the first
    logic [N_LUT-1:0]          elem_y;
    logic [N_LUT-1:0]          cfg_comb, cfg_ce;
    logic [N_IN-1:0][N_IN-1:0] group;
@@ -92,7 +94,8 @@ module lu_fabric #(
    assign group[2]    = {in_i.tag[1:0], in_i.rx_end, in_i.rx_mid};
    assign group[3]    = {in_i.tag[3:2], in_i.pin[3:2]};
 
-   // Only the second level and the controls see a LUT of the first level without its flip-flop, so there can be no loop.
+   // Only the second level and the controls see a LUT of the first level without its flip-flop, so there can be no
+   // loop.
    assign pool_first  = {elem_q, in_i.rx_last, in_i.rx_hunt, in_i.crc_msb, cnt_end, cnt_q};
    assign pool_second = {elem_q[N_LUT-1:N_FIRST], y_first, in_i.rx_last, in_i.rx_hunt, in_i.crc_msb, cnt_end, cnt_q};
 
@@ -119,7 +122,7 @@ module lu_fabric #(
    );
 
    for (genvar e = 0; e < N_LUT; e++) begin : g_elem
-      localparam int unsigned TURN = e / N_IN;     // turns the groups, so that not all the elements can take the same pairs
+      localparam int unsigned TURN = e / N_IN;     // turns the groups: not all the elements take the same pairs
 
       logic [N_CHOICE-1:0]   truth;
       logic [N_IN*SEL_W-1:0] sel;

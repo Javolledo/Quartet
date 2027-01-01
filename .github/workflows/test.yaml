@@ -1,4 +1,4 @@
-# The three examples of the bench on the RTL, as in the template of Tiny Tapeout.
+# The lint, and the three examples of the bench on the RTL as in the template of Tiny Tapeout.
 name: test
 
 on:
@@ -11,6 +11,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: YosysHQ/setup-oss-cad-suite@v4
+      - run: verif/lint.sh
+
   test:
     runs-on: ubuntu-26.04
     timeout-minutes: 20

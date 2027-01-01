@@ -1,8 +1,9 @@
 // ----------------------------------------------------------------------------
 // Module    : input_sync
 // Purpose   : two flip-flops for each asynchronous input.
-// Interface : pin_i is asynchronous, level_o belongs to clk. There is no reset on purpose: the reset pin is low for at least
-//             four clocks, so the first level that the chip sees is already the one of the pin (spec, section 13).
+// Interface : pin_i is asynchronous, level_o belongs to clk. There is no reset on purpose: the reset pin is low for
+//             at least four clocks, so the first level that the chip sees is already the one of the pin (spec,
+//             section 13).
 // Latency   : in clock c, level_o is the level that the pin had at rising edge c - 1.
 // ----------------------------------------------------------------------------
 module input_sync #(

@@ -4,7 +4,7 @@ These rules apply to everything under `src/`. The goal is code that a reader who
 file by file, and that the open tools (Yosys, Verilator, Icarus) read the same way.
 
 - **Language:** SystemVerilog, the synthesizable subset listed in section 2.
-- **Checked by:** `V` = Verilator `-Wall`, `Y` = Yosys `check -assert`, `R` = review.
+- **Checked by:** `V` = Verilator `-Wall`, `Y` = Yosys `check -assert`, `P` = `verif/rules.py`, `R` = review.
 - **Exceptions:** write `// waive <ID>: <reason>` on the line that breaks the rule. No reason, no exception.
 - The code in `prototype/` is older than these rules and does not follow them. It is there to back up numbers, and none of
   it goes to silicon.
@@ -13,7 +13,7 @@ file by file, and that the open tools (Yosys, Verilator, Icarus) read the same w
 
 | ID | Rule | Check |
 |---|---|---|
-| S-01 | One module or package per file, and the file has its name. | V |
+| S-01 | One module or package per file, and the file has its name. | V, P |
 | S-02 | One job per module. If its purpose needs an "and", split it. | R |
 | S-03 | The `tt_um_*` wrapper holds only pins, the reset synchroniser, the input synchronisers and one instance of the core. | R |
 | S-04 | Every asynchronous input goes through two flip-flops before any logic. | R |
@@ -27,13 +27,13 @@ file by file, and that the open tools (Yosys, Verilator, Icarus) read the same w
 | ID | Rule | Check |
 |---|---|---|
 | L-01 | Allowed: `logic`, `always_ff`, `always_comb`, `assign`, `enum`, packed `struct`, `package`, `generate for`/`if`, pure functions. | R |
-| L-02 | Not allowed in RTL: `initial`, delays, `casex`, `casez`, `always @*`, `x` or `z` values, wildcard imports. | V, R |
+| L-02 | Not allowed in RTL: `initial`, delays, `casex`, `casez`, `always @*`, `x` or `z` values, wildcard imports. | V, P |
 | L-03 | `<=` only in `always_ff`, `=` only in `always_comb`. | V |
 | L-04 | Both sides of an assignment, comparison or port have the same width. Extend or cut explicitly. | V |
 | L-05 | Vectors go from high to low: `[W-1:0]`. | V |
 | L-06 | A loop has constant bounds. | R |
 | L-07 | Names are declared before use. Nothing is implicit. | V |
-| L-08 | No literal numbers in the logic, except 0 and 1. Use a parameter or a package constant. | R |
+| L-08 | No literal numbers in the logic, except 0 and 1. Use a parameter or a package constant. | P |
 | L-09 | No arrays of `struct`, no enum values in `? :`. Icarus stops with an error and Yosys reads the first one wrongly without failing. For several of something, use one packed array per field. | V, Y |
 
 ## 3. Names
@@ -55,7 +55,7 @@ file by file, and that the open tools (Yosys, Verilator, Icarus) read the same w
 - **N-12.** A signal keeps its name through the whole hierarchy. Only the suffix changes.
 - **N-13.** One-letter names only for loop variables.
 
-Lint covers N-06 for generate blocks. The rest of this section is review.
+Lint covers N-06, and `verif/rules.py` the suffixes of N-04, N-05 and N-07. The rest of this section is review.
 
 ## 4. Clock, reset and state
 
@@ -89,9 +89,9 @@ Lint covers N-06 for generate blocks. The rest of this section is review.
 
 | ID | Rule | Check |
 |---|---|---|
-| F-01 | Three spaces per level, no tabs, 120 columns at most, one statement per line. | R |
-| F-02 | `begin` and `end` always, also for a single statement. | R |
-| F-03 | Every module has the header of section 8: purpose, interface, latency. | R |
+| F-01 | Three spaces per level, no tabs, 120 columns at most, one statement per line. | P |
+| F-02 | `begin` and `end` always, also for a single statement. | P |
+| F-03 | Every module has the header of section 8: purpose, interface, latency. | P |
 | F-04 | Comment every register that is not obvious from its name, and every decision that a reader could question. | R |
 | F-05 | A comment gives the reason. It does not repeat the line in words. | R |
 
@@ -99,11 +99,11 @@ Lint covers N-06 for generate blocks. The rest of this section is review.
 
 | ID | Rule |
 |---|---|
-| T-01 | Every property claimed in the documentation has an ID and a test or a proof with the same ID. |
+| T-01 | Every property claimed in the documentation names the test or the proof behind it (`verification.md`). |
 | T-02 | Every test has a negative control: a fault put there on purpose that makes it fail. |
 | T-03 | A bug adds the test that would have caught it, in the same commit as the fix. |
 | T-04 | The other end of a protocol test is an independent model, not a copy of our own logic. |
-| T-05 | Lint is clean on every commit: `verif/lint.sh`, which runs Verilator with `-Wall`, Icarus and Yosys. |
+| T-05 | Lint is clean on every commit: `verif/lint.sh`, which runs Verilator with `-Wall`, Icarus, Yosys and `verif/rules.py`. |
 | T-06 | The main tests also run on the gate-level netlist before submission. |
 
 ## 8. Example

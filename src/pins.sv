@@ -2,7 +2,8 @@
 // Module    : pins
 // Purpose   : pin matrix: decides in every clock the level and the enable of each output (spec, section 11).
 // Interface : for each cluster, one action of the thread that executes and up to four timed ones. cfg_we_i writes the
-//             configuration word of one output. deny_*_o say, in the same clock, that a pin did not belong to the thread.
+//             configuration word of one output. deny_*_o say, in the same clock, that a pin did not belong to the
+//             thread.
 // Latency   : an action of clock c is on the output at the end of clock c.
 // ----------------------------------------------------------------------------
 module pins #(
@@ -121,7 +122,7 @@ module pins #(
       assign c_now_mask = now_mask_i[c];
       assign c_now_lvl  = now_level_i[c];
       assign c_now_en   = now_enable_i[c];
-      assign unused_now = &{c_now_lvl[15:N_OUT], c_now_en[15:N_OUT], 1'b0};  // pins that do not exist: only their mask matters
+      assign unused_now = &{c_now_lvl[15:N_OUT], c_now_en[15:N_OUT], 1'b0};  // pins that do not exist
       assign c_t_pin0   = timed_pin_i[c][0];
       assign c_t_pin1   = timed_pin_i[c][1];
       assign c_t_pin2   = timed_pin_i[c][2];
@@ -133,7 +134,7 @@ module pins #(
          case (thread_i)
             2'd0:    now_group = c_grp0;
             2'd1:    now_group = c_grp1;
-            2'd2:    now_group = c_grp2;
+            2'd2:    now_group = c_grp2;                // waive L-08: number of the thread
             default: now_group = c_grp3;
          endcase
       end

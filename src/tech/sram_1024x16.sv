@@ -1,6 +1,7 @@
 // ----------------------------------------------------------------------------
 // Module    : sram_1024x16
-// Purpose   : one single-port memory of 1024 words. In silicon, the IHP macro. In simulation, a model with the same timing.
+// Purpose   : one single-port memory of 1024 words. In silicon, the IHP macro. In simulation, a model with the same
+//             timing.
 // Interface : en_i starts an access. we_i chooses write or read.
 // Latency   : rdata_o is valid one clock after a read, and keeps its value until the next read.
 // ----------------------------------------------------------------------------
@@ -45,9 +46,9 @@ module sram_1024x16 (
    always_ff @(posedge clk) begin : p_mem
       if (en_i) begin
          if (we_i) begin
-            mem[addr_i] <= wdata_i;
+            mem[addr_i] <= wdata_i;     // waive N-07: the memory, with the name of the macro
          end else begin
-            rdata_o <= mem[addr_i];
+            rdata_o <= mem[addr_i];     // waive N-07: the register of the macro, inside it
          end
       end
    end

@@ -69,7 +69,8 @@ module lu_rx (
    assign rx_clear       = !ron_q || flush;
    assign rsh_we         = rx_valid_i && !rx_clear;
    assign rx_has_bits    = rx_valid_i || (cnt_rx_bit_q != '0);
-   assign done           = !rx_clear && !hunt_q && ((rx_valid_i && (cnt_rx_bit_q == size)) || (rx_cut_i && rx_has_bits));
+   assign done           = !rx_clear && !hunt_q && ((rx_valid_i && (cnt_rx_bit_q == size)) ||
+                                                  (rx_cut_i && rx_has_bits));
    // When done is high, the completed word has n = rcnt + rx_valid bits (1..16), so n - 1 fits in 4 bits.
    assign rlen_done      = rx_valid_i ? cnt_rx_bit_q : (cnt_rx_bit_q - CNT_W'(1));
    assign rsh_shift_left = {rsh_q[WORD_W-2:0], rx_bit_i};

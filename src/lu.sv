@@ -1,9 +1,10 @@
 // ----------------------------------------------------------------------------
 // Module    : lu
 // Purpose   : line unit: turns words into bits and bits into words, through its eFPGA (spec, section 9).
-// Interface : registers behind we_i, re_i, addr_i, wdata_i, rdata_o. raise_o and the errors are high in the clock of the event.
-// Latency   : rdata_o answers in the same clock as addr_i. A write counts from the next clock, except the configuration of the
-//             eFPGA.
+// Interface : registers behind we_i, re_i, addr_i, wdata_i, rdata_o. raise_o and the errors are high in the clock of
+//             the event.
+// Latency   : rdata_o answers in the same clock as addr_i. A write counts from the next clock, except the
+//             configuration of the eFPGA.
 // ----------------------------------------------------------------------------
 module lu #(
    parameter int unsigned N_LUT = 16,

@@ -1,8 +1,8 @@
 // ----------------------------------------------------------------------------
 // Module    : cluster
 // Purpose   : joins four threads, their two memories and two line units (spec, section 1). Only wiring.
-// Interface : one request port for the host, the actions of the threads and the lines for the pin matrix, and the signals to the
-//             other cluster.
+// Interface : one request port for the host, the actions of the threads and the lines for the pin matrix, and the
+//             signals to the other cluster.
 // Latency   : none of its own.
 // ----------------------------------------------------------------------------
 module cluster #(
