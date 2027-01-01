@@ -47,6 +47,8 @@ module host_req #(
       NEXT      = 3'b100                           // that word can take its place now
    } state_t;
 
+   // Synthesis keeps these codes. In a one-hot code, the value with no bit set would have no way out.
+   (* fsm_encoding = "none" *)
    state_t               state_q, state_next;
 
    logic                 write_q, write_next;      // the command: its direction, where it goes, and the next address

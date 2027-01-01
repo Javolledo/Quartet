@@ -1,9 +1,10 @@
-"""Structure of the chip, read from the netlist that Yosys makes of src/: clocks, resets, synchronisers, outputs, latches.
+"""Structure of the chip, read from the netlist that Yosys makes of src/: clocks, resets, synchronisers, outputs, latches, and
+that synthesis does not change the codes of a state machine.
 
     python verif/structure.py             # part of verif/lint.sh
     python verif/structure.py --broken    # the same on broken copies of src/: each rule has to notice its own
 
-The rules are in docs/coding-rules.md: S-04, S-05, S-07, C-01 to C-06. A flip-flop is named by the path of its output.
+The rules are in docs/coding-rules.md: S-04, S-05, S-07, C-01 to C-06, C-10. A flip-flop is named by the path of its output.
 """
 import json
 import re
@@ -43,21 +44,25 @@ BROKEN = [
     ("C-04", "seq.sv", "         x_run_q   <= 1'b0;\n", ""),
     ("C-05", "timebase.sv", "assign high_late_o = high_late_q;", "assign high_late_o = rst_n ? high_late_q : '0;"),
     ("C-06", "tech/cfg_word.sv", ".GATE(we_i)", ".GATE(we_i && data_i[0])"),
+    ("C-10", "host_req.sv", '(* fsm_encoding = "none" *)', ""),
+    ("C-10", "host_spi.sv", '(* fsm_encoding = "none" *)', ""),
 ]
 
 
 def netlist(src, clusters):
-    """The flat chip before and after removing what drives nothing, as the JSON of Yosys."""
+    """The flat chip, the same without what drives nothing, and then with the state machines that synthesis would give a new
+    code to. Each one as the JSON of Yosys."""
     files = " ".join(str(src / name) for name in (src / "files.f").read_text().split())
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         (work / "cells.v").write_text(CELLS)
         script = (f"read_verilog -sv -DCFG_LATCH -DSRAM_MACRO {work}/cells.v {files}; chparam -set N_CLUSTER {clusters} {TOP}; "
-                  f"hierarchy -check -top {TOP}; proc; flatten; write_json {work}/all.json; opt_clean; write_json {work}/used.json")
+                  f"hierarchy -check -top {TOP}; proc; flatten; write_json {work}/all.json; opt_clean; write_json {work}/used.json; "
+                  f"opt_expr; opt_clean; opt -nodffe -nosdff; fsm_detect; fsm_extract; write_json {work}/fsm.json")
         run = subprocess.run(["yosys", "-q", "-p", script], capture_output=True, text=True)
         if run.returncode:
             return None, run.stderr.strip()[-300:]
-        return [json.loads((work / f"{name}.json").read_text())["modules"][TOP] for name in ("all", "used")], ""
+        return [json.loads((work / f"{name}.json").read_text())["modules"][TOP] for name in ("all", "used", "fsm")], ""
 
 
 class Chip:
@@ -89,7 +94,7 @@ class Chip:
         return re.sub(r"\[\d+\]$", "", self.name.get(out[0], cell)) if out else cell
 
 
-def rules(everything, used):
+def rules(everything, used, recoded):
     """[(rule, text)] of what breaks a rule, and the count of what was looked at."""
     chip, bad = Chip(used), []
     clk, rst_pin = chip.bit("clk"), chip.bit("rst_n")
@@ -145,6 +150,12 @@ def rules(everything, used):
                 bad.append(("C-03", f"{chip.label(name)} is not reset by the synchroniser"))
         elif "latch" in cell["type"] or cell["type"] == "$sr":
             bad.append(("C-06", f"{chip.label(name)} is a latch"))
+
+    # recovery.py proves that no code of a state machine is a trap. That says nothing about other codes.
+    for cell in recoded["cells"].values():
+        if cell["type"] == "$fsm":
+            name = cell["parameters"]["NAME"].lstrip(chr(92))
+            bad.append(("C-10", f"synthesis gives a new code to {name}"))
 
     before = Chip(everything)
     bad += [("S-07", f"nobody uses {before.label(name)}") for name in before.flops if name not in chip.flops]

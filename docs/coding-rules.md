@@ -68,10 +68,10 @@ Lint covers N-06, and `verif/rules.py` the suffixes of N-04, N-05 and N-07. The 
 | C-04 | Every flip-flop has a reset value in its `always_ff`. A value in the declaration is forbidden: it does nothing in silicon. | V, P |
 | C-05 | Reset only drives reset pins. It never enters the logic. | V, P |
 | C-06 | No latches. The only exception is the configuration bit, a library cell kept in `src/tech/`. | V, Y, P |
-| C-07 | A state machine has an `enum`, one block for the next state and one for the registers. `default` returns to the reset state. | R |
+| C-07 | A state machine has an `enum`, one block for the next state and one for the registers. `default` returns to the reset state. Its register carries `fsm_encoding = "none"`, so that synthesis keeps the codes that were proved. | R, P |
 | C-08 | Every counter returns to a known value from any value it can hold. | F, R |
 | C-09 | Configuration made only of zeros does nothing: no pin driven, no event raised, no thread running. | test |
-| C-10 | No state is a trap. Whatever a block holds, also what it can never reach, the normal way to stop it makes it forget it. | F |
+| C-10 | No state is a trap. Whatever a block holds, also what it can never reach, the normal way to stop it makes it forget it. | F, P |
 
 ## 5. Combinational logic and instances
 
@@ -133,6 +133,7 @@ module lu_shift_ctrl #(
 
    typedef enum logic [0:0] {IDLE, SHIFT} state_t;
 
+   (* fsm_encoding = "none" *)
    state_t           state_q, state_next;
    logic [DIV_W-1:0] cnt_clk_q, cnt_clk_next; // clocks already spent in this bit
    logic [3:0]       cnt_bit_q, cnt_bit_next; // bits left after this one

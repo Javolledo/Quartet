@@ -25,7 +25,8 @@ Each proof also has to reach a good end, so that no assumption can make it true 
 
 - Registers that belong to the program stay as they were when a thread stops: `r0` to `r7`, `z`, `n` and the deadline. So do `SUM` and `HERR`.
 - A thread can wait for ever in `waitp` or `waite` without a limit, because the program says so. The host stops it.
-- The bit timers compare with `DIV` for equality. If `DIV` becomes smaller while they run, one bit can last up to 4,096 clocks.
-- Synthesis: the netlist is in `verif/gates`.
+- Synthesis. Yosys likes to give a state machine a one-hot code, and there the value with no bit set has no way out. So the two state
+  machines of the host port keep their codes (`fsm_encoding = "none"`), and `verif/structure.py` fails if synthesis changes one.
+  The netlist itself is in `verif/gates`.
 
 Needs Yosys with `yosys-smtbmc`, and Z3.

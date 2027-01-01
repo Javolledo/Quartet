@@ -13,7 +13,7 @@ Three rules guided all of it:
 |---|---|---|---|
 | Attack on the text | Can the specification itself be wrong? | Three AI models that try to break it, before any RTL | Section 2 |
 | Lint | Is the RTL plain and without surprises? | Verilator, Icarus and Yosys, no warning allowed | `verif/lint.sh` |
-| Structure | One clock, one reset, every input synchronised, every output from a flip-flop? | The netlist of Yosys, and 13 broken copies | `verif/structure.py` |
+| Structure | One clock, one reset, every input synchronised, every output from a flip-flop, every state machine with its own codes? | The netlist of Yosys, and 15 broken copies | `verif/structure.py` |
 | Recovery proof | Is there a state with no way out? | SMT, from any value of the flip-flops | `verif/recovery/recovery.py` |
 | Lockstep | Does the RTL do what the specification says, in every clock? | A second implementation in C++ | `verif/lockstep/run.sh` |
 | eFPGA proof | Do these 39 words do the same as this Verilog? | SAT, for every input | `python -m quartet.fabric x.v --prove --spoil` |

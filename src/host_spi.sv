@@ -28,6 +28,7 @@ module host_spi (
 
    typedef enum logic [1:0] {COMMAND, WRITE, READ} state_t;
 
+   (* fsm_encoding = "none" *)                     // synthesis keeps the codes: no value is without a way out
    state_t             state_q, state_next;
    logic [3:0]         cnt_bit_q, cnt_bit_next;    // bits of this word that have arrived
    logic               sck_q;
