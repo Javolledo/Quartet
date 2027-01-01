@@ -15,8 +15,8 @@ Own lines: code lines (no comments) that only this protocol has. Resources: thre
 | | reader | 2 MHz | spi + ad79x0 | 4 | 1/1/6/211 |
 | MAX7219 | display | 1, 4 MHz | spi + max7219 | 9 | 1/1/7/49 |
 | | driver | 1 MHz | spi + max7219 | 8 | 1/1/6/211 |
-| SD card, SPI mode | card | 0.4, 2 MHz | spi + sdcard_spi | 282 (new program) | 1/1/7/219 |
-| | host | 2 MHz | spi + sdcard_spi | 75 | 1/1/6/211 |
+| SD card, SPI mode | card | 0.4, 2 MHz | spi + sdcard_spi | 297 (new program) | 1/1/7/231 |
+| | host | 2 MHz | spi + sdcard_spi | 77 | 1/1/6/211 |
 | EDID over DDC | monitor | 100, 400 kbit/s | i2c + edid | 30 | 1/0/0/189 |
 | | reader | 100 kbit/s | i2c + edid | 12 | 1/0/0/254 |
 | MCP23008 | expander | 100, 400 kbit/s | i2c + mcp230xx | 55 | 2/0/0/230 |
@@ -46,9 +46,9 @@ verif/sigrok/sim_build/venv/bin/python -B examples/bus_family/sigrok_cases.py --
 ## Limits, and what does not fit
 - Shift devices: the next word is armed when a frame ends, so the AD7920 gives the code set before the last frame
   ended, not the one at /CS fall. MAX7219: no DOUT (last of a chain). SSI: no repeat of a word for multi-turn readers.
-- SD card: two blocks of 512 bytes (771 data words with the spare buffer); CMD0, 8, 16, 17, 24, 55, 41, 58 only. No
-  CMD9 or CMD10: an operating system will not mount it. No check of CRC7. The CRC16 of a block that the card sends is
-  stored by the host computer. `sdcard_spi` follows one block per capture and checks no CRC: `spi` judges every byte.
+- SD card: two blocks of 512 bytes (771 data words with the spare buffer); CMD0, 8, 16, 17, 24, 55, 41, 58, 59 only. No
+  CMD9 or CMD10: an operating system will not mount it. No check of CRC7, and of CRC16 only after CMD59. The host
+  stores the CRC16 of a block to send. `sdcard_spi` follows one block per capture and no CRC: `spi` judges every byte.
 - EDID: a controller can write it. MCP23008: GP0-GP5 only, no interrupts or pull-ups; a controller write of GPIO
   between the port thread's check and its write can be lost.
 - SMBus device: words and the low byte of a read only, no clock stretching, spike filter or timeout; a write without

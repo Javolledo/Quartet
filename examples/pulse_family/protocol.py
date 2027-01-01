@@ -345,6 +345,26 @@ async def rfid_reader(dut, coding, cycles):
         await bench.end()
 
 
+@cocotb.test(skip=RTL)
+async def rfid_reader_edges(dut):
+    """A reader module that moves every edge that rises, as an RDM630 does: 85 us late and then early. One that comes
+    more than a quarter of a bit too late spoils the slot of 240 halves, here the first two numbers."""
+    async with chip_for(dut) as chip:
+        bench = Bench(chip, "uio1", idle=0)
+        port = lib.add_rfid_reader(bench.board)
+        await bench.load(lambda link: lib.RfidReader(link, port))
+
+        def moved(late, places=None, times=2):
+            wave = samples.manchester([1] + samples.tag_bits(samples.TAGS[0]) * times, 256)
+            return [(level, us - late if level else us + late) if places is None or place in places else (level, us)
+                    for place, (level, us) in enumerate(wave)] + [(0, 5_000)]
+        for wave, count in ((moved(85), 2), (moved(-85), 2), (moved(140), 0), (moved(140, (50, 51), 4), 2)):
+            await bench.play("uio1", wave)
+            numbers = await bench.run(lambda reader: reader.read())
+            assert numbers == [samples.TAGS[0]] * count, (count, [hex(n) for n in numbers])
+        await bench.end()
+
+
 # -- calipers --------------------------------------------------------------------------------------------------------
 @cocotb.test(skip=RTL)
 async def caliper(dut):
@@ -454,6 +474,7 @@ async def climate_sensor(dut, silent):
 @cocotb.test(skip=RTL)
 @cocotb.parametrize(spoilt=[False, True])
 async def climate_controller(dut, spoilt):
+    """spoilt: also answers that are wrong. An AM2301 sends 24 zeros after its 40 bits."""
     async with chip_for(dut) as chip:
         bench = Bench(chip, "uio0")
         chip.pull("uio0", 1, rise_ns=1_000)
@@ -479,9 +500,14 @@ async def climate_controller(dut, spoilt):
             got = await bench.run(lambda controller: controller.read())
             assert got == climate, (got, climate)
         if spoilt:
+            for data in (samples.climate_bytes(52.8, 25.6), [255, 255, 255, 255, 252]):     # the second is the longest
+                chip.spawn(sensor(data + [0] * 3, *limits[2]))
+                got = await bench.run(lambda controller: controller.read())
+                assert got == ((52.8, 25.6) if data[0] == 2 else (6553.5, -3276.7)), got
             wrong = samples.climate_bytes(*samples.CLIMATES[0])
             wrong[2] ^= 1
-            for data in (wrong, samples.climate_bytes(*samples.CLIMATES[0])[:4]):
+            good = samples.climate_bytes(*samples.CLIMATES[0])
+            for data in (wrong, good[:4], good + [0], good + [0, 0, 1], good + [0] * 4, wrong + [0] * 3):
                 chip.spawn(sensor(data, *limits[0]))
                 assert await bench.run(lambda controller: controller.read()) is None
             assert await bench.run(lambda controller: controller.read()) is None    # nobody answers

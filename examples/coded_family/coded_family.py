@@ -89,6 +89,8 @@ class DsiLamp(pf.Receiver):
 
 # -- Qi: packets of the power receiver, bi-phase at 2 kbit/s ---------------------------------------------------------
 QI_HALF = 250                           # us
+QI_LONGEST = 625                        # us. No level of a packet is longer than a bit: there the message ends
+QI_PREAMBLE = 8                         # halves: a charger wants four ones before the start bit (Qi 1.2.3, 5.2.2.4)
 QiPacket = namedtuple("QiPacket", "header message")
 
 
@@ -137,8 +139,8 @@ class QiPhone(pf.Sender):
 def add_qi_charger(board, pin="uio1", **where):
     """The power transmitter, which listens. pin: the output of its demodulator."""
     def runs(level):
-        return [(150, 375, level), (375, 625, 2 * level)]
-    return _either_receiver(board, pin, runs("0"), runs("1"), 900, **where)
+        return [(150, 375, level), (375, QI_LONGEST, 2 * level)]
+    return _either_receiver(board, pin, runs("0"), runs("1"), QI_LONGEST, **where)
 
 
 class QiCharger(pf.Receiver):
@@ -148,9 +150,11 @@ class QiCharger(pf.Receiver):
 
     @staticmethod
     def _packet(halves):
-        # inside a bit the level stays only in a 0: the first such place is the start bit of the header
-        start = next((i for i in range(len(halves) - 1) if halves[i] == halves[i + 1]), 0)
-        if start < 8 or (len(halves) - start) % 22:
+        # inside a bit the level stays only in a 0. The first such place behind enough ones is the start bit of the
+        # header: before the preamble the demodulator gives anything
+        start = next((i for i in range(QI_PREAMBLE, len(halves) - 1)
+                      if halves[i - QI_PREAMBLE:i + 1] in "01" * QI_PREAMBLE and halves[i] == halves[i + 1]), None)
+        if start is None or (len(halves) - start) % 22:
             return None
         bits = ""
         for at in range(start, len(halves), 2):
@@ -309,8 +313,7 @@ def _add_swim(board, pin, role, thread, cluster, group, hz):
     clocks = pf._clocks
     low0, low1, bit = clocks(2.0, hz), clocks(0.2, hz), clocks(2.75, hz)
     words = [role, low0, low1, bit - low0, bit - low1, clocks(1.0, hz), clocks(2.2, hz), clocks(400, hz),
-             clocks(40, hz), clocks(500, hz), clocks(16, hz), clocks(800, hz), clocks(400, hz), clocks(270, hz),
-             clocks(8, hz)]
+             clocks(40, hz), clocks(500, hz), clocks(16, hz), clocks(8, hz)]
     data = {**{i: 0 for i in range(6)}, **dict(enumerate(words, 6))}
     board.thread(thread, _program("swim.s", SWIM=pin), data=data, group=group, cluster=cluster)
     board.pin(pin, enable="opendrain", idle="z", shared=True, group=group, cluster=cluster)

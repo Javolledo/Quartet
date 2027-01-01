@@ -302,7 +302,7 @@ def _sdcard(path):
 
 
 def _swim(path):
-    """Also with the entry sequence at 3/4 of its length: our device does not take the recorded one, of 0.75 and 1.5 kHz."""
+    """Also with the entry sequence at 3/4 of its length, which is the speed that the manual gives."""
     if path.endswith("tests/sample2.sr"):
         return "SWIM", "the recorded device was already awake"
     # the first ones until the third block, the others until the programmer asks for the high speed

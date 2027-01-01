@@ -610,6 +610,7 @@ class Sda2506Controller:
         self._command.transfer([0x8000 | (address & 127) << 8 | value & 0xFF])
         self._data(1 if erase else 0)
         self._ce(0)
+        self._short._run_chunk([0], spi._ctrl_word(1, True), spi._txc_word(1, 0), 1, 0)     # the start pulse: one clock
         self.wait()
         self._ce(1)                 # this ends the cycle
         self._data(None)
@@ -797,7 +798,7 @@ class FlexRay:
         seed = 0xFEDCBA if channel == "A" else 0xABCDEF
         program = assemble_file(HERE / "flexray.s")
         board.thread(thread, program, data={0: 0, 1: 0, 2: 0, 3: 0, 6: ctrl}, group=group, cluster=cluster)
-        board.line_unit(unit, group=group, cluster=cluster, ctrl=ctrl, txc=5, div=bit, mid=bit // 2,
+        board.line_unit(unit, group=group, cluster=cluster, ctrl=ctrl, txc=5, div=bit, mid=bit // 2 - 1,
                         psel=_psel(pins["rxd"]), poly=0x5D6DCB00, seed=seed << 8, fabric=str(HERE / "flexray.v"))
         board.pin(pins["txd"], group=group, cluster=cluster, line=(unit, 0), enable="always", idle=1)
         return program
@@ -810,7 +811,7 @@ class FlexRay:
             pass
 
     def counts(self):
-        """(good frames, frames with a wrong CRC or length)"""
+        """(good frames, frames with a wrong CRC, length or end: one that is broken inside can count more than once)"""
         return tuple(self.link.read(self.cluster, self.page + 2, 2))
 
     def received(self):

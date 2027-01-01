@@ -51,8 +51,8 @@ verif/sigrok/sim_build/venv/bin/python examples/pulse_family/sigrok_cases.py --b
 - Sending: 20 clocks a step, 76 a bit at least. `quartet.timing` does not prove it; the tests look at the flag `late`.
 - The CEC follower signals no wrong bit times, rejects no broadcast and does not choose its address. Its ring has 128
   bytes, 3 s of a busy line: if the host reads later, the driver counts it in `lost` and goes on with the next message.
-- The EM4100 tag does not follow the field of the reader. Calipers have no standard: typical times, and 1.5 V wires.
-- One edge too many spoils a message. In SIRC, RC-6 and EM4100 a wrong length does too.
+- EM4100: levels up to a quarter of a bit too long or short; the tag does not follow the field. AM2301: 24 zeros more.
+  Calipers: no standard, 1.5 V wires. An edge too many spoils a message; in SIRC, RC-6, EM4100 a wrong length too.
 
 ## What does not fit
 

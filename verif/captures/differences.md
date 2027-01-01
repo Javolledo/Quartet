@@ -43,42 +43,50 @@ with 1.3 us low pass.
 1.66 times the nominal time. LIN 2.2A, 2.3.2, leaves that maximum to the tools that test a network: nodes do not check
 it, and take a frame up to the next break.
 
-**13. Open: a real AM2301 is not understood.** `am230x/am2301/*` (five). It sends 64 bits: the five bytes and 24
-zeros. `read()` takes the last 40 bits (`pulse_family.py:613`) and gives `None` for every answer. Smallest cut: one
-answer, `am2301_24mhz` from 0.207570 s. The first 40 bits are right.
+**13. Corrected: a real AM2301 was not understood.** `am230x/am2301/*` (five). It sends 64 bits: the five bytes and 24
+zeros. `read()` took the last 40 bits and gave `None` for every answer. Smallest cut: one answer, `am2301_24mhz` from
+0.207570 s. Now it takes 24 zeros more, and nothing else, and waits longer. The data sheets say 40 bits (AM2301A, 5.2),
+so this limit comes from the AM2301 of the recordings.
 
-**14. Open: the EM4100 reader does not take the pulses of a real reader module.** `rfid/em4100/*`, 7 of 16. An RDM630 gives half bits of 151 to 191 us and whole ones of 321 to 354 or 642 us. Ours takes 192 to 320 and 410
-to 614 us (`pulse_family.py:485-489`), 256 and 512 us with a tolerance. Smallest cut: one pulse of 176 us in
-`em4100_8400043916` at 0.069090 s. With 77 to 384 and 384 to 666 us in a copy, 15 of 16 captures are equal.
+**14. Corrected: the EM4100 reader did not take the pulses of a real reader module.** `rfid/em4100/*`, 7 of 16. An
+RDM630 gives half bits of 151 to 191 us and whole ones of 321 to 354 or 642 us. Ours took 192 to 320 and 410 to 614 us.
+Smallest cut: one pulse of 176 us in `em4100_8400043916` at 0.069090 s. The border is now in the middle, 384 us, which
+is 48 cycles of the field (EM Microelectronic, AN604010), and the ends, 128 and 640 us, are as far from 256 and 512 us
+as the border: no document gives them. One of 16 still differs: in `em4102_24003dab13` a pulse of 94 us at 0.327263 s,
+in the last bit of the last number, 0.5 ms before the recording ends, is too short for us. sigrok has no limit there.
 
-**15. Open: the PDI device does not leave the programming mode as an XMEGA does.** `avr_pdi/*` (three). Smallest cut:
-`STCS STATUS, 0x00` and `LDCS STATUS` in the identify capture at 0.023727 s: the XMEGA answers `00`, we answer `02`. We
-wait for a 1 in NVMEN (`target.s:364-365`). It is the only answer that differs of 1153, 1042 and 30.
+**15. Corrected: the PDI device did not leave the programming mode as an XMEGA does.** `avr_pdi/*` (three). Smallest cut:
+`STCS STATUS, 0x00` and `LDCS STATUS` in the identify capture at 0.023727 s: the XMEGA answers `00`, we answered `02`. It
+was the only answer that differed of 1153, 1042 and 30. `target.s` waited for a 1 in NVMEN. The manual (XMEGA AU 8331F,
+32.7.1) says that writing NVMEN disables the interface, whatever the value.
 
-**16. Open: the Qi charger loses packets of real telephones.** `qi/*`, 6 of 24 and 2 of 18. (a) The level before the
-preamble may last 625 to 900 us, which is no class and no end of a message (`coded_family.py:141`): 740 us in nexus5 at
-0.424890 s. (b) Two equal half bits before the preamble are taken for the start bit (`coded_family.py:152-153`): nexus5 at
-2.151220 s, samsung5 at 0.412396 s. With an end of 640 us, and the start bit searched after 16 alternate halves, both
-captures are equal in a copy.
+**16. Corrected: the Qi charger lost packets of real telephones.** `qi/*`, 6 of 24 and 2 of 18. (a) A level of 625 to
+900 us before the preamble spoiled the message: 740 us in nexus5 at 0.424890 s. Now a level longer than a bit ends the
+message (a bit is 500 us within 4 %, Qi 1.2.3, 5.2.2; the 625 us are ours, as before). (b) Two equal half bits before
+the preamble were taken for the start bit: nexus5 at 2.151220 s, samsung5 at 0.412396 s. Now the start bit is the first
+one behind four ones, as Qi 1.2.3, 5.2.2.4 asks of a transmitter.
 
-**17. Open: the SWIM device does not answer the entry of a real ST-Link.** `swim/*` (four). Its four pulses of 750 Hz and
-four of 1.5 kHz have periods of 1333 and 667 us. Ours takes 800 to 1070 and 400 to 670 us (`coded_family.py:312`).
-Smallest cut: the first 10.2 ms of `flash_prog/sample1`. The cases `:entry` play the entry at 3/4 of its length, and then
-every bit of the device is equal.
+**17. Corrected: the SWIM device did not answer the entry of a real ST-Link.** `swim/*` (four). Its four pulses of 750
+Hz and four of 1.5 kHz have periods of 1333 and 667 us. Ours took 800 to 1070 and 400 to 670 us. Smallest cut: the first
+10.2 ms of `flash_prog/sample1`. The device looked at the times, and has to look at the ratio of the two frequencies
+(UM0470, 3.2). Now each period is compared with the one before, within 1/8, which is ours. The cases `:entry` play the
+entry at 3/4 of its length, and are equal too.
 
-**18. Open: the FlexRay receiver goes on after the end of a dynamic frame.** `flexray_2s16_1d2_one_cycle` at 0.000122 s.
-After the frame the sender holds the bus low for its trailing sequence. We take it for a new frame (`flexray.v:34-35`),
-read the idle bus as bytes `FF`, write over the frame that the host has not read, and lose the next one:
-`flexray_coldstart_..._multiple_cycles` has 28 good frames of 32 and 48 false errors. In a copy that stops when the byte
-start sequence has no 0, both are equal.
+**18. Corrected: the FlexRay receiver went on after the end of a dynamic frame.** `flexray_2s16_1d2_one_cycle` at 0.000122 s.
+After the frame the sender holds the bus low for its trailing sequence (FlexRay 2.1A, 3.2.1.1.5). We took it for a new
+frame, read the idle bus as bytes `FF`, wrote over the frame that the host had not read, and lost the next one:
+`flexray_coldstart_..._multiple_cycles` had 28 good frames of 32 and 48 false errors. `flexray.v` did not look at the second
+bit of the byte start sequence, which has to be 0 (3.2.6.3).
 
-**19. Open: the SD card in SPI mode checks a CRC that hosts do not send.** `write_single_block/data_transfer_complete_*`,
-after the block: `FF FF`, and the card takes it, also the real one (0.004283 s). In SPI mode the CRC is off until `CMD59`.
-Ours refuses the block (`sdcard.s:205`). The case `:crc` has the right CRC in its place and is equal.
+**19. Corrected: the SD card in SPI mode checked a CRC that hosts do not send.**
+`write_single_block/data_transfer_complete_*`, after the block: `FF FF`, and the card takes it, also the real one
+(0.004283 s). Ours refused the block. In SPI mode the CRC is off until `CMD59` (SD physical layer 3.01, 7.2.2), which
+our card did not know. Now it does, and our host sends it.
 
-**20. Open: a pulse on CE with one clock changes our SDA2506.** `blaupunkt-start-*` (four), 0.0098 s in `-unknown`: the
-radio is switched on, CE falls after one clock, and we write or erase address 0 (`sda.s:23-25`). Nobody reads that byte
-in the captures, and every byte read is equal.
+**20. Corrected: a pulse on CE with one clock changed our SDA2506.** `blaupunkt-start-*` (four), 0.0098 s in `-unknown`: the
+radio is switched on, CE falls after one clock, and we wrote or erased address 0. Nobody reads that byte in the captures,
+and every byte read was equal. `sda.s` began when CE fell. The data sheet (Siemens SDA 2506-5, 06.94, "Reset") wants a
+whole clock pulse after that, and the radio gives none there. Our controller did not give it either, and now it does.
 
 ## The capture is outside its standard, or too coarse
 

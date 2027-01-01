@@ -97,15 +97,19 @@ Each protocol of [`examples/`](../examples) then passes five kinds of tests:
 They run on the C++ model, which is fast, and the first and the last kind also on the RTL. The model starts with random memories when `QUARTET_SEED` is set, because a real SRAM does.
 
 **A third party.** We wrote both ends of these wires. So the decoders of [sigrok](https://sigrok.org), written by other people for real logic analysers, read the same wires, and their list has to be exactly the
-one of the test: the same bytes, in the same order, and nothing else. A run with one wrong bit has to be noticed, in each of the 13 cases. Sigrok has no decoder for 10BASE-T, and SpaceWire, USB at full speed and the SPI tap have no case.
+one of the test: the same bytes, in the same order, and nothing else. A run with one wrong bit has to be noticed, in each of the 13 cases, and in the 81 that the four families of protocols bring in their own `sigrok_cases.py`. Sigrok has no decoder for 10BASE-T, and SpaceWire, USB at full speed and the SPI tap have no case.
 
 **A real Linux kernel.** In [`verif/linux`](../verif/linux) the other end of the wires is not a model of a computer but the kernel itself, with the drivers that it has for everybody. It finds the USB port of the chip and makes
 `/dev/ttyACM0`, finds the keyboard and reads its keys, and reaches the Ethernet port with its own ARP. 300 pings, 300 UDP messages and 64 KiB through the serial port, there and back, came without a loss. The chip and the wires are still simulated.
 
-**Real devices.** The sigrok project publishes 1,018 recordings of real devices, made with logic analysers. [`verif/captures`](../verif/captures) plays into the pins those that a chip can understand by listening: 364, of UART, DMX512,
-LIN, CAN, PS/2, SPI and I2C. At first the chip and sigrok said the same in 326. Eleven of the other 38 showed five faults of our programs that no device model had found: an SPI sensor that mixed two address bits when the clock was slow,
+**Real devices.** The sigrok project publishes 1,018 recordings of real devices, made with logic analysers. [`verif/captures`](../verif/captures) plays into the pins those that a chip can understand by listening.
+The first round had 364, of UART, DMX512, LIN, CAN, PS/2, SPI and I2C. At first the chip and sigrok said the same in 326. Eleven of the other 38 showed five faults of our programs that no device model had found: an SPI sensor that mixed two address bits when the clock was slow,
 a wrong length in a log, an I2C sensor that could miss a START or store an address as data after an unusual STOP, and a LIN responder that refused a slow node. Next to the second one there was a worse one, a word lost in a read from address 0.
-All of them are corrected, and the SPI sensor became fast enough for nine more recordings: today it is 352 of 373. In the other 21 the recording breaks its standard, cannot be replayed as it is, or comes from a device that had its own reasons to refuse. [Each one is explained](../verif/captures/differences.md).
+All of them are corrected, and the SPI sensor became fast enough for nine more recordings: since then it is 352 of 373.
+
+The second round came with the protocols of 1 January, which had passed our tests and sigrok: 171 recordings more, and 135 equal. Eight programs were wrong, of an AM2301 sensor, EM4100 tags, PDI, Qi, SWIM, FlexRay, an SD card in SPI mode and an SDA2506 memory. In several of them the device model and the program agreed
+on something that real devices do in another way: the sensor sends 24 bits that its data sheet does not have, a programmer enters SWIM at another speed, a host sends no CRC because nobody asked for it. Agents that had not written those programs corrected them, each with a test that fails on the old one.
+Today it is 514 of 544. In the other 30 the recording breaks its standard or is too coarse, cannot be replayed as it is, or comes from a device that had its own reasons to refuse. [Each one is explained](../verif/captures/differences.md).
 
 **A real board.** The same RTL, with both clusters, runs in an FPGA next to a Raspberry Pi 5, on two of the public boards of [fpgas.online](https://fpgas.online). The clock there is 30 MHz, because an FPGA is slower than the chip.
 [The plan](../fpga/acorn/PLAN.md) with the condition and the planted error of each test was public before the run it applies to, and [the output of every run](../fpga/acorn/results) is next to it, also of the two that failed.

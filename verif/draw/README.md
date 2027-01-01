@@ -102,6 +102,9 @@ for judge in verif/draw/real/*/judge.py; do verif/sigrok/sim_build/venv/bin/pyth
 **What was changed after they met.** Nothing in a program, except what the table says under "last try". Two faults of the devices: the checker of PDI looked at the clock and the data in an order that depended on the simulator when both change at once, and the
 one of the SD card measured the outputs of a card from the rising edge, which is right at 50 MHz only. The figure 41 of the SD specification 1.10 has the falling edge.
 
+**What a recording of a real device changed later.** The PDI device had passed everything above. On 1 January the [recordings of a real XMEGA](../captures/differences.md) were played into it: 1,152 of 1,153 answers were equal, and one was not.
+The chip stayed in the programming mode when the programmer left it in a way that the device of the other author did not use. `target.s` is corrected since then, so it is not the program of the draw any more. The MDIO recordings were equal at once.
+
 **What the judge cannot see.** The device and the decoder of the SD card have no data lines, so the blocks are checked by a card and a host that the judge wrote, with the CRC16 of Python. No decoder shows everything: the one of EM4305 loses the ones at the end of a command, the
 one of PDI stops with an error at a BREAK, the one of XY2-100 reads positions of 18 bits wrong, and the one of SD calls the answer to CMD7 by the name of another.
 

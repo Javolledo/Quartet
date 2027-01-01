@@ -277,7 +277,7 @@ class SdCard:
         return b"".join(word.to_bytes(2, "big") for word in words)
 
     def counts(self):
-        """(blocks read, blocks written, blocks refused for their CRC)"""
+        """(blocks read, blocks written, blocks refused for their CRC, which needs CMD59)"""
         return tuple(self.link.read(self.cluster, self.page + 12, 3))
 
 
@@ -333,13 +333,15 @@ class SdHost(SpiRole):
         return answer, rest
 
     def init(self, tries=100):
-        """The usual start of a card of version 2. Returns the OCR."""
+        """The usual start of a card of version 2, with CMD59: without it a card checks no CRC. Returns the OCR."""
         self.power_up()
         if self._simple(0)[0] != 1:
             raise SdError("the card does not go idle")
         answer, echo = self._simple(8, 0x1AA, extra=4)
         if answer != 1 or echo[2:] != b"\x01\xaa":
             raise SdError("CMD8: %02x %s" % (answer, echo.hex()))
+        if self._simple(59, 1)[0] != 1:
+            raise SdError("the card does not take CMD59")
         for _ in range(tries):
             self._simple(55)
             if self._simple(41, 1 << 30)[0] == 0:

@@ -25,9 +25,9 @@ device. `transfer(bytes, count)` does both. Return of `send` is not the end on t
 Instructions: `lds sts ldcs stcs key`, and `read write` with REPEAT.
 
 **Device, bytes**: `add(board, role="device", memory=bytes)`, then `PdiDevice(link)`: `received()` returns all good bytes of the programmer, instructions too; call it every 128 bytes.
-It answers alone: LDS, LD, STS, ST, LDCS, STCS, KEY, REPEAT. What it will send is `memory`, or `write(offset, bytes)`. Outside the window, and before the key, it reads 0. `read counters registers` show the rest.
+It answers alone: LDS, LD, STS, ST, LDCS, STCS, KEY, REPEAT. What it will send is `memory`, or `write(offset, bytes)`. Outside the window, before the key, and after any write of STATUS, it reads 0. `read counters registers` show the rest.
 
-**Resources**: programmer 1 thread, 1 line unit, 10 LUTs, 62 program words, 256 data words. Device 2 threads (0, 1 or 2, 3), 1 line unit, 13 LUTs, 354 program words, 512 data words.
+**Resources**: programmer 1 thread, 1 line unit, 10 LUTs, 62 program words, 256 data words. Device 2 threads (0, 1 or 2, 3), 1 line unit, 13 LUTs, 352 program words, 512 data words.
 
 **Limits at 60 MHz, chip ±100 ppm**
 - Programmer: 14.65 kHz to 7.5 MHz, the highest of the Atmel-ICE: the manual gives no maximum. The device may answer up to 75 ns after the falling edge, with one stop bit or two. One `transfer` takes 128 bytes of answer.

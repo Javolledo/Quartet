@@ -104,22 +104,24 @@ def block(data):
 
 SD_APP = [command(55, 0, "APP_CMD", "Next command is an application-specific command")]
 SD_COND = command(41, 1 << 30, "SD_SEND_OP_COND", "Send HCS info and activate the card init process", "ACMD")
-SD_EVENTS = [command(0, 0, "GO_IDLE_STATE", "Reset the SD card"), r1(1), other(8, 0x1AA), r1(1)]
+SD_IDLE = [command(0, 0, "GO_IDLE_STATE", "Reset the SD card"), r1(1), other(8, 0x1AA), r1(1)]
+SD_CRC_ON = [command(59, 1, "CRC_ON_OFF", "Turn the SD card CRC option on"), r1(1)]     # only our host asks for it
+SD_READY = []
 for state in (1, 1, 0):
-    SD_EVENTS += SD_APP + [r1(1), SD_COND, r1(state)]
-SD_EVENTS += [other(58, 0), r1(0)]
-SD_READ = SD_EVENTS + [command(17, 0, "READ_SINGLE_BLOCK", "Read a block from address 0x0000"), r1(0), "Start Block",
-                       block(vectors.BLOCK0), "CRC"]
-SD_WRITE = SD_EVENTS + [command(24, 1, "WRITE_BLOCK", "Write a block to address 0x0001"), r1(0), "Start Block",
-                        block(vectors.BLOCK1), "Data Response", "Card is busy"]
+    SD_READY += SD_APP + [r1(1), SD_COND, r1(state)]
+SD_READY += [other(58, 0), r1(0)]
+SD_READ = [command(17, 0, "READ_SINGLE_BLOCK", "Read a block from address 0x0000"), r1(0), "Start Block",
+           block(vectors.BLOCK0), "CRC"]
+SD_WRITE = [command(24, 1, "WRITE_BLOCK", "Write a block to address 0x0001"), r1(0), "Start Block",
+            block(vectors.BLOCK1), "Data Response", "Card is busy"]
 SD_DECODERS = ["spi:clk=sck:mosi=mosi:miso=miso:cs=cs", "sdcard_spi"]
-SD_CLASSES = ["sdcard_spi=cmd0:cmd8:cmd55:cmd58:cmd17:cmd24:acmd41:r1"]
+SD_CLASSES = ["sdcard_spi=cmd0:cmd8:cmd55:cmd58:cmd59:cmd17:cmd24:acmd41:r1"]
 SD_PINS = {"cs": 0, "sck": 1, "mosi": 2, "miso": 3}
-for role in ("card", "host"):
-    case("sd_%s_read" % role, "sd_%s_read" % role, SD_PINS, SD_DECODERS, SD_CLASSES, "i2s", {"events": SD_READ},
-         flip("miso", "sck", 5000, 6))
-    case("sd_%s_write" % role, "sd_%s_write" % role, SD_PINS, SD_DECODERS, SD_CLASSES, "i2s", {"events": SD_WRITE},
-         flip("mosi", "sck", 5000, 6))
+for role, start in (("card", SD_IDLE + SD_READY), ("host", SD_IDLE + SD_CRC_ON + SD_READY)):
+    case("sd_%s_read" % role, "sd_%s_read" % role, SD_PINS, SD_DECODERS, SD_CLASSES, "i2s",
+         {"events": start + SD_READ}, flip("miso", "sck", 5000, 6))
+    case("sd_%s_write" % role, "sd_%s_write" % role, SD_PINS, SD_DECODERS, SD_CLASSES, "i2s",
+         {"events": start + SD_WRITE}, flip("mosi", "sck", 5000, 6))
 
 
 def sd_bytes(last):

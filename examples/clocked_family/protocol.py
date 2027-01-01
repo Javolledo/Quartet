@@ -911,11 +911,16 @@ async def run_sda(dut, half):
             await time.wait(half)
             return value
 
-        async def change(address, value, erase):
+        async def change(address, value, erase, start=True):
             await send(0x8000 | address << 8 | value, 16)
             d.open_drain(1 if erase else 0)
             await time.wait(half)
             ce.drive(0)
+            if start:
+                await time.wait(half)
+                clock.drive(1)
+                await time.wait(half)
+                clock.drive(0)
             await delay(20_000)                                 # the programming cycle
             ce.drive(1)
             d.release()
@@ -941,6 +946,50 @@ async def sda_memory(dut):
     await run_sda(dut, 2_000 if RTL else 5_000)
 
 
+@cocotb.test()
+async def sda_start_pulse(dut):
+    """What the radio of the recordings does when it is switched on: CE rises with CLK and D high and falls after that one
+    clock, before CLK falls. Without a whole pulse of CLK after CE falls nothing is written (data sheet, Reset)."""
+    board = Board()
+    fam.Sda2506.add(board, content=vectors.SDA_CONTENT)
+    chip = new_chip(dut, wires(*SDA_WIRES[:3]))
+    chip.pull("uio2", rise_ns=1_000)
+    chip.pull("uio0", level=0)
+    async with chip:
+        ce, clock, d = (chip.wire(name, 0) for name in SDA_WIRES[:3])
+
+        async def moves(*levels):
+            for what, level in levels:
+                {"ce": ce.drive, "clock": clock.drive, "d": d.open_drain}[what](level)
+                if what != "ce" or not level:                   # CE rises together with CLK
+                    await delay(3_000)
+
+        async def state():
+            return await chip.host(lambda link: (fam.Sda2506(link).read(), fam.Sda2506(link).changes()))
+
+        ce.drive(0)
+        clock.drive(0)
+        d.release()
+        await chip.load(board)
+        await delay(5_000)
+        for level in (1, 0):                                    # an erase and a write
+            await moves(("d", level), ("ce", 1), ("clock", 1), ("ce", 0), ("clock", 0), ("d", 0), ("d", 1))
+            await moves(("ce", 1), ("d", 1), ("ce", 0), ("d", 1))               # and a select without a clock
+            assert await state() == (vectors.SDA_CONTENT, 0), level
+        # A whole command, 16 bits for address 3. CE goes up again without the start pulse, and then with it.
+        await moves(("ce", 1), ("d", 1))
+        for i in range(16):
+            await moves(("d", 0x83A5 >> i & 1), ("clock", 1), ("clock", 0))
+        await moves(("d", 0), ("ce", 0), ("ce", 1), ("d", 0))
+        assert await state() == (vectors.SDA_CONTENT, 0)
+        await moves(("ce", 0), ("clock", 1))
+        assert await state() == (vectors.SDA_CONTENT, 0)
+        await moves(("clock", 0))                               # the bits of the command are still there
+        memory = bytearray(vectors.SDA_CONTENT)
+        memory[3] = 0xA5
+        assert await state() == (bytes(memory), 1)
+
+
 async def sda_model(ce, clock, d, memory):
     """The same memory, for the chip as its controller."""
     d.release()
@@ -956,8 +1005,10 @@ async def sda_model(ce, clock, d, memory):
             last = bits[-16:]
             value = sum(bit << i for i, bit in enumerate(last)) << 16 - len(last)
             address, bits = value >> 8 & 127, []
-            if value >> 15:
-                memory[address] = 0xFF if d.read() else value & 0xFF
+            if value >> 15:                                     # it begins at the end of the start pulse
+                await First(clock.falling(), ce.rising())
+                if not ce.read():
+                    memory[address] = 0xFF if d.read() else value & 0xFF
             else:
                 for i in range(8):
                     await First(clock.falling(), ce.rising())
@@ -1283,9 +1334,100 @@ async def flexray_10m(dut):
     await run_flexray(dut, 10_000_000)
 
 
+def flexray_bits(frame, start=5, high=2):
+    """start low bits, the frame start sequence and the first bit of the byte start sequence, the bytes, 0 1."""
+    bits = [0] * start + [1] * (high - 1)
+    for byte in frame:
+        bits += [1, 0] + [byte >> i & 1 for i in range(7, -1, -1)]
+    return bits + [0, 1]
+
+
+@cocotb.test()
+async def flexray_ends(dut):
+    """What follows the end of a frame is no frame: the trailing sequence of a dynamic one (standard 2.1A, 3.2.1.1.5), and
+    a broken one is refused (3.2.6.3). A pulse of one clock is not seen (3.2.2). The next frame can come after 11 bits."""
+    rate = 10_000_000
+    bit, clock = 1e9 / rate, 1e9 / 60e6
+    board = Board()
+    fam.FlexRay.add(board, bitrate=rate)
+    noise(board)
+    frames = [fam.flexray_frame(number, bytes([number] * (4 if RTL else 16)), number) for number in range(1, 5)]
+    async with new_chip(dut, wires("uio0", "ui3", "uo4", "uo5")) as chip:
+        rx = chip.wire("ui3", 0)
+        rx.drive(1)
+        await chip.load(board)
+        await delay(3_000)
+        time, good, bad = theirs(), 0, 0
+
+        async def play(bits, pulse=None):
+            """pulse: (bit, clocks of the chip after its start) of a pulse that one clock sees."""
+            for i, value in enumerate(bits):
+                rx.drive(value)
+                if pulse and pulse[0] == i:
+                    after, length = pulse[1] * clock, 0.85 * clock
+                    await time.wait(after)
+                    rx.drive(1 - value)
+                    await time.wait(length)
+                    rx.drive(value)
+                    await time.wait(bit - after - length)
+                else:
+                    await time.wait(bit)
+
+        async def expect(frame, what):
+            await play([1] * 40)
+            got, counts = await chip.host(lambda link: (fam.FlexRay(link).received(), fam.FlexRay(link).counts()))
+            number = frame and (frame[1], frame[4] & 63, frame[5:-3])
+            assert (got, counts) == (number, (good, bad)), (what, got, counts, (good, bad))
+
+        for trailing in (1, 2, 13) if RTL else (1, 2, 3, 5, 8, 13, 40, 90):     # a dynamic frame, and another behind
+            await play(flexray_bits(frames[0]) + [0] * trailing + [1])
+            good += 1
+            await expect(frames[0], ("trailing", trailing))
+            await play(flexray_bits(frames[0]) + [0] * trailing + [1] * 12 + flexray_bits(frames[1], start=3))
+            good += 2
+            await expect(frames[1], ("next", trailing))
+        await play([0] * 30 + [1])                                              # a symbol
+        await expect(frames[1], "symbol")
+        await play([1, 1], pulse=(0, 2))                                        # a pulse on the idle bus
+        await expect(frames[1], "pulse")
+
+        whole = flexray_bits(frames[2])
+        for name, at in (("first bit of a start", 26), ("second bit of a start", 27), ("length", 30), ("data", 42),
+                         ("end", len(whole) - 2)):
+            broken = list(whole)
+            broken[at] ^= 1
+            await play(broken + [1] * 20 + flexray_bits(frames[3]) + [1] * 40)      # the next one is taken
+            good += 1
+            before, (_, bad) = bad, await chip.host(lambda link: fam.FlexRay(link).counts())
+            assert before < bad < before + 5, (name, before, bad)
+            await expect(frames[3], ("after", name))
+            await play(broken)
+            await play([1] * 40)
+            before, (_, bad) = bad, await chip.host(lambda link: fam.FlexRay(link).counts())
+            assert bad > before, name
+            await expect(None, name)
+        if not RTL:
+            for start in range(18):                                             # any length of the start sequence
+                await play([0] * 2)
+                await time.wait(start * clock / 3)
+                await play(flexray_bits(frames[2], start=1))
+                good += 1
+                await expect(frames[2], ("start", start))
+            for at in range(0, len(whole) - 1, 3):                              # a pulse in each place of a bit
+                await play(whole, pulse=(at, 5 * (at % 7) / 6))
+                good += 1
+                await expect(frames[2], ("pulse", at))
+
+
+@cocotb.test(skip=RTL)
+async def flexray_5m(dut):
+    """The same as flexray_10m at 5 Mbit/s."""
+    await run_flexray(dut, 5_000_000)
+
+
 @cocotb.test(skip=RTL)
 async def flexray_slower(dut):
-    """The same at 2.5 Mbit/s."""
+    """And at 2.5 Mbit/s."""
     await run_flexray(dut, 2_500_000)
 
 

@@ -1,11 +1,13 @@
-; An SD card in SPI mode: CMD0, CMD8, CMD55 + ACMD41, CMD58, CMD16, CMD17 (read one block), CMD24 (write one block).
+; An SD card in SPI mode: CMD0, CMD8, CMD55 + ACMD41, CMD58, CMD16, CMD17 (read one block), CMD24 (write one block),
+; CMD59 (CRC on or off).
 ; Line unit: shift.v of this folder, the one of the other devices. The thread works byte by byte: it queues the byte
 ; of the slot after the one on the wire, and then sleeps. The card of SPI mode answers 0xFF until it is ready, so one
 ; byte of 0xFF before the response (NCR = 1) is what the standard expects.
 ;
 ; A block is 257 words: 512 bytes, the first one high, and its CRC16 as it goes on the wire. The card does not compute
-; the CRC of what it sends: the host stores it with the block. It does check the CRC of what it receives. A new block
-; goes to a third buffer, which takes the place of the old one only if its CRC was right.
+; the CRC of what it sends: the host stores it with the block. It checks the CRC of a block that it receives only after
+; CMD59 has asked for it: in SPI mode the CRC is off at the start (SD physical layer 3.01, 7.2.2). A new block goes to a
+; third buffer, which takes the place of the old one only if it is accepted.
 ; The CRC7 of the commands is not checked.
 ;
 ; r0 byte to queue, r1 byte received, r2 CRC16, r3 counter, r4 address, r5 and r6 return addresses, r7 scratch.
@@ -25,12 +27,14 @@
 .equ A3, 17
 .equ BLOCK, 18          ; place in TABLE of the block in use
 .equ HI, 19
+.equ CRC_ON, 20         ; 1 after CMD59 with 1. CMD0 puts it back to 0
 .equ EV_SEL, 4          ; LU.EV0: the select rose
 .equ BYTE8, 0x17        ; TXC: 8 bits, the next one at each fall of the clock
 .equ BYTE4, 0x13        ; the same, 4 bits
 
         ldi   r3, 0
         st    r3, [APP]
+        st    r3, [CRC_ON]
         ldi   r3, 1
         st    r3, [STATE]
 
@@ -70,6 +74,8 @@ idle:   ldi   r0, 0xFF
         bz    cmd55
         cmpi  r1, 58
         bz    cmd58
+        cmpi  r1, 59
+        bz    cmd59
         cmpi  r1, 16
         bz    r1_only
         cmpi  r1, 17
@@ -93,7 +99,13 @@ cmd0:   ldi   r0, 1
         st    r0, [STATE]
         ld    r3, [WAITS]
         st    r3, [LEFT]
+        ldi   r3, 0
+        st    r3, [CRC_ON]
         jmp   r1_send
+cmd59:  ld    r0, [A3]
+        andi  r0, 1
+        st    r0, [CRC_ON]
+        jmp   r1_only
 cmd55:  ldi   r0, 1
         st    r0, [APP]
 r1_only:
@@ -204,6 +216,9 @@ wloop:  jal   r5, xchg              ; high byte
         or    r0, r1
         cmp   r0, r2
         bz    good
+        ld    r0, [CRC_ON]
+        cmpi  r0, 0
+        bz    good
         ldi   r0, 0x0B              ; 0xEB: rejected, CRC error
         st    r0, LU.TXD
         ldi   r0, BYTE8
@@ -216,7 +231,7 @@ wloop:  jal   r5, xchg              ; high byte
         jmp   idle
 good:   ldi   r0, 0x05              ; 0xE5: accepted
         st    r0, LU.TXD
-        st    r2, [r4]              ; the CRC, after the 256 words
+        st    r2, [r4]              ; its own CRC, after the 256 words: the host may have sent anything
         ldi   r0, BYTE8
         st    r0, LU.TXC
         waite LU.TXE

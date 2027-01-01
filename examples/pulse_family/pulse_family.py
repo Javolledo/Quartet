@@ -483,9 +483,10 @@ class RfidTag(Sender):
 
 
 def add_rfid_reader(board, pin="uio1", *, coding="manchester", cycles=64, **where):
-    """pin: the output of the demodulator of a reader."""
+    """pin: the output of the demodulator of a reader, which moves the edges. One or two halves are told apart in the
+    middle, at 48 cycles of 64 (EM Microelectronic, AN604010), so each level may be half of a half longer or shorter."""
     half = cycles * 8 / 2
-    low, high = ([_near(half, bit), _near(2 * half, 2 * bit, 0.2)] for bit in "01")
+    low, high = ([(0.5 * half, 1.5 * half, bit), (1.5 * half, 2.5 * half, 2 * bit)] for bit in "01")
     return add_length_receiver(board, pin, low, high, 3 * half, idle=0, **where), coding
 
 
@@ -606,10 +607,13 @@ class ClimateController:
     def read(self):
         """Humidity and temperature, or None without a good answer. The sensor wants 2 s between two questions."""
         self.answer.messages()
-        self.ask.prepare("", head=[(0, 1_100), (1, 1)], gap=6_000)
+        self.ask.prepare("", head=[(0, 1_100), (1, 1)], gap=9_000)          # the longest answer, of 64 bits, takes 8 ms
         self.ask.start()
         self.ask.wait()
         for bits in self.answer.messages():
+            # the data sheets say 40 bits. The AM2301 of the recordings sends 24 zeros more
+            if len(bits) > 64 and bits.endswith(24 * "0"):
+                bits = bits[:-24]
             data = bits[-40:]
             octets = [_number(data[i:i + 8]) for i in range(0, len(data), 8)]
             # before the 40 bits: the answer, which looks like a 1, and the wait before it, which can look like a 0

@@ -20,10 +20,7 @@
 .equ ACT, 14            ; low time of the activation
 .equ HALF_MS, 15        ; half a period of 1 kHz
 .equ RESETLOW, 16       ; 128 periods of the SWIM clock
-.equ LONGMIN, 17        ; shortest period of 1 kHz that the device takes, then of 2 kHz, and how much more each may be
-.equ SHORTMIN, 18
-.equ SPAN, 19
-.equ STUCK, 20          ; low for longer than any bit
+.equ STUCK, 17          ; low for longer than any bit
 .equ FRAMES, 32         ; host: two words each, the bits from the highest place down and their number
 .equ BYTES, 64          ; programmer: what was read, header, 8 bits and parity. Device: its memory
 
@@ -149,28 +146,45 @@ low:    lo SWIM, t
         ret
 
 ; -- device. r3 address, r4 count, r6 return of take and value ---------------------------------------------------------
-device: waitp SWIM, 0           ; the activation: four periods of 1 kHz and four of 2 kHz, from rise to rise
-        waitp SWIM, 1
-        now r1
+; The entry: four periods and then four of half their length, from rise to rise. UM0470 (3.2) says 1 kHz and 2 kHz, and
+; that the device detects the ratio, whatever its clock is. So each period is compared with the one before, within 1/8.
+; What is before the activation can look like one period more, so there may be more than four long ones.
+; r1 last rise, r2 this period, r6 the one before, in units of 16 clocks. r4: 1 to 4 long ones, 6 to 9 short ones.
+device: ldi r1, 0
         ldi r4, 0
+        ldi r6, 0               ; nothing is like this
 period: waitp SWIM, 0
         waitp SWIM, 1
         now r0
+        nowh r2
+        xor r2, r0
+        andi r2, 15
+        xor r0, r2
+        ror4 r0, r0             ; bits 19 to 4 of the time
         mov r2, r0
         sub r2, r1
         mov r1, r0
-        ld r3, [LONGMIN]
-        cmpi r4, 4
-        bn longer
-        ld r3, [SHORTMIN]
-longer: sub r2, r3
-        ld r3, [SPAN]
-        cmp r2, r3
+near:   mov r3, r6
+        shr r3, r3
+        shr r3, r3
+        shr r3, r3
+        mov r0, r6
+        sub r0, r2
+        add r0, r3
+        add r3, r3
+        cmp r0, r3              ; 0 to 2/8: from 1/8 shorter to 1/8 longer
         bn good
-        ldi r4, 0
-        jmp period
-good:   addi r4, 1
-        cmpi r4, 8
+        cmpi r4, 4
+        bnz fresh
+        shr r6, r6              ; after four equal ones, the first of half the length
+        ldi r4, 5
+        jmp near
+fresh:  ldi r4, 0               ; this one may be the first of four
+good:   mov r6, r2
+        cmpi r4, 4
+        bz period
+        addi r4, 1
+        cmpi r4, 9
         bnz period
 
 answer: ld r0, [LEAD]           ; the synchronization frame
@@ -224,7 +238,6 @@ read:   andi r3, 127
         or r1, r2
 even:   ldi r2, 10
         call send
-        ldi r7, 0
         ldi r2, 1
         jal r6, take
         tsti r7, 1
@@ -256,13 +269,9 @@ over:   ld r0, [DONE]
 value:  st r6, [BYTES-2]        ; send uses r6
 again:  ldi r2, 10
         jal r6, take
-        li r0, 0x1FF
-        and r0, r7
-        par r0, r0
+        par r0, r7              ; with the header, which is 0
         call ack
-        li r0, 0x1FF
-        and r0, r7
-        par r0, r0
+        par r0, r7
         bnz again
         shr r7, r7
         andi r7, 0xFF

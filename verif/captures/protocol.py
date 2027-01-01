@@ -644,7 +644,7 @@ CONTROLS = dict(
     nmea="uart/gps/mtk3339/mtk3339_8n1_9600:nmea", midi="uart/midi/rockband_wireless_keyboard_wii/midi_idle:midi",
     modbus="uart/modbus_rtu/flowmeter/flowmeter_graph_tool:modbus", wiegand="wiegand/36bit/wiegand-8a640910",
     xy2_100="xy2-100/xy2-100_16Mhz_Testfile")
-DIFFERENT = ("pdi", "qi")                                               # no capture of theirs is equal
+DIFFERENT = ()                                                          # protocols without one equal capture
 
 if os.getenv("NEGATIVE", "1") != "0":
     every = {c.name: c for c in catalogue.cases()}

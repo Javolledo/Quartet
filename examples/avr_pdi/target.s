@@ -362,9 +362,7 @@ stcs:   call  byte
         bz    wctrl
         jmp   end
 wstatus:
-        tsti  r1, NVMEN         ; a 1 in NVMEN turns the access to the memories off
-        bz    end
-        ldi   r0, 0
+        ldi   r0, 0             ; any write of NVMEN turns the access to the memories off: only the key sets it
         st    r0, [STATUS]
         ld    r0, [LOCKED_HI]
         st    r0, [BASE_HI]

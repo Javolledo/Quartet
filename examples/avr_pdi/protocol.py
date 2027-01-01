@@ -488,6 +488,28 @@ async def test_device(dut):
         chip.report.clean()
 
 
+@cocotb.test()
+async def test_device_locks(dut):
+    """Any write of STATUS closes the memories, also the 0x00 with which a real programmer leaves (32.7.1, and the
+    recordings of an ATxmega128A1). Only the key opens them."""
+    board = Board()
+    add(board, role="device", memory=b"\x1e")
+    async with Chip(dut, WIRES) as chip:
+        other, listener = start(chip, "device", hz=4e6)
+        await chip.load(board)
+        await other.enable()
+        read = [0x0C, *IO_BASE.to_bytes(4, "little")]
+        other.send([0xC2, 6])
+        for value in (0x00, 0xFD, 0x02, 0xFF):
+            other.send([0xC0, value])                           # without the key it opens nothing
+            assert await other.ask([0x80], 1) == [0] and await other.ask(read, 1) == [0], value
+            other.send([0xE0, *NVM_KEY])
+            assert await other.ask([0x80], 1) == [2] and await other.ask(read, 1) == [0x1E], value
+            other.send([0xC0, value])
+            assert await other.ask([0x80], 1) == [0] and await other.ask(read, 1) == [0], value
+        chip.report.clean()
+
+
 @cocotb.test(skip=RTL)
 async def test_rates(dut):
     """The programmer from 7.5 MHz to 14.65 kHz, the chip 100 ppm off, and a device that answers soon or late."""

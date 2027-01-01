@@ -10,10 +10,10 @@ lines" are code lines of this folder, both ends (tests not counted). Shared: 33 
 | Protocol | What a judge reads: the chip as, and rate | Judge | Own lines | Threads, units, LUTs |
 |---|---|---|---|---|
 | DSI | controller, 600 bit/s | `dsi` | 30 | 1, 0, 0 |
-| Qi | power receiver, 2 kbit/s, checksum | `qi` | 63 | 1, 0, 0 |
+| Qi | power receiver, 2 kbit/s, checksum | `qi` | 67 | 1, 0, 0 |
 | J1850 VPW | node, 10.4 kbit/s, CRC-8 | `sae_j1850_vpw` | 55 + 72 asm | 2, 0, 0 (61) |
 | T55xx | writer, 125 kHz field with gaps | `t55xx` | 47 + 8 Verilog | 1, 1, 1 (tag 1, 1, 2) |
-| SWIM | programmer and device, low speed | `swim` | 68 + 274 asm | 1, 0, 0 (250) each |
+| SWIM | programmer and device, low speed | `swim` | 67 + 279 asm | 1, 0, 0 (256) each |
 | SDQ | host; battery; slots of 62 to 120 us | `sdq` | 18 + 68 asm | host 1, 1, 7; battery 1, 0, 0 (59) |
 | EV1527, PT2262 | remote, unit of 350 us | `rc_encode` | 39 | 1, 0, 0 |
 | PJDL v5 | sender, modes 1, 2, 4 | `pjdl` | 43 + 95 asm | 1, 0, 0 (receiver 83) |
@@ -35,9 +35,10 @@ print(node.read(), node.bad)                        # frames with a good CRC, an
 - Every line needs its own electronics (driver, coil, radio, pull-up). Nothing ran on hardware. A receiver on
   `pulse_in.s` holds 7 messages: read them as they come.
 - J1850: 11 bytes before the CRC, no in-frame response, no 4x speed. PJDL: 23 bytes, no carrier sense, no acknowledge.
-- SWIM: needs 60 MHz. No high speed, no NRST. The device has 128 bytes, and of an address it takes the low 7 bits.
-- SDQ battery: four command bytes, then memory, by the address only; no CRC. Garage: fixed codes, not rolling ones.
-- T55xx: the writer does not read the tag's answer, and the tag does not answer. DSI lamp: levels only.
+- SWIM: 60 MHz. No high speed, no NRST. The device has 128 bytes (low 7 bits of an address). Entry at any speed: four or
+  more equal periods, then four of half of them, within 1/8. SDQ battery: four command bytes, then memory; no CRC.
+- Qi charger: four ones before the start bit, no level over 625 us; noise between packets counts in `bad`. Garage: fixed
+  codes. T55xx: the writer does not read the answer, the tag does not answer. DSI lamp: levels only.
 
 ## Waits for a judge
 

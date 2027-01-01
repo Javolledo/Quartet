@@ -229,6 +229,29 @@ async def qi_charger(dut):
         await bench.end()
 
 
+@cocotb.test(skip=RTL)
+async def qi_charger_noise(dut):
+    """What a demodulator gives before a packet: a level of 740 us, and two equal halves. Four ones have to be in front
+    of the start bit, not three."""
+    async with chip_for(dut, 60_000_000) as chip:
+        bench = Bench(chip, {"uio1": 0})
+        port = lib.add_qi_charger(bench.board)
+        await bench.load(lambda link: lib.QiCharger(link, port))
+        packet, got, refused = s.QI_PACKETS[1], [], []
+        data = s.qi_packet(*packet)
+        broken = s.qi(data, level=1)
+        broken[60:61] = [(broken[60][0], 700)]                                      # a level longer than a bit, inside
+        for wave in ([(1, 740)] + s.qi(data, level=1), [(1, 250), (0, 250), (1, 500)] + s.qi(data, level=1),
+                     [(1, 500), (0, 300), (1, 400)] + s.qi(data, level=1), s.qi(data, preamble=4),
+                     s.qi(data, preamble=3), broken):
+            await bench.play("uio1", wave + [(0, 3_000)])
+            await bench.take(got)
+            refused.append(await bench.run(lambda charger: charger.bad))
+        assert got == [lib.QiPacket(*packet)] * 4, got
+        assert refused[:4] == [0] * 4 and 0 < refused[4] < refused[5], refused
+        await bench.end()
+
+
 # -- SAE J1850 VPW ---------------------------------------------------------------------------------------------------
 def vpw_read(runs):
     """The frames, with their CRC, in the runs of a bus, with the windows of the standard."""
@@ -550,9 +573,7 @@ async def swim_device(dut):
             for value, bits in [(code, 3), (count, 8), *((b, 8) for b in address.to_bytes(3, "big"))]:
                 assert await frame(value, bits) == 1
 
-        faster = SWIM_FASTER if RTL else 1                      # the times of the entry sequence, on the RTL
-        if RTL:
-            await chip.write(0, isa.data_address(1, 17), [t // faster for t in (48_000, 24_000, 16_200)])
+        faster = SWIM_FASTER if RTL else 1                      # the device takes an entry sequence of any speed
         await end.pulse(40_000)                                 # the activation, as UM0470 draws it
         for half in [500_000] * 4 + [250_000] * 4:
             await delay(half // faster)
@@ -575,6 +596,43 @@ async def swim_device(dut):
             assert await with_timeout(end.receive(), 100, "us") == 0
         stored = await bench.run(lambda device: device.dump(len(data), s.SWIM_ADDRESS))
         assert stored == data, stored.hex()
+        await bench.end()
+
+
+@cocotb.test(skip=RTL)
+@cocotb.parametrize(slow=[0, 1, 4 / 3, 3, 0.5], before=[50, 700])
+async def swim_entry(dut, slow, before):
+    """The device looks at the ratio of the two frequencies (UM0470, 3.2): a programmer may be slow, as an ST-Link with
+    its 750 Hz and 1.5 kHz (4/3), or fast. 0: another ratio, too few pulses or one of another length is no entry."""
+    async with chip_for(dut, 60_000_000) as chip:
+        bench = Bench(chip, {"uio0": 1})
+        port = lib.add_swim_device(bench.board)
+        await bench.load(lambda link: lib.SwimDevice(link, port))
+        end = SwimEnd(bench, "uio0", 125)
+
+        async def entry(halves, activation=16):
+            """True if the synchronization frame comes."""
+            await end.pulse(activation * 1000)
+            for half in halves:
+                await delay(half * 1000)
+                await end.pulse(half * 1000)
+            falls = cocotb.start_soon(end.low())
+            await delay(100_000)
+            if not falls.done():
+                falls.cancel()
+                return False
+            assert 120 < falls.result() < 136, falls.result()
+            return True
+        for halves in ([500] * 8, [500] * 4 + [333] * 4, [500] * 4 + [170] * 4, [500] * 3 + [250] * 4,
+                       [500] * 4 + [250] * 3, [500, 500, 600, 500] + [250] * 4,
+                       [250] * 4 + [500] * 4) if not slow else ():
+            assert not await entry(halves), halves
+            await delay(3_000_000)
+        slow = slow or 1
+        await end.pulse(300_000)                                # noise, so that the time before the activation ...
+        await delay(before * 1000)                              # ... can look like a period of 1 ms
+        # the low of the recorded ST-Link
+        assert await entry([500 * slow] * 4 + [250 * slow] * 4, 300 if before == 700 else 1_317)
         await bench.end()
 
 

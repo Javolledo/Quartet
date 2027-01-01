@@ -432,6 +432,7 @@ async def more_of_card(chip, card):
     await delay(5_000)
     assert await card.read(1) == vectors.BLOCK1
     wrong = binascii.crc_hqx(vectors.BLOCK0, 0) ^ 0x0100          # the planted error
+    assert await card.command(59, 1) == (0, [])
     assert await card.write(1, vectors.BLOCK0, crc=wrong) == [0xEB, 0xFF, 0xFF, 0xFF]
     await delay(5_000)
     assert await card.read(1) == vectors.BLOCK1, "a block with a wrong CRC must not be stored"
@@ -439,6 +440,24 @@ async def more_of_card(chip, card):
     assert (await card.command(9))[0] == 0x04                     # not a command of this card
     got = await chip.host(lambda link: (bus.SdCard(link).counts(), bus.SdCard(link).read(1)))
     assert got == ((3, 1, 1), vectors.BLOCK1), got[0]
+
+
+async def without_crc(chip, card):
+    """A card does not look at the CRC16 of a block until CMD59 asks for it, and CMD59 and CMD0 stop it again."""
+    accepted, refused = [0xE5, 0, 0, 0xFF], [0xEB, 0xFF, 0xFF, 0xFF]
+    steps = [(None, accepted), (1, refused), (0, accepted), (1, refused), ("CMD0", accepted)]
+    for number, (crc, answer) in enumerate(steps):
+        if crc == "CMD0":
+            await card.init()
+        elif crc is not None:
+            assert await card.command(59, crc) == (0, [])
+        data = bytes([number]) + vectors.BLOCK1[1:]
+        assert await card.write(1, data, crc=0xFFFF) == answer, number
+        await delay(5_000)
+        got = await card.read(1)                                  # with the right CRC, also if nobody sent it
+        assert got == (data if answer == accepted else kept), number
+        kept = got
+    assert await chip.host(lambda link: bus.SdCard(link).counts()) == (5, 3, 2)
 
 
 # The decoder sdcard_spi of sigrok can follow one block in one capture, so reading and writing are two tests.
@@ -458,6 +477,12 @@ async def sd_card_write(dut):
 async def sd_card_errors(dut):
     """At 2 MHz: write, read back, a block with a wrong CRC, a block and a command that do not exist."""
     await run_card(dut, 500, read_one, write_one, more_of_card)
+
+
+@cocotb.test(skip=RTL)
+async def sd_card_crc_off(dut):
+    """At 2 MHz: blocks with FFFF in the place of the CRC, as many hosts send them."""
+    await run_card(dut, 500, without_crc)
 
 
 async def clocks_while_high(cs, clock, seen):
