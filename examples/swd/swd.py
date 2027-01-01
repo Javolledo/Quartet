@@ -79,9 +79,10 @@ class Swd:
         self._err2_mask = (isa.ERR2_OVERRUN | isa.ERR2_REFUSED | isa.ERR2_GAP) << self.unit
 
     def _exec(self, words, *, poll_addr=None):
-        self.link.write(self.cluster, self._page, words)
-        self.link.write(self.cluster, isa.sys_address("MAIL"), self._mail_bit)
         hev_addr = isa.sys_address("HEV")
+        self.link.write(self.cluster, self._page, words)
+        self.link.write(self.cluster, hev_addr, self._hev_bit)
+        self.link.write(self.cluster, isa.sys_address("MAIL"), self._mail_bit)
         while not (self.link.read_word(self.cluster, hev_addr) & self._hev_bit):
             if poll_addr is not None:
                 self.link.read_word(self.cluster, poll_addr)
@@ -160,9 +161,16 @@ class Swd:
         return self.transfer(True, False, addr, data, **kw)
 
     def connect(self, *, switch=True, **kw):
-        """Reset (with optional JTAG-to-SWD switch) and read DPIDR."""
+        """Reset, read DPIDR, clear sticky errors, select DP bank 0, and clear ORUNDETECT."""
         self.reset(switch=switch, **kw)
         res = self.read_dp(0, **kw)
         if res.ack != ACK_OK or not res.parity_ok:
             raise SwdError(f"DPIDR failed: ack={res.ack} parity_ok={res.parity_ok}")
+        self.write_dp(0, 0x1E, **kw)  # ABORT: clear sticky error flags
+        self.write_dp(8, 0, **kw)     # SELECT = 0: DPBANKSEL = 0 (CTRL/STAT)
+        stat = self.read_dp(4, **kw)
+        if stat.ack == ACK_OK and stat.parity_ok and (stat.data & 1):
+            self.write_dp(4, stat.data & ~1, **kw)  # clear ORUNDETECT
+        self.bank = 0
+        self.overrun = False
         return res.data

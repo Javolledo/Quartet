@@ -43,7 +43,7 @@ module fabric (
     assign rx_cut = active_sample & at6;
     assign tx_stall = ~sample | pin[2] | ~tc;
     assign restart = pin[2];
-    assign ev = {pin[2], active_sample & at6};
+    assign ev = {pin[2] & (at7 | tc), active_sample & at7};
     assign line[1] = ~pin[2];
     assign line[0] = launch ? tx_bit : m;
 

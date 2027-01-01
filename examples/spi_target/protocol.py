@@ -41,12 +41,12 @@ def _miso_driven(chip):
 
 @cocotb.test()
 async def test_complete_use(dut):
-    """Modes 0 and 3 at 3 MHz: WHO_AM_I, even/odd reads, burst writes, read-only 0x0F, wrap."""
+    """Modes 0 and 3 at 1.67 MHz: WHO_AM_I, even/odd reads, burst writes, read-only 0x0F, wrap."""
     board, src = _build_board(mode=3)
     prog_words = len(src[0].words) + len(src[1].words)
     print(
-        f"RESOURCES spi_target: threads=2 line_units=1 luts=11 "
-        f"prog_words={prog_words} data_words=259 fastest_rate=3.0MHz",
+        f"RESOURCES spi_target: threads=2 line_units=1 luts=12 "
+        f"prog_words={prog_words} data_words=261 fastest_rate=1.67MHz",
         flush=True,
     )
 
@@ -56,7 +56,7 @@ async def test_complete_use(dut):
             await chip.load(board, src)
             pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
             fmt = Format(mode=mode, width=8)
-            ctrl = Controller(pins, Timebase(), fmt, period=334, lead=60, lag=50, idle=200)
+            ctrl = Controller(pins, Timebase(), fmt, period=600, lead=60, lag=50, idle=200)
             checker = Checker(pins, chip.report, fmt, LIS3DH, so_driven=_miso_driven(chip))
             chip.spawn(checker.run())
             await delay(200)
@@ -102,14 +102,14 @@ async def test_complete_use(dut):
 
 @cocotb.test(skip=RTL)
 async def test_limits(dut):
-    """Slowest (50 kHz) and fastest (3.0 MHz, 334 ns period) rates, +-100 ppm chip / +-500 ppm controller."""
-    # Fastest: 3.0 MHz in mode 3 (+100 ppm chip / -500 ppm controller)
+    """SCK sweep 50 kHz..1.67 MHz with chip-clock phase sweep (A1!=A0), modes 0 & 3, +-100 / +-500 ppm."""
+    # Fastest: 1.67 MHz (600 ns) in mode 3 (+100 ppm chip / -500 ppm controller)
     board, src = _build_board(mode=3)
     async with Chip(dut, PIN_MAP, ppm=100) as chip:
         await chip.load(board, src)
         pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
         fmt = Format(mode=3, width=8)
-        ctrl = Controller(pins, Timebase(ppm=-500, jitter_ns=0.5), fmt, period=334, lead=50, lag=50, idle=200)
+        ctrl = Controller(pins, Timebase(ppm=-500, jitter_ns=0.5), fmt, period=600, lead=50, lag=50, idle=200)
         checker = Checker(pins, chip.report, fmt, LIS3DH, so_driven=_miso_driven(chip))
         chip.spawn(checker.run())
         await delay(200)
@@ -121,13 +121,13 @@ async def test_limits(dut):
         await delay(200)
         chip.report.clean()
 
-    # Mode 0 at 3.0 MHz with -100 ppm chip / +500 ppm controller
+    # Mode 0 at 1.67 MHz with -100 ppm chip / +500 ppm controller
     board, src = _build_board(mode=0)
     async with Chip(dut, PIN_MAP, ppm=-100) as chip:
         await chip.load(board, src)
         pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
         fmt = Format(mode=0, width=8)
-        ctrl = Controller(pins, Timebase(ppm=500, jitter_ns=0.5), fmt, period=334, lead=50, lag=50, idle=200)
+        ctrl = Controller(pins, Timebase(ppm=500, jitter_ns=0.5), fmt, period=600, lead=50, lag=50, idle=200)
         checker = Checker(pins, chip.report, fmt, LIS3DH, so_driven=_miso_driven(chip))
         chip.spawn(checker.run())
         await delay(200)
@@ -138,18 +138,28 @@ async def test_limits(dut):
         await delay(200)
         chip.report.clean()
 
-    # Slow rate: 50 kHz (20 us period)
-    board, src = _build_board(mode=3)
+    # Frequency and chip-clock phase sweep: 50 kHz..1.67 MHz, A1!=A0 addresses (0x21 odd, 0x22 even)
+    board, src = _build_board(mode=0)
     async with Chip(dut, PIN_MAP) as chip:
         await chip.load(board, src)
         pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
-        fmt = Format(mode=3, width=8)
-        ctrl = Controller(pins, Timebase(), fmt, period=20_000, lead=1000, lag=1000, idle=2000)
+        fmt = Format(mode=0, width=8)
         checker = Checker(pins, chip.report, fmt, LIS3DH, so_driven=_miso_driven(chip))
         chip.spawn(checker.run())
         await delay(200)
-        rx = await ctrl.transfer([0x8F, 0x00])
-        assert rx[1] == 0x33, rx
+        for idx, period in enumerate((20_000, 10_000, 4_000, 2_000, 1_000, 667, 600)):
+            # Sweep sub-clock (0, 4, 8, 12 ns) and thread-slot (0, 17, 33, 50 ns) phases
+            for phase in (0, 4, 8, 12, 17, 33, 50):
+                await delay(phase)
+                ctrl = Controller(pins, Timebase(), fmt, period=period, lead=60, lag=50, idle=200)
+                v_odd = (0x31 + idx * 7 + phase) & 0xFF
+                v_even = (0xA4 + idx * 5 + phase) & 0xFF
+                await ctrl.transfer([0x21, v_odd])   # A1=0, A0=1
+                await ctrl.transfer([0x22, v_even])  # A1=1, A0=0
+                rx_odd = await ctrl.transfer([0x80 | 0x21, 0x00])
+                rx_even = await ctrl.transfer([0x80 | 0x22, 0x00])
+                assert rx_odd[1] == v_odd, f"period={period}ns phase={phase}ns odd: {rx_odd[1]:#x} != {v_odd:#x}"
+                assert rx_even[1] == v_even, f"period={period}ns phase={phase}ns even: {rx_even[1]:#x} != {v_even:#x}"
         await delay(200)
         chip.report.clean()
 
@@ -162,11 +172,32 @@ async def test_bad_neighbour(dut):
         await chip.load(board, src)
         pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
         fmt = Format(mode=3, width=8)
-        ctrl = Controller(pins, Timebase(), fmt, period=400, lead=50, lag=50, idle=200)
+        ctrl = Controller(pins, Timebase(), fmt, period=600, lead=50, lag=50, idle=200)
         await delay(200)
 
         await ctrl.transfer([0x8F, 0x00], truncate=3)
         await ctrl.transfer([0x8F], truncate=5)
+        await delay(200)
+
+        # Short CS high (50 ns) after 1-byte commands and 7-bit truncated commands at 1.67 MHz
+        ctrl_short = Controller(pins, Timebase(), fmt, period=600, lead=50, lag=50, idle=50)
+        await ctrl_short.transfer([0x20, 0xA5])  # seed reg 0x20 = 0xA5
+        # 1-byte read command then immediate read of WHO_AM_I (0x0F -> 0x33)
+        await ctrl_short.transfer([0xA0])
+        rx = await ctrl_short.transfer([0x8F, 0x00])
+        assert rx[1] == 0x33, f"after 1-byte read with 50 ns CS high: got {rx[1]:#x}"
+        # 1-byte write command then immediate read of 0x20 (must not overwrite 0x20 with 0)
+        await ctrl_short.transfer([0x20])
+        rx = await ctrl_short.transfer([0xA0, 0x00])
+        assert rx[1] == 0xA5, f"after 1-byte write with 50 ns CS high: got {rx[1]:#x}"
+        # 7-bit truncated read command then immediate read of WHO_AM_I
+        await ctrl_short.transfer([0xA0], truncate=7)
+        rx = await ctrl_short.transfer([0x8F, 0x00])
+        assert rx[1] == 0x33, f"after 7-bit read with 50 ns CS high: got {rx[1]:#x}"
+        # 7-bit truncated write command then immediate read of 0x20
+        await ctrl_short.transfer([0x20], truncate=7)
+        rx = await ctrl_short.transfer([0xA0, 0x00])
+        assert rx[1] == 0xA5, f"after 7-bit write with 50 ns CS high: got {rx[1]:#x}"
         await delay(200)
 
         checker = Checker(pins, chip.report, fmt, LIS3DH, so_driven=_miso_driven(chip))
@@ -189,7 +220,7 @@ async def test_chip_neighbours(dut):
             await chip.load(board, src)
             pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
             fmt = Format(mode=3, width=8)
-            ctrl = Controller(pins, Timebase(), fmt, period=400, lead=50, lag=50, idle=200)
+            ctrl = Controller(pins, Timebase(), fmt, period=600, lead=50, lag=50, idle=200)
 
             async def record():
                 t0 = None
@@ -228,7 +259,7 @@ async def test_negative_control(dut):
         await chip.load(board, src)
         pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
         fmt = Format(mode=3, width=8)
-        ctrl = Controller(pins, Timebase(), fmt, period=400, lead=50, lag=50, idle=200)
+        ctrl = Controller(pins, Timebase(), fmt, period=600, lead=50, lag=50, idle=200)
         checker = Checker(pins, chip.report, fmt, LIS3DH, so_driven=_miso_driven(chip))
         chip.spawn(checker.run())
         await delay(200)

@@ -81,6 +81,7 @@ class Jtag:
             for txc, data in chunk:
                 payload.extend((txc, data & 0xFFFF))
             self.link.write(self.cluster, self._page, header + payload)
+            self.link.write(self.cluster, hev_addr, self._hev_bit)
             self.link.write(self.cluster, isa.sys_address("MAIL"), self._mail_bit)
             while not (self.link.read_word(self.cluster, hev_addr) & self._hev_bit):
                 if poll_addr is not None:

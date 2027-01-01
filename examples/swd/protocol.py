@@ -219,6 +219,45 @@ async def test_bad_neighbour(dut):
         dpidr2 = await chip.host(lambda link: swd_mod.Swd(link).connect(switch=False))
         assert dpidr2 == 0x2BA01477
 
+        # 4. Reconnect after previous user left SELECT.DPBANKSEL=1 (DLCR) and ORUNDETECT=1
+        def leave_dirty(link):
+            s = swd_mod.Swd(link)
+            assert s.write_dp(4, 0x50000001).ack == OK  # ORUNDETECT=1
+            assert s.write_dp(8, 1).ack == OK           # SELECT.DPBANKSEL=1 (DLCR)
+
+        await chip.host(leave_dirty)
+
+        def reconnect_clean(link):
+            s = swd_mod.Swd(link)
+            assert s.connect(switch=False) == 0x2BA01477
+            assert s.write_dp(4, 0x50000000).ack == OK
+            st = s.read_dp(4)
+            assert st.ack == OK and (st.data & 0xF0000001) == 0xF0000000, hex(st.data)
+
+        await chip.host(reconnect_clean)
+        target.waits = 1
+
+        def verify_no_overrun_and_hev(link):
+            s = swd_mod.Swd(link)
+            # Hit WAIT with ORUNDETECT cleared: no overrun data phase, next retry succeeds
+            r1 = s.read_dp(0x0C)
+            r2 = s.read_dp(0x0C)
+            assert (r1.ack, r2.ack) == (WAIT, OK), (r1.ack, r2.ack)
+            # Stale HEV left set by an interrupted host call
+            real_read = link.read_word
+            def boom(c, a):
+                raise KeyboardInterrupt
+            link.read_word = boom
+            try:
+                s.read_dp(0)
+            except KeyboardInterrupt:
+                pass
+            link.read_word = real_read
+            r3 = s.read_dp(0)
+            assert r3.ack == OK and r3.parity_ok and r3.data == 0x2BA01477
+
+        await chip.host(verify_no_overrun_and_hev)
+
 
 @cocotb.test(skip=RTL)
 async def test_chip_neighbours(dut):
@@ -247,7 +286,7 @@ async def test_chip_neighbours(dut):
                             t0 = t
                         else:
                             continue
-                    dt = t - t0
+                    dt = round((t - t0) / chip.period)
                     if edges and edges[-1][0] == dt:
                         edges[-1] = (dt, state)
                     else:
@@ -263,9 +302,7 @@ async def test_chip_neighbours(dut):
 
     alone = await capture(noisy=False)
     busy = await capture(noisy=True)
-    assert alone and len(alone) == len(busy)
-    for (t1, s1), (t2, s2) in zip(alone, busy):
-        assert s1 == s2 and abs(t1 - t2) <= 1, f"edge mismatch: {(t1, s1)} vs {(t2, s2)}"
+    assert alone and alone == busy, f"edge mismatch:\nalone={alone[:10]}\nbusy={busy[:10]}"
 
 
 @cocotb.test()

@@ -20,6 +20,9 @@ main:   waite MAIL0
         ld    r2, [1]
         tsti  r2, FLAG_SET_DIV
         bz    nodiv
+div_w:  ld    r0, LU.STAT  ; DIV restarts bit timers: wait until transmitter is idle
+        tsti  r0, 1
+        bnz   div_w
         ld    r0, [2]
         st    r0, LU.DIV
         ld    r1, [3]

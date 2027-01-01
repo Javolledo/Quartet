@@ -1,7 +1,8 @@
 ; SPI controller for modes 0 to 3, 8 to 32 bit words, zero-gap bursts.
 ; Data page:
-;   [0] CTRL1  [1] TXC1  [2] COUNT  [3] FLAGS (bit 0: keep CS low, bit 1: dual width, bit 2: set DIV/MID)
-;   [4] DIV    [5] MID   [6] CTRL2  [7] TXC2
+;   [0] CTRL1  [1] TXC1  [2] COUNT  [3] FLAGS (bit 0: keep CS low, bit 1: dual width,
+;                                              bit 2: set DIV/MID, bit 3: fast dual (div<=12))
+;   [4] DIV    [5] MID   [6] CTRL2  [7] TXC2|MORE
 ;   [8..255] in-place TX/RX buffer
 
 .pin CS, uio0
@@ -10,6 +11,7 @@
 .equ FLAG_HOLD_CS, 1
 .equ FLAG_DUAL, 2
 .equ FLAG_SET_DIV, 4
+.equ FLAG_FAST_DUAL, 8
 .equ TXC_XOR, 0            ; nonzero only for negative control
 
         hi    CS
@@ -17,6 +19,9 @@ main:   waite MAIL0
         ld    r2, [3]
         tsti  r2, FLAG_SET_DIV
         bz    nodiv
+div_w:  ld    r0, LU.STAT  ; DIV restarts bit timers: wait until transmitter is idle
+        tsti  r0, 1
+        bnz   div_w
         ld    r0, [4]
         st    r0, LU.DIV
         ld    r1, [5]
@@ -89,8 +94,13 @@ one:    ld    r2, [r0]
 
 ; Odd word widths above 16 bits alternate two half-word widths without a gap.
 ; r1 = CTRL2, r3 = TXC2 | MORE, r5 = TXC1 | MORE, r7 = preloaded next TX word.
+; When div <= 12 (FLAG_FAST_DUAL), bit 0 of the active half has already arrived
+; by the time CTRL is updated, avoiding the 16-clock STAT poll.
 dual:   ld    r1, [6]
         ld    r3, [7]
+        tsti  r2, FLAG_FAST_DUAL
+        bnz   fdual
+
         addi  r4, -1
         bz    dlast_pair
         st    r5, LU.TXC
@@ -107,7 +117,7 @@ dwait0: ld    r2, LU.STAT
         st    r5, LU.TXC
         ld    r7, [r0+2]
 dcont:  waite LU.RXF
-        st    r7, LU.TXD   ; queue next part1 immediately
+        st    r7, LU.TXD
         ld    r6, LU.RXD
 dwait2: ld    r2, LU.STAT
         swap  r2, r2
@@ -118,11 +128,11 @@ dwait2: ld    r2, LU.STAT
         st    r6, [r0]
         cmpi  r4, 1
         bnz   dmore
-        andi  r3, 0xFF     ; clear MORE for the final half-word
+        andi  r3, 0xFF
 dmore:  st    r3, LU.TXC
         ld    r7, [r0+3]
         waite LU.RXF
-        st    r7, LU.TXD   ; queue next part2 immediately
+        st    r7, LU.TXD
         ld    r6, LU.RXD
 dwait1: ld    r2, LU.STAT
         swap  r2, r2
@@ -139,7 +149,7 @@ dlast_pair:
         st    r5, LU.TXC
         ld    r2, [r0]
         st    r2, LU.TXD
-        andi  r3, 0xFF     ; clear MORE for the final half-word
+        andi  r3, 0xFF
         st    r3, LU.TXC
         ld    r2, [r0+1]
         st    r2, LU.TXD
@@ -148,6 +158,67 @@ dwait3: ld    r2, LU.STAT
         tsti  r2, 0x0F
         bz    dwait3
         st    r1, LU.CTRL
+        jmp   ddrain
+
+; Fast dual path for 4 <= div <= 12 (no STAT poll): 16 instructions (64 clks) < 17*4 = 68 clks.
+; r1 = CTRL2, r2 = CTRL1, r3 = TXC2|MORE, r5 = TXC1|MORE, r7 = preloaded next TX word.
+fdual:  ld    r2, [0]
+        addi  r4, -1
+        bz    flast_pair
+        st    r5, LU.TXC
+        ld    r6, [r0]
+        st    r6, LU.TXD
+        st    r3, LU.TXC
+        ld    r6, [r0+1]
+        st    r6, LU.TXD
+        st    r5, LU.TXC
+        ld    r7, [r0+2]
+        st    r1, LU.CTRL  ; clock 24: after bit 0 (<=17), before next half (>=36)
+        addi  r4, -1
+        bz    flast_cont
+fcont:  waite LU.RXF
+        st    r7, LU.TXD
+        ld    r6, LU.RXD
+        st    r6, [r0]
+        st    r2, LU.CTRL  ; clock 20: after bit 0, before half 2 ends (>=32)
+        st    r3, LU.TXC
+        ld    r7, [r0+3]
+        waite LU.RXF
+        st    r7, LU.TXD
+        ld    r6, LU.RXD
+        st    r6, [r0+1]
+        st    r1, LU.CTRL  ; clock 16: after bit 0, before half 1 ends (>=36)
+        addi  r0, 2
+        st    r5, LU.TXC
+        ld    r7, [r0+2]
+        djnz  r4, fcont
+flast_cont:
+        waite LU.RXF
+        st    r7, LU.TXD
+        ld    r6, LU.RXD
+        st    r6, [r0]
+        st    r2, LU.CTRL
+        andi  r3, 0xFF     ; clear MORE for the final half-word
+        st    r3, LU.TXC
+        ld    r7, [r0+3]
+        waite LU.RXF
+        st    r7, LU.TXD
+        ld    r6, LU.RXD
+        st    r6, [r0+1]
+        st    r1, LU.CTRL
+        addi  r0, 2
+        jmp   ddrain
+flast_pair:
+        st    r5, LU.TXC
+        ld    r6, [r0]
+        st    r6, LU.TXD
+        andi  r3, 0xFF
+        st    r3, LU.TXC
+        ld    r6, [r0+1]
+        st    r6, LU.TXD
+        nop
+        st    r1, LU.CTRL
+
 ddrain: waite LU.RXF
         ld    r2, LU.RXD
         st    r2, [r0]

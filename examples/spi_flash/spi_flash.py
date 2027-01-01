@@ -1,4 +1,4 @@
-"""W25Q-compatible SPI boot-flash target (modes 0 and 3, up to 1984-byte RAM image)."""
+"""W25Q-compatible SPI boot-flash target (modes 0 and 3, up to 1024-byte power-of-two RAM image)."""
 from pathlib import Path
 
 from quartet import isa
@@ -7,7 +7,7 @@ from quartet.asm import assemble_file
 HERE = Path(__file__).resolve().parent
 DEFAULT_PINS = {"cs": "ui5", "sck": "ui3", "mosi": "ui4", "miso": "uio0"}
 CTRL_WORDS = 32
-MAX_IMAGE_WORDS = isa.MEM_WORDS - CTRL_WORDS  # 992 words = 1984 bytes
+MAX_IMAGE_WORDS = 512  # largest power of two in 1024-word cluster SRAM = 1024 bytes
 
 
 class SpiFlashError(Exception):
@@ -23,15 +23,24 @@ def _thread_id(threads):
 
 
 def _pack_image(data, n_words):
-    buf = bytearray([0xFF]) * (n_words * 2)
-    n = min(len(data), len(buf))
-    buf[:n] = data[:n]
+    max_bytes = n_words * 2
+    if len(data) > max_bytes:
+        raise ValueError(f"image is {len(data)} bytes, exceeds {max_bytes}-byte RAM capacity")
+    buf = bytearray([0xFF]) * max_bytes
+    buf[:len(data)] = data
     return [(buf[2 * i] << 8) | buf[2 * i + 1] for i in range(n_words)]
+
+
+def _max_pow2(n):
+    p = 1
+    while (p << 1) <= n:
+        p <<= 1
+    return p
 
 
 def add(board, *, cluster=0, threads=0, unit=None, group=0, pins=None,
         mode=0, image=b"", image_words=None, busy_clocks=1200, defines=None):
-    """Add an SPI boot-flash target to board. Returns (program, image_base, image_words)."""
+    """Add an SPI boot-flash target to board. Returns the assembled program."""
     t = _thread_id(threads)
     u = t // 2 if unit is None else unit
     if u != t // 2:
@@ -45,11 +54,24 @@ def add(board, *, cluster=0, threads=0, unit=None, group=0, pins=None,
     psel = sck_idx | (mosi_idx << 4) | (cs_idx << 8) | (15 << 12)
 
     img_base = isa.data_address(t, CTRL_WORDS)
-    max_words = isa.MEM_WORDS - img_base
+    max_words = _max_pow2(isa.MEM_WORDS - img_base)
     if image_words is None:
         image_words = max_words
-    if not 1 <= image_words <= max_words:
-        raise ValueError(f"image_words must be 1..{max_words} for thread {t}, got {image_words}")
+    if image_words < 16 or image_words > max_words or (image_words & (image_words - 1)):
+        raise ValueError(
+            f"image_words must be a power of two in 16..{max_words} for thread {t}, got {image_words}"
+        )
+    # Reject if another thread already on board has its data page inside the image region
+    img_end = img_base + image_words
+    for (c, other_t) in getattr(board, "_threads", {}):
+        if c == cluster and other_t != t:
+            page_lo = isa.data_address(other_t, 0)
+            page_hi = page_lo + isa.PAGE_WORDS
+            if page_lo < img_end and page_hi > img_base:
+                raise ValueError(
+                    f"thread {other_t} page [0x{page_lo:03X}..0x{page_hi - 1:03X}] "
+                    f"overlaps image [0x{img_base:03X}..0x{img_end - 1:03X}]"
+                )
     if not 0 <= busy_clocks <= 32767:
         raise ValueError(f"busy_clocks must be 0..32767, got {busy_clocks}")
 
@@ -64,20 +86,22 @@ def add(board, *, cluster=0, threads=0, unit=None, group=0, pins=None,
     ctrl_data[1] = busy_clocks
     ctrl_data[2] = img_base
     ctrl_data[3] = image_words
-    ctrl_data[4] = img_base + image_words
+    ctrl_data[4] = img_end
     ctrl_data[5] = txc_8
     ctrl_data[6] = txc_16
     ctrl_data[7] = txc_8_arm
     ctrl_data[8] = txc_16_arm
-    ctrl_data[13] = ctrl & ~isa.CTRL_RXEN
-    ctrl_data[14] = ctrl
+    ctrl_data[12] = 0x4017
+    ctrl_data[13] = image_words - 1
+    ctrl_data[14] = 0xFFFF
+    ctrl_data[15] = 0xFF00
 
-    program = assemble_file(HERE / "spi_flash.s", defines=defines, pins={"MOSI": p["mosi"]})
+    program = assemble_file(HERE / "spi_flash.s", defines=defines, pins={"SCK": p["sck"], "MOSI": p["mosi"]})
     board.thread(t, program, data=ctrl_data, group=group, cluster=cluster)
     board.memory(img_base, _pack_image(image, image_words), group=group, cluster=cluster)
     board.line_unit(
         u, group=group, cluster=cluster, fabric=HERE / "spi_flash.v",
-        ctrl=ctrl, txc=txc_8, div=1, mid=0, psel=psel,
+        ctrl=ctrl, txc=txc_8_arm, div=1, mid=0, psel=psel,
     )
     board.pin(p["miso"], group=group, cluster=cluster, line=(u, 0), enable="neighbour", idle="z")
     return program

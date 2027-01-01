@@ -11,6 +11,7 @@ MAX_WORDS = isa.PAGE_WORDS - BUF_OFF  # 248 line-unit words per chunk
 FLAG_HOLD_CS = 1
 FLAG_DUAL = 2
 FLAG_SET_DIV = 4
+FLAG_FAST_DUAL = 8
 
 
 class SpiError(Exception):
@@ -56,11 +57,13 @@ def add(board, *, cluster=0, threads=0, unit=None, group=0, pins=None,
     miso_idx = isa.READ_PINS.index(p["miso"])
     psel = 0xFFF0 | miso_idx
     w1, _ = _split_width(width)
+    div_eff = div if div else 4096
     div_reg = div & 0xFFF
-    mid_val = ((div if div else 4096) // 2) if mid is None else mid
+    mid_val = (div_eff // 2) if mid is None else mid
 
     program = assemble_file(HERE / "spi.s", defines=defines, pins={"CS": p["cs"]})
-    board.thread(t, program, group=group, cluster=cluster)
+    # Store initial effective divider in [4] so Spi() knows whether div <= 12.
+    board.thread(t, program, data={4: div_reg}, group=group, cluster=cluster)
     board.line_unit(
         u, group=group, cluster=cluster, fabric=HERE / "spi.v",
         ctrl=_ctrl_word(w1, lsb), txc=_txc_word(w1, mode),
@@ -75,7 +78,7 @@ def add(board, *, cluster=0, threads=0, unit=None, group=0, pins=None,
 class Spi:
     """Host-side blocking controller over quartet.link.Link."""
 
-    def __init__(self, link, *, cluster=0, thread=0, unit=None, mode=0, width=8, lsb=False):
+    def __init__(self, link, *, cluster=0, thread=0, unit=None, mode=0, width=8, lsb=False, div=None):
         self.link = link
         self.cluster = cluster
         self.thread = thread
@@ -88,13 +91,20 @@ class Spi:
         self._hev_bit = 1 << (2 * thread)
         self._err_mask = 0xF << (4 * thread)
         self._err2_mask = (isa.ERR2_OVERRUN | isa.ERR2_REFUSED | isa.ERR2_GAP) << self.unit
+        if div is None:
+            raw_div = self.link.read_word(cluster, self._page + 4)
+            self._div = raw_div if raw_div else 4096
+        else:
+            self._div = div if div else 4096
 
     def _run_chunk(self, raw_words, ctrl1, txc1, count, flags, div_reg=0, mid_val=0,
                    ctrl2=0, txc2=0, poll_addr=None):
+        hev_addr = isa.sys_address("HEV")
+        # Clear any stale HEV from an interrupted prior call before raising MAIL.
+        self.link.write(self.cluster, hev_addr, self._hev_bit)
         header = [ctrl1, txc1, count, flags, div_reg, mid_val, ctrl2, txc2]
         self.link.write(self.cluster, self._page, header + raw_words)
         self.link.write(self.cluster, isa.sys_address("MAIL"), self._mail_bit)
-        hev_addr = isa.sys_address("HEV")
         while not (self.link.read_word(self.cluster, hev_addr) & self._hev_bit):
             if poll_addr is not None:
                 self.link.read_word(self.cluster, poll_addr)
@@ -113,6 +123,14 @@ class Spi:
         lsb = self.lsb if lsb is None else lsb
         w1, w2 = _split_width(width)
         dual = w2 > 0 and w1 != w2
+
+        set_div = div is not None
+        if set_div:
+            self._div = div if div else 4096
+        eff_div = self._div
+        if dual and eff_div < 4:
+            raise SpiError(f"odd width {width} requires div >= 4 (got {eff_div})")
+
         ctrl1 = _ctrl_word(w1, lsb)
         txc1 = _txc_word(w1, mode)
         ctrl2 = _ctrl_word(w2, lsb) if dual else 0
@@ -136,16 +154,17 @@ class Spi:
 
         max_raw = MAX_WORDS - (MAX_WORDS % step)
         rx_raw = []
-        set_div = div is not None
-        div_reg = (div & 0xFFF) if set_div else 0
-        mid_val = (((div if div else 4096) // 2) if mid is None else mid) if set_div else 0
+        div_reg = (eff_div & 0xFFF)
+        mid_val = ((eff_div // 2) if mid is None else mid) if set_div else 0
 
         for i in range(0, max(1, len(raw)), max_raw):
             chunk = raw[i:i + max_raw]
             last = (i + max_raw) >= len(raw)
-            flags = (FLAG_HOLD_CS if (hold_cs or not last) else 0)
+            flags = FLAG_HOLD_CS if (hold_cs or not last) else 0
             if dual:
                 flags |= FLAG_DUAL
+                if eff_div <= 12:
+                    flags |= FLAG_FAST_DUAL
             if set_div and i == 0:
                 flags |= FLAG_SET_DIV
             count = len(chunk) // 2 if dual else len(chunk)
@@ -165,8 +184,13 @@ class Spi:
 class W25Q64:
     """Blocking W25Q64 flash helper on top of Spi."""
 
-    def __init__(self, spi):
+    def __init__(self, spi, *, hz=60_000_000):
         self.spi = spi
+        self.hz = hz
+
+    def _chip_time(self):
+        lo, hi = self.spi.link.read(self.spi.cluster, isa.sys_address("TIMEL"), 2)
+        return lo | (hi << 16)
 
     def jedec_id(self):
         rx = self.spi.transfer([0x9F, 0, 0, 0])
@@ -181,24 +205,37 @@ class W25Q64:
     def write_enable(self):
         self.spi.transfer([0x06])
 
-    def wait_ready(self, max_polls=500):
-        for _ in range(max_polls):
+    def wait_ready(self, timeout_s=0.5):
+        """Poll BUSY until ready or timeout_s of chip time elapses (default 0.5 s >= 400 ms max erase)."""
+        start = self._chip_time()
+        limit = int(timeout_s * self.hz)
+        while True:
             if not (self.status() & 1):
                 return
-        raise SpiError("flash busy timeout")
+            elapsed = (self._chip_time() - start) & 0xFFFFFFFF
+            if elapsed >= limit:
+                raise SpiError("flash busy timeout")
 
     def read(self, addr, length):
         cmd = [0x03, (addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF]
         rx = self.spi.transfer(cmd + [0] * length)
         return bytes(rx[4:])
 
-    def page_program(self, addr, data, *, max_polls=500):
-        self.write_enable()
-        cmd = [0x02, (addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF]
-        self.spi.transfer(cmd + list(data))
-        self.wait_ready(max_polls=max_polls)
+    def page_program(self, addr, data, *, timeout_s=0.5):
+        """Program data starting at addr, automatically splitting across 256-byte page boundaries."""
+        data = bytes(data)
+        pos = 0
+        while pos < len(data):
+            cur = addr + pos
+            room = 256 - (cur & 0xFF)
+            chunk = data[pos:pos + room]
+            self.write_enable()
+            cmd = [0x02, (cur >> 16) & 0xFF, (cur >> 8) & 0xFF, cur & 0xFF]
+            self.spi.transfer(cmd + list(chunk))
+            self.wait_ready(timeout_s=timeout_s)
+            pos += len(chunk)
 
-    def sector_erase(self, addr, *, max_polls=500):
+    def sector_erase(self, addr, *, timeout_s=0.5):
         self.write_enable()
         self.spi.transfer([0x20, (addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF])
-        self.wait_ready(max_polls=max_polls)
+        self.wait_ready(timeout_s=timeout_s)

@@ -134,6 +134,30 @@ async def test_limits(dut):
         chip.report.clean()
         assert ids == [0x12345001]
 
+        # Stale HEV after an interrupted host call must not corrupt later 320-bit scans at div=64
+        def check_stale_hev(link):
+            j = jtag_mod.Jtag(link)
+            j.read_idcodes(1, div=64)
+            j.scan_ir(0xF, 4, div=64)  # BYPASS (1-bit shift register)
+            real_read = link.read_word
+            def interrupt(c, a):
+                raise KeyboardInterrupt
+            link.read_word = interrupt
+            try:
+                j.scan_dr(0x222, 12, div=64)
+            except KeyboardInterrupt:
+                pass
+            link.read_word = real_read
+            for k in (1, 2, 3):
+                v = int.from_bytes(bytes([0x11 * k]) * 40, "little")
+                got = j.scan_dr(v, 320, div=64)
+                want = (v << 1) & ((1 << 320) - 1)
+                assert got == want, f"stale HEV scan {k}: got 0x{got:x}, want 0x{want:x}"
+
+        await chip.host(check_stale_hev)
+        await delay(100)
+        chip.report.clean()
+
     # -100 ppm chip / +1000 ppm TAP at 15 MHz
     async with Chip(dut, PIN_MAP, ppm=-100) as chip:
         await chip.load(board, src)
@@ -201,6 +225,30 @@ async def test_bad_neighbour(dut):
         chip.report.clean()
         assert ids == [0x12345001]
 
+        # Stale HEV after an interrupted host call must not corrupt later 320-bit scans at div=64
+        def check_stale_hev(link):
+            j = jtag_mod.Jtag(link)
+            j.read_idcodes(1, div=64)
+            j.scan_ir(0xF, 4, div=64)  # BYPASS (1-bit shift register)
+            real_read = link.read_word
+            def interrupt(c, a):
+                raise KeyboardInterrupt
+            link.read_word = interrupt
+            try:
+                j.scan_dr(0x222, 12, div=64)
+            except KeyboardInterrupt:
+                pass
+            link.read_word = real_read
+            for k in (1, 2, 3):
+                v = int.from_bytes(bytes([0x11 * k]) * 40, "little")
+                got = j.scan_dr(v, 320, div=64)
+                want = (v << 1) & ((1 << 320) - 1)
+                assert got == want, f"stale HEV scan {k}: got 0x{got:x}, want 0x{want:x}"
+
+        await chip.host(check_stale_hev)
+        await delay(100)
+        chip.report.clean()
+
 
 @cocotb.test(skip=RTL)
 async def test_chip_neighbours(dut):
@@ -225,7 +273,7 @@ async def test_chip_neighbours(dut):
                             t0 = t
                         else:
                             continue
-                    dt = t - t0
+                    dt = round((t - t0) / chip.period)
                     if edges and edges[-1][0] == dt:
                         edges[-1] = (dt, state)
                     else:
@@ -245,10 +293,7 @@ async def test_chip_neighbours(dut):
 
     alone = await capture(noisy=False)
     busy = await capture(noisy=True)
-    assert alone and len(alone) == len(busy)
-    for (t1, s1), (t2, s2) in zip(alone, busy):
-        # 60 MHz period is 16666.67 ps, so integer-ps rounding can differ by 1 ps.
-        assert s1 == s2 and abs(t1 - t2) <= 1, f"edge mismatch: {(t1, s1)} vs {(t2, s2)}"
+    assert alone and alone == busy, f"edge mismatch:\nalone={alone[:10]}\nbusy={busy[:10]}"
 
 
 @cocotb.test()

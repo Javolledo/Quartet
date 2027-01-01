@@ -9,6 +9,7 @@ DEFAULT_PINS = {"cs": "ui5", "sck": "ui3", "mosi": "ui4", "miso": "uio0"}
 COUNT_OFF = 128
 TXC_OFF = 129
 ODD_BASE_OFF = 130
+CTRL_OFF = 131
 
 
 class SpiTargetError(Exception):
@@ -65,10 +66,12 @@ def add(board, *, cluster=0, threads=(0, 1), unit=None, group=0, pins=None,
     even_data[COUNT_OFF] = 0
     even_data[TXC_OFF] = txc
     even_data[ODD_BASE_OFF] = isa.data_address(t1, 0)
+    even_data[CTRL_OFF] = ctrl & ~isa.CTRL_TXEN
+    even_data[CTRL_OFF + 1] = ctrl
     odd_data = _mirror_data(regs, 1)
 
     prog0 = assemble_file(HERE / "spi_target.s", defines=defines, pins={"MOSI": p["mosi"]})
-    prog1 = assemble_file(HERE / "spi_target_odd.s", pins={"MOSI": p["mosi"]})
+    prog1 = assemble_file(HERE / "spi_target_odd.s")
     board.thread(t0, prog0, data=even_data, group=group, cluster=cluster)
     board.thread(t1, prog1, data=odd_data, group=group, cluster=cluster)
     board.line_unit(

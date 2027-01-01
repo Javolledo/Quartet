@@ -14,6 +14,7 @@
 .equ COUNT_OFF, 128
 .equ TXC_OFF, 129
 .equ ODD_BASE_OFF, 130
+.equ CTRL_OFF, 131
 .equ TXC_XOR, 0            ; nonzero only for negative control
 
         ldi   r0, TXC_OFF
@@ -23,28 +24,34 @@
         xor   r0, r1
         st    r0, LU.TXC
 
-idle:   waite LU.RXF       ; wakes on bit 6 of command: LU.RXD = {RW, MS, A5..A1}
+idle:   ldi   r4, ODD_BASE_OFF
+        own   r4, r4
+        ld    r4, [r4]     ; preload partner page base before bit 6
+        waite LU.RXF       ; wakes on bit 6 of command: LU.RXD = {RW, MS, A5..A1}
         ld    r0, LU.RXD
         own   r2, r0
-        ld    r3, [r2]     ; reg[2k] ready before A0 is sampled
-        tstp  MOSI, 1      ; A0 is already stable on MOSI half an SCK before bit 7
-        bnz   was_odd      ; partner thread writes LU.TXD when A0 = 1
-        st    r3, LU.TXD   ; queued in 26-29 clocks from 7th rising edge (3 MHz)
+        ld    r3, [r2]     ; reg[2k] (even) pre-fetched before 8th rising edge
+        add   r4, r0
+        ld    r4, [r4]     ; reg[2k+1] (odd) pre-fetched before 8th rising edge
+        waite LU.EV0 | LU.EV1, get ; wait for 8th rising edge (A0) or CS rise
+        tstp  MOSI, 1      ; sample A0 at 8th rising edge (works at any slow SCK)
+        bnz   was_odd
+        st    r3, LU.TXD   ; queued in 15-18 clocks from 8th rising edge (1.67 MHz)
         ldi   r1, 0
         jmp   after_tx
 was_odd:
+        st    r4, LU.TXD   ; queued in 15-18 clocks from 8th rising edge (1.67 MHz)
         ldi   r1, 1
 
 after_tx:
+        tsti  r7, EV_CS_RISE ; CS rose at 7 bits -> flush TX and end
+        bnz   end_flush
+        teste LU.EV1       ; CS rose right after 8th rising edge -> flush TX and end
+        bnz   end_flush
         mov   r2, r0
         andi  r2, 0x1F
         shl   r2, r2
         or    r1, r2       ; full 6-bit register address (0..63)
-
-        teste LU.EV1       ; drop any stale CS-rise from a prior truncated command
-        ld    r2, LU.STAT
-        tsti  r2, 0x20     ; live ev[1] (CS high) means 1-byte command
-        bnz   end_tx
 
         ldi   r4, 0
         tsti  r0, 0x20     ; MS bit (bit 5 of 7-bit prefix)
@@ -73,6 +80,8 @@ rd_prep:
         add   r1, r4
         andi  r1, 0x3F
         call  read_reg
+        teste LU.EV1       ; if CS already rose during read_reg, do not pollute next transfer
+        bnz   end_tx
         st    r3, LU.TXD   ; pre-load next byte into tbuf
 rd_loop:
         waite LU.RXF | LU.EV1, get
@@ -90,6 +99,13 @@ rd_loop:
         st    r3, LU.TXD   ; pre-load next byte into tbuf
         jmp   rd_loop
 
+end_flush:
+        ldi   r2, CTRL_OFF
+        own   r2, r2
+        ld    r3, [r2]     ; toggle TXEN off/on to flush any late TXD write after short CS high
+        st    r3, LU.CTRL
+        ld    r3, [r2+1]
+        st    r3, LU.CTRL
 end_tx: ldi   r2, COUNT_OFF
         own   r2, r2
         ld    r3, [r2]

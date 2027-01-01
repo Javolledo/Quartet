@@ -98,6 +98,8 @@ async def test_complete_use(dut):
 
             payload = bytes(range(0x10, 0x20))
             addr = 0x001230
+            cross_addr = 0x0000FC
+            cross_data = bytes(range(0xA0, 0xA8))
 
             def host_flash(link):
                 f = spi_mod.W25Q64(spi_mod.Spi(link, mode=mode, width=8))
@@ -105,14 +107,19 @@ async def test_complete_use(dut):
                 before = f.read(addr, len(payload))
                 f.page_program(addr, payload)
                 after = f.read(addr, len(payload))
-                return ident, before, after
+                f.page_program(cross_addr, cross_data)
+                cross_after = f.read(cross_addr, len(cross_data))
+                cross_wrap = f.read(0x000000, 4)
+                return ident, before, after, cross_after, cross_wrap
 
-            ident, before, after = await chip.host(host_flash)
+            ident, before, after, cross_after, cross_wrap = await chip.host(host_flash)
             await delay(100)
             chip.report.clean()
             assert ident == (0xEF, 0x40, 0x17), ident
             assert before == b"\xff" * len(payload), before
             assert after == payload, after
+            assert cross_after == cross_data, cross_after
+            assert cross_wrap == b"\xff" * 4, f"page_program wrapped into 0x000000: {cross_wrap!r}"
 
 
 @cocotb.test(skip=RTL)
@@ -171,6 +178,33 @@ async def test_limits(dut):
 
         assert await chip.host(try_too_fast), "expected ERR2 gap at DIV=3 for 8-bit burst"
 
+    # Odd dual-half widths 17..31 at default div=4 (must not hang for 1 or 4 words)
+    for w in (17, 19, 21, 23, 25, 27, 29, 31):
+        board, src = _build_board(mode=0, width=w, div=4)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, src)
+            pins = [chip.wire(PINS[k], 0) for k in ("cs", "sck", "mosi", "miso")]
+            fmt = Format(mode=0, width=w)
+            mask = (1 << w) - 1
+            init = 0x5A5A5A5A & mask
+            target = Target(pins, Timebase(), fmt, delay=3, disable=3, initial=init)
+            checker = Checker(pins, chip.report, fmt, W25Q64_TIMING)
+            chip.spawn(target.run())
+            chip.spawn(checker.run())
+            await delay(100)
+            tx1 = [0x12345678 & mask]
+            tx4 = [(0x11111111 * (i + 1)) & mask for i in range(4)]
+
+            def run_odd(link):
+                ctrl = spi_mod.Spi(link, mode=0, width=w)
+                return ctrl.transfer(tx1), ctrl.transfer(tx4)
+
+            rx1, rx4 = await chip.host(run_odd)
+            await delay(100)
+            chip.report.clean()
+            assert rx1 == [init], f"w={w} n=1: got {rx1}"
+            assert rx4 == [init] + tx4[:-1], f"w={w} n=4: got {rx4}"
+
     # Slowest rate: DIV=4096 (reg 0) -> 14.65 kHz
     board, src = _build_board(mode=0, width=8, div=4096)
     async with Chip(dut, PIN_MAP) as chip:
@@ -208,9 +242,9 @@ async def test_bad_neighbour(dut):
 
         assert await chip.host(check_no_device)
 
-        # Now attach a flash whose program takes too long -> busy timeout, then recovery
+        # Now attach a flash whose program takes 500 us (near typical 0.4 ms) -> timeout, then recovery
         fmt = Format(mode=0, width=8)
-        flash = Flash(pins, Timebase(), fmt=fmt, delay=4, disable=3, program_ns=15_000)
+        flash = Flash(pins, Timebase(), fmt=fmt, delay=4, disable=3, program_ns=500_000, erase_ns=500_000)
         checker = Checker(pins, chip.report, fmt, W25Q64_TIMING)
         chip.spawn(flash.run())
         chip.spawn(checker.run())
@@ -220,14 +254,28 @@ async def test_bad_neighbour(dut):
             f = spi_mod.W25Q64(spi_mod.Spi(link, mode=0, width=8))
             timed_out = False
             try:
-                f.page_program(0x100, b"\x12\x34", max_polls=2)
+                f.page_program(0x100, b"\x12\x34", timeout_s=0.0001)
             except spi_mod.SpiError:
                 timed_out = True
             assert timed_out, "expected busy timeout"
             # Wait for flash to finish and verify the next transfer works cleanly
-            f.wait_ready(max_polls=50)
+            f.wait_ready(timeout_s=0.005)
             assert f.jedec_id() == (0xEF, 0x40, 0x17)
             assert f.read(0x100, 2) == b"\x12\x34"
+            # Sector erase with default timeout (0.5 s >= 400 ms datasheet max)
+            f.sector_erase(0x000000)
+            assert f.read(0x100, 2) == b"\xff\xff"
+            # Stale HEV left set by an interrupted host call must not pollute the next transfer
+            real_read = link.read_word
+            def boom(c, a):
+                raise KeyboardInterrupt
+            link.read_word = boom
+            try:
+                f.jedec_id()
+            except KeyboardInterrupt:
+                pass
+            link.read_word = real_read
+            assert f.jedec_id() == (0xEF, 0x40, 0x17)
 
         await chip.host(check_busy_and_recover)
         await delay(100)
@@ -258,7 +306,7 @@ async def test_chip_neighbours(dut):
                             t0 = t
                         else:
                             continue
-                    dt = t - t0
+                    dt = round((t - t0) / chip.period)
                     if edges and edges[-1][0] == dt:
                         edges[-1] = (dt, state)
                     else:
@@ -266,7 +314,7 @@ async def test_chip_neighbours(dut):
 
             chip.spawn(record())
             await delay(200)
-            tx = [0x96, 0x3C, 0xA5, 0x5A]
+            tx = [(i * 37 + 0x5A) & 0xFF for i in range(64)]
             poll_addr = 0x100 if noisy else None
             rx = await chip.host(lambda link: spi_mod.Spi(link, width=8).transfer(tx, poll_addr=poll_addr))
             await delay(200)

@@ -2,166 +2,178 @@
 ; Commands: 9Fh (JEDEC ID), 05h (Status), 06h (WREN), 04h (WRDI),
 ;           03h (Read), 0Bh (Fast Read, 8 dummy clocks), 02h (Page Program), 20h (Sector Erase).
 ; Data page [0..31]:
-;   [0] STATUS (bit0=BUSY, bit1=WEL)  [1] BUSY_CLKS  [2] IMG_BASE  [3] IMG_WORDS
+;   [0] STATUS (bit0=BUSY, bit1=WEL)  [1] BUSY_CLKS  [2] IMG_BASE  [3] IMG_WORDS (pow2)
 ;   [4] IMG_END  [5] TXC_8  [6] TXC_16  [7] TXC_8_ARM  [8] TXC_16_ARM
-;   [9] READ_COUNT  [10] WR_COUNT  [11] LOG_IDX  [12] LAST_CMD  [16..31] read-addr log
+;   [10] WR_COUNT  [11] LOG_IDX  [12] 0x4017  [13] IMG_MASK  [14] 0xFFFF  [15] 0xFF00
+;   [16..31] 16-entry read-addr log
 ; Image packed big-endian (2 bytes/word) at [IMG_BASE .. IMG_END-1].
 
+.pin SCK, ui3
 .pin MOSI, ui4
 .equ EV_RXF, 2
 .equ EV_CS_RISE, 8
 .equ TXC_XOR, 0            ; nonzero only for negative control
 
         ld    r0, [6]      ; apply TXC_XOR to TXC_16 (negative control only)
-        li    r1, TXC_XOR
+        ldi   r1, TXC_XOR
         xor   r0, r1
         st    r0, [6]
 
-idle:   ld    r0, [5]      ; reset tag[2]=0, 8-bit TXC before next command
+idle:   ld    r0, [7]      ; TXC_8_ARM: cut command byte at bit 6 for fast 05h/9Fh
         st    r0, LU.TXC
-        ld    r0, LU.RXD   ; clear both RXF and rfull from any prior ignored byte
-        waite LU.RXF
-        ld    r0, LU.RXD   ; command opcode
-        teste LU.EV1       ; drop stale CS-rise from any prior truncated command
+        ld    r0, LU.RXD   ; drain any stale RXD
+idle_w: waite LU.RXF | LU.EV1, get
+        tsti  r7, EV_RXF
+        bz    idle_w       ; <7-bit truncated transfer: ignore EV1 and stay in idle
+        ld    r0, LU.RXD   ; 7-bit prefix (cmd >> 1)
 
-        ld    r1, [0]      ; update BUSY from hardware deadline timer
+        cmpi  r0, 0x02     ; 04h (b0=0) or 05h (b0=1)?
+        bz    pfx_04_05
+        cmpi  r0, 0x4F     ; 9Fh (b0=1)?
+        bz    pfx_9f
+        cmpi  r0, 0x01     ; 02h (b0=0) or 03h (b0=1)?
+        bnz   chk_nb
+        tstp  MOSI, 1      ; t=43..46: inside [20..56] at 600 ns
+        bnz   chk_nb       ; r0 stays 1 -> 03h Read
+        ldi   r0, 0        ; r0 = 0 -> 02h Page Program
+
+chk_nb: tsti  r7, EV_CS_RISE
+        bnz   idle         ; 7-bit truncated command ended at bit 6
+        ld    r1, [0]      ; update BUSY and reject non-05h commands while BUSY
         tsti  r1, 1
         bz    not_busy
-        bndue not_busy
+        bndue wait_cs
         ldi   r1, 0
         st    r1, [0]
 not_busy:
-        cmpi  r0, 0x05     ; Read Status works even while BUSY
-        bz    cmd_rdsr
-        tsti  r1, 1
-        bnz   wait_cs
-
-        cmpi  r0, 0x0B
+        cmpi  r0, 0x05     ; 0Bh Fast Read
         bz    cmd_fread
-        cmpi  r0, 0x03
+        cmpi  r0, 0x01     ; 03h Read
         bz    cmd_read
-        cmpi  r0, 0x9F
-        bz    cmd_rdid
-        cmpi  r0, 0x06
-        bz    cmd_wren
-        cmpi  r0, 0x04
-        bz    cmd_wrdi
-        cmpi  r0, 0x02
+        cmpi  r0, 0x00     ; 02h Page Program
         bz    cmd_pp
-        cmpi  r0, 0x20
+        cmpi  r0, 0x10     ; 20h Sector Erase
         bz    cmd_se
-        jmp   wait_cs
-
-; --- 05h: Read Status Register-1 ---
-cmd_rdsr:
-        st    r1, LU.TXD
-rdsr_lp:
-        waite LU.TXE | LU.EV1, get
-        tsti  r7, EV_CS_RISE
-        bnz   idle
-        st    r1, LU.TXD
-        jmp   rdsr_lp
-
-; --- 9Fh: JEDEC ID (EF 40 17) ---
-cmd_rdid:
-        ld    r2, [6]      ; TXC_16
-        st    r2, LU.TXC
-        li    r3, 0xEF40
-        st    r3, LU.TXD
-        ld    r2, [5]      ; TXC_8
-        st    r2, LU.TXC
-        ldi   r3, 0x17
-        st    r3, LU.TXD
-        jmp   wait_cs
-
-; --- 06h / 04h: Write Enable / Disable ---
-cmd_wren:
+        cmpi  r0, 0x03     ; 06h WREN
+        bnz   wait_cs
         ldi   r1, 2
-        jmp   set_st
-cmd_wrdi:
-        ldi   r1, 0
 set_st: st    r1, [0]
         jmp   wait_cs
 
-; --- 03h: Read Data (1-bit-early address on byte 3, then 16-bit streaming) ---
+; --- 04h (WRDI) / 05h (Read Status Register-1) ---
+pfx_04_05:
+        ld    r1, [0]
+        tsti  r1, 1        ; update BUSY before first TX byte (t<=50 <= 54 at 600 ns)
+        bz    p05_first
+        bndue p05_first
+        ldi   r1, 0
+p05_first:
+        st    r1, LU.TXD   ; flushed by restart if command is 04h
+        tstp  MOSI, 1      ; t=43..54: inside [20..56] at 600 ns
+        bz    cmd_wrdi
+rdsr_w: waite LU.TXE | LU.EV1, get
+        tsti  r7, EV_CS_RISE
+        bnz   rdsr_end
+        tsti  r1, 1        ; re-check BUSY deadline while CS stays low
+        bz    rdsr_tx
+        bndue rdsr_tx
+        ldi   r1, 0
+rdsr_tx:
+        st    r1, LU.TXD
+        jmp   rdsr_w
+rdsr_end:
+        st    r1, [0]      ; persist cleared BUSY=0 on exit
+        jmp   idle
+
+; --- 9Fh: JEDEC ID (EF 40 17) ---
+pfx_9f: ld    r1, [0]
+        tsti  r1, 1
+        bz    rdid_go
+        bndue wait_cs
+rdid_go:
+        ldi   r3, 0xEF     ; TXC is already TXC_8_ARM -> shifts 0xEF right after bit 7
+        st    r3, LU.TXD
+        ld    r2, [6]      ; TXC_16 (tag[2]=0) for 0x4017
+        st    r2, LU.TXC
+        ld    r3, [12]     ; 0x4017
+        st    r3, LU.TXD
+        jmp   wait_cs
+
+; --- 04h: Write Disable ---
+cmd_wrdi:
+        tsti  r1, 1
+        bnz   wait_cs
+        ldi   r1, 0
+        jmp   set_st
+
+; --- 03h: Read Data (1-bit-early address on byte 3, O(1) power-of-two mask) ---
 cmd_read:
         call  rx_byte      ; A23..16
         bz    idle
-        call  rx_byte      ; A15..8
-        bz    idle
-        ld    r2, [8]      ; TXC_16_ARM: arm tag[2]=1 for byte 3
+        ld    r2, [5]      ; TXC_8 (tag[2]=0): reset done7
         st    r2, LU.TXC
-        mov   r4, r3       ; save A[15:8] for read log
-        swap  r1, r3
-        shr   r1, r1       ; A[15:8] << 7 (word offset)
-        call  mod_words
-        ld    r0, [2]      ; IMG_BASE
-        add   r0, r1
-        ld    r6, [4]      ; IMG_END
-
-        ; Critical path from bit 6 of byte 3:
-        waite LU.RXF | LU.EV1, get
-        tsti  r7, EV_CS_RISE
-        bnz   idle
-        ld    r1, LU.RXD   ; A[7:1] (0..127)
-        add   r1, r0
-        cmp   r1, r6
-        bn    rd03_ok
-        ld    r3, [3]
-        sub   r1, r3
-rd03_ok:
-        ld    r3, [r1]     ; {mem[2k], mem[2k+1]}
-        tstp  MOSI, 1      ; A0 is already stable on MOSI
-        bnz   rd03_odd
-        st    r3, LU.TXD
-        ld    r2, LU.RXD
-        shl   r2, r2
-        jmp   rd_start
-rd03_odd:
-        ld    r0, [7]      ; TXC_8_ARM: push odd byte immediately
-        st    r0, LU.TXC
-        st    r3, LU.TXD
-        ld    r2, LU.RXD
-        shl   r2, r2
-        addi  r2, 1
-        jmp   rd_start
-
-; --- 0Bh: Fast Read (8 dummy clocks, then 16-bit streaming up to 5.56 MHz) ---
-cmd_fread:
-        call  rx_byte      ; A23..16 (ignored)
-        bz    idle
         call  rx_byte      ; A15..8
         bz    idle
         mov   r4, r3
+        ld    r2, [8]      ; TXC_16_ARM: arm tag[2]=1 for byte 3
+        st    r2, LU.TXC
+        swap  r0, r4
+        shr   r0, r0       ; A[15:8] << 7 (word offset)
+        ld    r5, [13]     ; IMG_MASK
+        and   r0, r5
+        ld    r6, [2]      ; IMG_BASE (preloaded before critical path)
+        ld    r2, [7]      ; TXC_8_ARM (preloaded before critical path)
+
+        ; Critical path from bit 6 of byte 3 (even: 43..46 clks, odd: 47..50 clks <= 54):
         waite LU.RXF | LU.EV1, get
+        ld    r1, LU.RXD   ; A[7:1] (0..127)
+        add   r1, r0
+        and   r1, r5       ; O(1) wrap for any power-of-two image size
+        add   r1, r6
+        ld    r3, [r1]     ; {mem[2k], mem[2k+1]}
+wf_03:  tstp  SCK, 1       ; t=27..30: inside [20..38] at 600 ns, waits at 50 kHz
+        bnz   wf_03
+        tstp  MOSI, 1
+        bnz   rd03_odd
+        st    r3, LU.TXD
+        ldi   r0, 0
+        jmp   rd03_fin
+rd03_odd:
+        st    r2, LU.TXC   ; TXC_8_ARM: push odd byte immediately
+        st    r3, LU.TXD
+        ldi   r0, 1
+rd03_fin:
         tsti  r7, EV_CS_RISE
-        bnz   idle
-        ld    r2, LU.RXD   ; A7..0
-        ld    r3, [8]      ; TXC_16_ARM: arm tag[2]=1 immediately at start of dummy byte
-        st    r3, LU.TXC
+        bnz   idle         ; truncated at bit 6 -> restart already flushed TXD
+        ld    r2, LU.RXD
+        shl   r2, r2
+        or    r2, r0
+        jmp   rd_start
+
+; --- 0Bh: Fast Read (8 dummy clocks, O(1) wrap, 16-bit streaming up to 5.56 MHz) ---
+cmd_fread:
+        call  rx_addr
+        bz    idle
+        mov   r2, r3
         swap  r1, r4
         or    r1, r2
         shr   r1, r1       ; word offset
-        ld    r7, [3]      ; inline mod_words to fit inside 8 dummy clocks
-fr_mod: cmp   r1, r7
-        bn    fr_mok
-        sub   r1, r7
-        jmp   fr_mod
-fr_mok: ld    r0, [2]
+        ld    r5, [13]     ; IMG_MASK
+        and   r1, r5       ; O(1) wrap for any 24-bit address
+        ld    r0, [2]      ; IMG_BASE
         add   r1, r0
-        ld    r6, [4]
         ld    r3, [r1]
+        ld    r0, [8]      ; TXC_16_ARM: arm tag[2]=1 for dummy byte
         tsti  r2, 1
-        bnz   rd_odd_tx
-        st    r3, LU.TXD
-        jmp   rd_start
-rd_odd_tx:
-        ld    r0, [7]      ; TXC_8_ARM
+        bz    rd_tx_go
+        ld    r0, [7]      ; TXC_8_ARM: odd start byte
+rd_tx_go:
         st    r0, LU.TXC
         st    r3, LU.TXD
 
 ; Shared read streaming: pre-load word 1 with TXC_16 (tag[2]=0), log addr, stream 16-bit
 rd_start:
+        ld    r6, [4]      ; IMG_END
         ld    r0, [6]      ; TXC_16 (tag[2]=0) for word 1 and rd16 streaming
         st    r0, LU.TXC
         call  inc_w
@@ -174,9 +186,8 @@ rd_start:
         ld    r3, [11]     ; LOG_IDX (also total read count)
         mov   r0, r3
         andi  r0, 15
-        addi  r0, 16
         own   r0, r0
-        st    r4, [r0]
+        st    r4, [r0+16]
         addi  r3, 1
         st    r3, [11]
         ld    r5, [2]      ; IMG_BASE for fast wrap in rd16
@@ -195,67 +206,69 @@ rd16:   waite LU.TXE | LU.EV1, get
         mov   r1, r5
         jmp   rd16
 
-; --- 20h: Sector Erase (erases RAM image to 0xFFFF, answers 05h BUSY=1 while erasing) ---
+; --- 20h: Sector Erase (erases RAM image when A23..12 == 0, answers 05h BUSY=1) ---
 cmd_se: tsti  r1, 2
         bz    wait_cs
-        call  rx_addr
+        call  rx_addr      ; r6 = A23..16, r4 = A15..8, r3 = A7..0
         bz    idle
         waite LU.EV1
-        ld    r1, [2]
-        ld    r4, [3]
-        li    r3, 0xFFFF
+        andi  r4, 0xF0     ; sector 0 requires A23..16 == 0 and A15..12 == 0
+        or    r6, r4
+        bnz   start_busy
+        ld    r1, [7]      ; TXC_8_ARM: respond 0x01 to 05h polls during erase
+        st    r1, LU.TXC
+        ld    r1, [2]      ; IMG_BASE
+        ld    r4, [3]      ; IMG_WORDS
+        ld    r3, [14]     ; 0xFFFF
 se_lp:  st    r3, [r1]
         addi  r1, 1
         teste LU.RXF
         bz    se_nxt
         ld    r0, LU.RXD
-        cmpi  r0, 0x05
+        cmpi  r0, 0x02     ; 05h 7-bit prefix
         bnz   se_nxt
         ldi   r0, 1
         st    r0, LU.TXD
 se_nxt: djnz  r4, se_lp
         jmp   start_busy
 
-; --- 02h: Page Program (one-to-zero &=, 256-byte page wrap, configurable BUSY) ---
+; --- 02h: Page Program (one-to-zero &=, 256-byte page wrap, O(1) mask) ---
 cmd_pp: tsti  r1, 2
         bz    wait_cs
-        call  rx_addr
+        call  rx_addr      ; r4 = A15..8, r3 = A7..0
         bz    idle
-        swap  r4, r4       ; page_base = A[15:8] << 8
-        mov   r6, r2       ; page_off = A[7:0]
-        ldi   r0, 0
+        swap  r4, r4
+        shr   r4, r4       ; page word base = A[15:8] << 7
+        mov   r6, r3       ; page_off = A[7:0]
+        ld    r5, [13]     ; IMG_MASK
+        waite LU.RXF | LU.EV1, get
+        tsti  r7, EV_RXF
+        bz    idle         ; 0 data bytes -> do not program or set BUSY
+        jmp   pp_body
 
 pp_lp:  waite LU.RXF | LU.EV1, get
         tsti  r7, EV_RXF
-        bz    pp_done
+        bz    start_busy
+pp_body:
         mov   r2, r7
         ld    r3, LU.RXD
-        ldi   r0, 1
-        mov   r1, r4
-        or    r1, r6
-        shr   r1, r1
-        call  mod_words
-        ld    r7, [2]
+        shr   r1, r6
+        add   r1, r4
+        and   r1, r5
+        ld    r7, [2]      ; IMG_BASE
         add   r1, r7
         ld    r7, [r1]
         tsti  r6, 1
         bnz   pp_odd
         swap  r3, r3
-        li    r5, 0x00FF
-        or    r3, r5
-        jmp   pp_and
-pp_odd: li    r5, 0xFF00
-        or    r3, r5
-pp_and: and   r7, r3
+        ldi   r0, 0xFF
+pp_and: or    r3, r0
+        and   r7, r3
         st    r7, [r1]
         addi  r6, 1
         andi  r6, 0xFF
         tsti  r2, EV_CS_RISE
         bz    pp_lp
-
-pp_done:
-        cmpi  r0, 0
-        bz    idle
 
 start_busy:
         ld    r2, [10]     ; WR_COUNT++
@@ -272,14 +285,14 @@ st_done:
         jmp   idle
 
 wait_cs:
-        ld    r2, LU.STAT
-        tsti  r2, 0x20
-        bnz   idle
         waite LU.RXF | LU.EV1, get
         tsti  r7, EV_CS_RISE
         bnz   idle
         ld    r2, LU.RXD   ; drain ignored byte so ERR2_OVERRUN stays clear
         jmp   wait_cs
+
+pp_odd: ld    r0, [15]     ; 0xFF00
+        jmp   pp_and
 
 ; --- Subroutines ---
 inc_w:  addi  r1, 1
@@ -288,24 +301,17 @@ inc_w:  addi  r1, 1
         ld    r1, [2]
 inc_ok: ret
 
-mod_words:
-        ld    r7, [3]
-mw_lp:  cmp   r1, r7
-        bn    mw_ok
-        sub   r1, r7
-        jmp   mw_lp
-mw_ok:  ret
-
 rx_addr:
         mov   r0, r5
         call  rx_byte
         bz    rxa_ret
+        mov   r6, r3
+        ld    r2, [5]      ; TXC_8 (tag[2]=0)
+        st    r2, LU.TXC
         call  rx_byte
         bz    rxa_ret
         mov   r4, r3
         call  rx_byte
-        bz    rxa_ret
-        mov   r2, r3
 rxa_ret:
         jr    r0
 
