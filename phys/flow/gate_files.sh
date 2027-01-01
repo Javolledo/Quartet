@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # gate_files.sh <run folder> [output folder]: what a gate-level simulation needs from a finished run,
-# compressed: netlist without power pins (nl), with them (pnl), and the SDF of the three corners.
+# compressed: netlist without power pins (nl), with them (pnl), the SDF of the three corners and the SPEF.
 # PUBLISH=1 also puts the folder in the branch "layout" of origin: one commit without history, replaced each time.
 set -euo pipefail
 RUN=$(readlink -f "${1:?run folder}")
@@ -15,12 +15,16 @@ xz -9 -T 4 -c "$F/pnl/$top.pnl.v" > "$OUT/$top.pnl.v.xz"
 for c in nom_slow_1p08V_125C nom_typ_1p20V_25C nom_fast_1p32V_m40C; do
   xz -9 -T 4 -c "$F/sdf/$c"/*.sdf > "$OUT/$top.$c.sdf.xz"
 done
+xz -9 -T 4 -c "$F"/spef/nom/*.spef > "$OUT/$top.nom.spef.xz"
+commit=$(cat "$RUN/commit.txt" 2>/dev/null || echo unknown)
 python3 "$FLOW/summary.py" "$RUN" > "$OUT/summary.txt"
 cat > "$OUT/README.txt" <<T
-Gate-level files of the run $(basename "$RUN"), sources $(cat "$RUN/commit.txt" 2>/dev/null || echo unknown).
+Gate-level files of the run $(basename "$RUN").
+RTL commit: ${commit%-dirty}$([ "$commit" = "${commit%-dirty}" ] || echo " (settings of the flow not committed yet)")
 Unpack with: xz -dk *.xz
 $top.nl.v   netlist without power pins       $top.pnl.v  netlist with VPWR and VGND
 $top.<corner>.sdf   delays of the slow, typical and fast corners, with extracted wires
+$top.nom.spef   the extracted wires
 Models of the cells and of the memory: IHP-Open-PDK e73adb40, ihp-sg13cmos5l/libs.ref/{sg13cmos5l_stdcell,sg13cmos5l_sram}/verilog
 summary.txt says whether this run meets timing.
 T
