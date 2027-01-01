@@ -30,7 +30,7 @@ async def setup(dut, ppm=0, jitter=0, half=False, ms=1e6, profile="di", preamble
 
 
 async def stop(*tasks):
-    await settle()
+    await Timer(10, "ns")                       # a listener takes an edge SKEW after it
     for task in tasks:
         task.cancel()
     await settle()
