@@ -137,5 +137,10 @@ So that no model confirms its own mistakes, the work crosses from one to another
 | Programs of `examples/` | An author who did not write the device | sigrok, and the review of another model |
 | Layout | Claude Opus 5.6 and Sonnet 5.6 | Precheck of Tiny Tapeout, LVS, netlist simulation |
 
+**A newcomer.** Are the documents enough for somebody who was not here? A new session of Gemini 4 Neon, which knew nothing of the chip, got the repository, the name of a protocol (I2S) and no help. In 11 minutes it had
+[the program](../examples/i2s), the function of the eFPGA, a model of the device and the tests, all green. In another 10 a new session of Claude Sonnet 5.6 found six faults in it. Three of them left the sound wrong for good after one disturbance, and no test had looked there.
+The author corrected them in 11 minutes, the reviewer looked again and found three more, and those took 8. Then a random test that neither of them had seen found one sentence of the README that promised too much. The author also wrote down every question that the documents did not answer, and now they do.
+So a first version takes ten minutes, one that can be trusted takes an hour, and the first green test is only the start.
+
 What we learnt from it: two models that read the same text make different mistakes, and that is worth more than one model that reads it twice. Most faults came to light in a comparison or in the
 review of another model.

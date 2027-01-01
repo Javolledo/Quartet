@@ -243,7 +243,7 @@ def evaluate(case: Case, events: list[dict], wire_errors: list[str]) -> tuple[bo
         ok = names == exp["events"]
         return (ok and not errors), f"{len(names)} items", len(names), errors
 
-    if kind in ("i2c", "onewire", "ps2", "lin", "usb"):
+    if kind in ("i2c", "onewire", "ps2", "lin", "usb", "i2s"):
         names = [e.get("name", "").strip() for e in events]
         ok = names == exp["events"]
         return (ok and not errors), f"{len(names)} items", len(names), errors

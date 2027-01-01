@@ -44,6 +44,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [I2C](examples/i2c) | A sensor with 256 registers | 492 kbit/s, or 1.18 Mbit/s with a line unit | 1, 0, 0 or 1, 1, 15 |
 | [USB](examples/usb) | A keyboard, low speed. The chip answers the computer alone | 1.5 Mbit/s | 1, 1, 16 |
 | [USB](examples/usb_full) | A serial port, full speed, 64-byte packets in both directions. Needs no driver | 12 Mbit/s, 824 kB/s to the chip and 854 from it | 3, 2, 15 + 9 |
+| [I2S](examples/i2s) | Audio in both directions, as target or controller. 16, 24 or 32 bits | 6.1 MHz (96 kHz in two channels of 32 bits). As controller 6 MHz, and the rate has to divide 60 MHz | 1, 1, 16 or 8 |
 | [JTAG](examples/jtag) | Controller, chains of several devices | 15 MHz | 1, 1, 7 |
 | [SWD](examples/swd) | Debugger, with WAIT, FAULT and parity | 15 MHz. 30 if the other chip needs no time | 1, 1, 7 |
 | [1-Wire](examples/onewire) | Controller, standard and overdrive | 72 kbit/s | 1, 1, 7 |
