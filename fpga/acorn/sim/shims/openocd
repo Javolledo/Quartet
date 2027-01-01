@@ -6,6 +6,7 @@ import sys
 
 assert set(sys.argv[1::2]) == {"-c"}, sys.argv
 arguments = []
+port = next(line.split()[1] for line in sys.argv[2::2] if line.startswith("tcl_port"))
 for line in sys.argv[2::2]:
     if line.startswith("adapter gpio"):
         with open(os.environ["SHIM_LOG"], "a") as log:
@@ -19,4 +20,4 @@ for line in sys.argv[2::2]:
                  "remote_bitbang port " + os.environ["BITBANG_PORT"]]
     for item in lines:
         arguments += ["-c", item]
-os.execvp("docker", ["docker", "run", "--rm", "-p", "127.0.0.1:6666:6666", "quartet-openocd:1", "openocd", *arguments])
+os.execvp("docker", ["docker", "run", "--rm", "-p", "127.0.0.1:%s:%s" % (port, port), "quartet-openocd:1", "openocd", *arguments])

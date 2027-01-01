@@ -22,32 +22,48 @@ INPUT_FUNCTIONS = ("ip", "no")                  # of pinctrl; and an alternate f
 PIN_LINE = re.compile(r"^\s*(\d+):\s+(\S+)\s+(?:(dh|dl)\s+)?(pu|pd|pn|--)\s*\|\s*\S+\s*//.*?=\s*(\S+)", re.M)
 
 
+NOT_MEASURED = "not measured"
+
+
 class Failed(Exception):
     """A step that cannot go on. The test fails with this text."""
 
 
 class Log:
-    """JSON lines and readable text, both written at once: a run that dies leaves what it had."""
+    """JSON lines and readable text, both written at once: a run that dies leaves what it had.
+
+    A line that cannot be written, as on a full disk, never stops a test, because then the board would not be put back.
+    `lost` counts them. If there can be no file at all, `lost` says so from the start: then begin nothing.
+
+    ok: True is a pass, False a fail, None neither, and NOT_MEASURED a condition that said nothing."""
 
     def __init__(self, folder, quiet=False):
-        folder.mkdir(parents=True, exist_ok=True)
-        self.json = open(folder / "run.jsonl", "a")
-        self.text = open(folder / "run.txt", "a")
         self.folder, self.quiet, self.entries = folder, quiet, []
+        self.lost = 0
+        self.json, self.text = self._file("run.jsonl"), self._file("run.txt")
+
+    def _file(self, name):
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            return open(self.folder / name, "a")
+        except OSError:
+            self.lost += 1
+            return None
 
     def add(self, kind, test, text, ok=None, value=None):
         entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "kind": kind, "test": test, "text": text, "ok": ok,
                  "value": value}
         self.entries.append(entry)
-        self.json.write(json.dumps(entry, default=str) + "\n")
-        mark = {True: "PASS", False: "FAIL", None: "    "}[ok]
+        mark = {True: "PASS", False: "FAIL", None: "    ", NOT_MEASURED: "N/M "}[ok]
         line = "%s %s %-3s %-9s %s%s" % (entry["time"][11:], mark, test, kind, text,
                                          "" if value is None else "  [%s]" % (value,))
-        self.text.write(line + "\n")
-        self.json.flush()
-        self.text.flush()
-        if not self.quiet:
-            print(line, flush=True)
+        for text, file in ((json.dumps(entry, default=str), self.json), (line, self.text), (line, None if self.quiet else sys.stdout)):
+            if file is None:
+                continue
+            try:
+                print(text, file=file, flush=True)
+            except (OSError, ValueError):       # ValueError: the file is closed
+                self.lost += 1
 
 
 @contextlib.contextmanager

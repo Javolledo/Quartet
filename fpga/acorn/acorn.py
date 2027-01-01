@@ -25,6 +25,7 @@ import atexit
 import contextlib
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -90,12 +91,16 @@ class Card:
                                % (result["magic"], MAGIC))
         return result
 
-    def _set(self, at, width, value):
+    def _change(self, at, width, value):
+        """The scan of USER2 that changes one field."""
         if self.control is None:                # what another program left stays
             status = self.status()
             self.control = status["control"] | status["flash_on"] << C_FLASH
         self.control = self.control & ~((1 << width) - 1 << at) | value << at
-        self.scan(USER2, self.control | 1 << REG_W - 1, REG_W)
+        return self.control | 1 << REG_W - 1
+
+    def _set(self, at, width, value):
+        self.scan(USER2, self._change(at, width, value), REG_W)
 
     def clear(self):
         """All wires released, virtual drivers off, chip out of reset: the state after the load."""
@@ -197,25 +202,45 @@ def header_gpio_chip():
     return int(found[1])
 
 
-class OpenOcd:
-    """An OpenOCD that stays up, spoken to over its Tcl port: scan() is irscan and drscan."""
+def free_port():
+    """A port of this computer that nobody listens on now."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
-    def __init__(self, port=6666, command=("sudo", "openocd"), adapter=None, group=None):
-        """adapter: the lines of OpenOCD that choose another adapter, for the test against the simulation.
+
+class Stranger(RuntimeError):
+    """Somebody else's OpenOCD answers where ours should."""
+
+
+class OpenOcd:
+    """An OpenOCD that stays up, spoken to over its Tcl port: scan() is irscan and drscan.
+
+    Somebody else may have an OpenOCD on this computer too, with another board behind it or the same one. So ours gets a free
+    port and a word that only it knows, and nothing is sent, not even `shutdown`, unless our own process lives and has said
+    that word."""
+
+    TIMEOUT = 600                                   # seconds for one answer: the simulation is slow
+
+    def __init__(self, port=None, command=("sudo", "openocd"), adapter=None, group=None,
+                 idcode=IDCODE):
+        """adapter: the lines of OpenOCD that choose another adapter: the simulation, or the Arty with its idcode.
         group=0: its own process group, so that Ctrl-C reaches this program first and it can still release the wires."""
+        port = port or free_port()
+        self.word = secrets.token_hex(8)
         self.on_pi = adapter is None
         if adapter is None:
             chip = header_gpio_chip()
             adapter = ["bindto 127.0.0.1", "adapter driver linuxgpiod"]
             adapter += ["adapter gpio %s %d -chip %d" % (signal, gpio, chip)
                         for signal, gpio in (("tck", 11), ("tms", 8), ("tdi", 10), ("tdo", 9))]
-        setup = ["tcl_port %d" % port, "gdb_port disabled", "telnet_port disabled", *adapter]
+        setup = ["set quartet_word " + self.word, "tcl_port %d" % port, "gdb_port disabled", "telnet_port disabled", *adapter]
         setup += ["transport select jtag",
-                  "jtag newtap xc7 tap -irlen 6 -expected-id 0x%08x -ignore-version" % IDCODE, "init"]
+                  "jtag newtap xc7 tap -irlen 6 -expected-id 0x%08x -ignore-version" % idcode, "init"]
         arguments = list(command)
         for line in setup:
             arguments += ["-c", line]
-        self.log = tempfile.NamedTemporaryFile(prefix="openocd-", suffix=".log", delete=False)
+        self.log = self._open_log()
         self.process = subprocess.Popen(arguments, stdout=self.log, stderr=subprocess.STDOUT, process_group=group)
         self.ir, self.answers, self.owed = None, bytearray(), 0
         try:
@@ -225,28 +250,43 @@ class OpenOcd:
             self.process.wait(timeout=10)
             raise
 
+    def _open_log(self):
+        return tempfile.NamedTemporaryFile(prefix="openocd-", suffix=".log", delete=False)
+
     def _connect(self, port):
         for _ in range(100):                        # until it answers: a forwarded port accepts before that
+            self._alive()
             try:
-                self.socket = socket.create_connection(("127.0.0.1", port), timeout=600)
+                self.socket = socket.create_connection(("127.0.0.1", port), timeout=self.TIMEOUT)
                 try:
-                    self.command("version")
+                    word = self.command("set quartet_word")
                 except (OSError, RuntimeError):
                     self.socket.close()
                     raise
+                if word != self.word:
+                    self.socket.close()
+                    self._alive()
+                    raise Stranger("another program answers on the port of our openocd, see %s" % self.log.name)
                 break
+            except Stranger:
+                raise
+            except TimeoutError:
+                raise RuntimeError("openocd does not answer, see %s" % self.log.name) from None
             except (OSError, RuntimeError):
-                if self.process.poll() is not None:
-                    raise RuntimeError("openocd ended with status %d, see %s"
-                                       % (self.process.returncode, self.log.name)) from None
+                self._alive()
                 self.answers, self.owed = bytearray(), 0
                 time.sleep(0.1)
         else:
             raise RuntimeError("openocd does not open its Tcl port, see %s" % self.log.name)
 
+    def _alive(self):
+        if self.process.poll() is not None:
+            raise RuntimeError("openocd ended with status %d, see %s" % (self.process.returncode, self.log.name))
+
     def command(self, text):
         """The answer to this command. Ctrl-C may have cut off the reading of an earlier one: its answer is still to
         come, and is thrown away."""
+        self._alive()
         self.socket.sendall(text.encode() + b"\x1a")
         self.owed += 1
         while self.owed:
@@ -287,7 +327,7 @@ class OpenOcd:
 def open_board(clear=False, **options):
     """A Card over OpenOCD. Wires and reset stay as the last program left them; clear=True releases every wire.
 
-    One program at a time: the header lines and the Tcl port are taken while it runs."""
+    One program at a time: the header lines are taken while it runs."""
     ocd = OpenOcd(**options)
     try:
         card = Card(ocd.scan)

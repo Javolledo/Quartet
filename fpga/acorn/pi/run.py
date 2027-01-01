@@ -211,9 +211,11 @@ def run(rig, names, args, bitstream, state, boot):
     finally:
         final(rig, before)
     good = sum(results.values())
-    rig.log.add("summary", "-", "%d of %d tests passed" % (good, len(names)), good == len(names) and rig.passed,
+    rig.log.add("summary", "-", "%d of %d tests passed" % (good, len(names)), good == len(names) and rig.passed and not rig.log.lost,
                 " ".join("%s=%s" % (name, "pass" if ok else "fail") for name, ok in results.items()))
-    return good == len(names) and rig.passed
+    if rig.log.lost:
+        print("%d lines of the log could not be written: this run is not a pass" % rig.log.lost)
+    return good == len(names) and rig.passed and not rig.log.lost
 
 
 def main(arguments=None):
@@ -256,7 +258,7 @@ def main(arguments=None):
             parser.error("T9 to T12 need --flash FILE, what another tool has read from the flash of the card")
         rig = common.Rig(Pi(), common.Log(folder))
         rig.reference = args.flash.read_bytes() if args.flash else b""
-        wrong = preflight(rig, args)
+        wrong = preflight(rig, args) + ["the log cannot be written"] * bool(rig.log.lost)
         if wrong:
             parser.error("; ".join(wrong))
         boot = rig.pi.read("/proc/sys/kernel/random/boot_id").decode().strip()
