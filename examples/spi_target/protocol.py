@@ -1,19 +1,35 @@
-"""Verification tests for the fast SPI register-sensor target (examples/spi_target)."""
+"""Tests of the SPI sensor against a controller and a checker with the limits of the LIS3DH."""
 import os
+import random
+from collections import Counter
+from dataclasses import replace
+
 import cocotb
 from cocotb.simtime import get_sim_time
 
 from bench import Chip
 from common import Timebase, delay
+from devices.spi.device import LIS3DH, Checker, Controller, Format
+from quartet import isa
 from quartet.asm import assemble
 from quartet.board import Board
-from devices.spi.device import Checker, Controller, Format, LIS3DH
 
 import spi_target as target_mod
 
 RTL = os.getenv("CHIP") == "rtl"
-PINS = {"cs": "ui5", "sck": "ui3", "mosi": "ui4", "miso": "uio0"}
-PIN_MAP = {"ui5": 0, "ui3": 1, "ui4": 2, "uio0": 3}
+ORDER = ("cs", "sck", "mosi", "miso")
+PIN_MAP = {target_mod.DEFAULT_PINS[name]: k for k, name in enumerate(ORDER)}
+SLOT = 4000 / 60                    # ns between two instructions of a thread
+
+# What the wires and the other side need from half a clock: 12 ns of an output pad, 4 ns of an input pad, 5 ns of set-up.
+AROUND = 12 + 4 + 5
+FASTEST, FASTEST_OTHER = 200, 230   # ns of a clock: in thread 0, in any other
+SHORTEST_HIGH = 35                  # ns of select high
+TURN = 60                           # the same, and from select to SCK, when the checker looks: MISO turns on and off in 50 ns
+GAP = 2_000                         # enough for a change of the host at any clock
+
+WHO_AM_I, CTRL_REG1, READ, NEXT = 0x0F, 0x20, 0x80, 0x40
+ERR2 = 0x608
 
 NOISY_ASM = """
 loop:   ld    r0, [0]
@@ -22,247 +38,292 @@ loop:   ld    r0, [0]
 """
 
 
-def _build_board(mode=3, defines=None, noisy=False):
+class Bus:
+    """The sensor in a chip, a controller, and a copy of the registers as they should be."""
+
+    def __init__(self, chip, mode, period, *, high=SHORTEST_HIGH, ppm=0, seed=1):
+        self.chip, self.random = chip, random.Random(seed)
+        self.pins = [chip.wire(target_mod.DEFAULT_PINS[name], None if name == "miso" else 0) for name in ORDER]
+        self.time, self.high, self.period = Timebase(ppm=ppm, jitter_ns=0.3), high, period
+        self.fmt = Format(mode=mode, width=8)
+        self.controller = Controller(self.pins, self.time, self.fmt, period=period, lead=TURN if high == TURN else 50, lag=50, idle=high)
+        self.registers = [0] * 64
+        self.registers[WHO_AM_I], self.registers[CTRL_REG1] = 0x33, 0x07
+
+    def check(self, timing=None):
+        """Without other limits, MISO has to settle in time for a controller that samples half a clock later."""
+        timing = timing or replace(LIS3DH, output=self.period / 2 - AROUND)
+        used = self.chip.wire(target_mod.DEFAULT_PINS["miso"]).used
+        self.chip.spawn(Checker(self.pins, self.chip.report, self.fmt, timing, so_driven=used).run())
+
+    async def transfer(self, words, cut=0):
+        """The select stays high for `high` and up to one turn of the threads more, so the phase is another one each time."""
+        self.controller.idle = self.high + self.random.random() * SLOT
+        return await self.controller.transfer(words, cut)
+
+    def _each(self, command, count):
+        return [(command + k * bool(command & NEXT)) & 63 for k in range(count)]
+
+    async def write(self, command, values):
+        await self.transfer([command, *values])
+        for address, value in zip(self._each(command, len(values)), values):
+            if address != WHO_AM_I:
+                self.registers[address] = value
+
+    async def read(self, command, count):
+        got = (await self.transfer([READ | command] + [0] * count))[1:]
+        want = [self.registers[a] for a in self._each(command, count)]
+        assert got == want, f"{self.period} ns, mode {self.fmt.mode}: read of 0x{command:02x} gives {got}, not {want}"
+
+    async def finish(self, sensor):
+        """All the registers as the host sees them, both copies of what goes to the wire, and the error flags."""
+        await delay(GAP)
+
+        def look(link):
+            sensor.link = link
+            sensor.check_errors()
+            page = isa.data_address(sensor.thread, 0)
+            return sensor.read_regs(0, 64), link.read(0, page + target_mod.PAIRS, 64)
+
+        registers, pairs = await self.chip.host(look)
+        assert registers == self.registers, (registers, self.registers)
+        want = [target_mod._lane(0, registers[62 - 2 * k]) | target_mod._lane(1, registers[63 - 2 * k]) for k in range(32)]
+        assert pairs == want * 2, (pairs, want)
+
+
+def build(mode=3, threads=(0, 1), defines=None, noisy=False):
     board = Board()
-    src = target_mod.add(
-        board, cluster=0, threads=(0, 1), unit=0, group=0, pins=PINS, mode=mode, defines=defines
-    )
+    programs = target_mod.add(board, threads=threads, mode=mode, defines=defines)
     if noisy:
-        nprog = assemble(NOISY_ASM)
-        for t in (2, 3):
-            board.thread(t, nprog, data={0: 0xA55A}, group=1)
-            src[t] = nprog
-    return board, src
-
-
-def _miso_driven(chip):
-    return chip.wire(PINS["miso"]).used
+        noise = assemble(NOISY_ASM)
+        for thread in (2, 3):
+            board.thread(thread, noise, data={0: 0xA55A}, group=1)
+            programs[thread] = noise
+    return board, programs
 
 
 @cocotb.test()
 async def test_complete_use(dut):
-    """Modes 0 and 3 at 1.67 MHz: WHO_AM_I, even/odd reads, burst writes, read-only 0x0F, wrap."""
-    board, src = _build_board(mode=3)
-    prog_words = len(src[0].words) + len(src[1].words)
-    print(
-        f"RESOURCES spi_target: threads=2 line_units=1 luts=12 "
-        f"prog_words={prog_words} data_words=261 fastest_rate=1.67MHz",
-        flush=True,
-    )
-
+    """Both modes at 5 MHz: single and burst reads and writes, the read-only register, the wrap, and the host."""
     for mode in (0, 3):
-        board, src = _build_board(mode=mode)
+        board, programs = build(mode)
+        if not mode:
+            print(f"RESOURCES spi_target: threads=1 line_units=1 luts=16 prog_words={len(programs[0].words)} "
+                  f"data_words={target_mod.PAGE_USED + 32} fastest_rate=5MHz", flush=True)
         async with Chip(dut, PIN_MAP) as chip:
-            await chip.load(board, src)
-            pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
-            fmt = Format(mode=mode, width=8)
-            ctrl = Controller(pins, Timebase(), fmt, period=600, lead=60, lag=50, idle=200)
-            checker = Checker(pins, chip.report, fmt, LIS3DH, so_driven=_miso_driven(chip))
-            chip.spawn(checker.run())
-            await delay(200)
+            await chip.load(board, programs)
+            bus = Bus(chip, mode, FASTEST, high=TURN)
+            bus.check()
+            await delay(GAP)
+            await bus.read(WHO_AM_I, 1)
+            await bus.read(CTRL_REG1, 1)
+            await bus.write(WHO_AM_I, [0xAA])
+            await bus.read(WHO_AM_I, 1)
+            await bus.write(NEXT | 0x3E, [0x52, 0x97, 0xA1, 0xB2])
+            await bus.read(NEXT | 0x3E, 4)
+            await bus.read(NEXT | 0x3F, 3)
+            await bus.write(NEXT | (WHO_AM_I - 1), [0x12, 0x34, 0x56])
+            await bus.read(NEXT | (WHO_AM_I - 1), 3)
+            await bus.write(0x15, [1, 2, 3])
+            await bus.read(0x15, 2)
+            await delay(GAP)
+            sensor = target_mod.SpiSensor(None)
 
-            # Read WHO_AM_I (odd addr 0x0F -> 0x33) and CTRL_REG1 (even addr 0x20 -> 0x07)
-            rx = await ctrl.transfer([0x8F, 0x00])
-            assert rx[1] == 0x33, f"mode {mode}: WHO_AM_I got {rx[1]:#x}"
-            rx = await ctrl.transfer([0xA0, 0x00])
-            assert rx[1] == 0x07, f"mode {mode}: CTRL_REG1 got {rx[1]:#x}"
+            def host(link):
+                sensor.link = link
+                for address, value in ((0x21, 0x5C), (0x22, 0xC5)):
+                    sensor.write_reg(address, value)
+                return sensor.transactions()
 
-            # Attempt to overwrite read-only WHO_AM_I (0x0F), verify unchanged
-            await ctrl.transfer([0x0F, 0xAA])
-            rx = await ctrl.transfer([0x8F, 0x00])
-            assert rx[1] == 0x33, f"mode {mode}: WHO_AM_I overwritten to {rx[1]:#x}"
+            assert await chip.host(host) == 11
+            bus.registers[0x21], bus.registers[0x22] = 0x5C, 0xC5
+            await bus.read(NEXT | 0x21, 2)
+            await bus.finish(sensor)
+            chip.report.clean()
 
-            # Auto-increment burst write across wrap boundary (0x3E, 0x3F, 0x00, 0x01)
-            await ctrl.transfer([0x40 | 0x3E, 0x52, 0x97, 0xA1, 0xB2])
-            await delay(2000)
 
-            def host_check(link):
-                s = target_mod.SpiSensor(link)
-                s.check_errors()
-                return [s.read_reg(a) for a in (0x3E, 0x3F, 0x00, 0x01)], s.transactions()
-
-            vals, count = await chip.host(host_check)
-            assert vals == [0x52, 0x97, 0xA1, 0xB2], vals
-            assert count == 5, count
-
-            # Auto-increment burst read back across wrap boundary (even start & odd start)
-            rx = await ctrl.transfer([0xC0 | 0x3E, 0, 0, 0, 0])
-            assert rx[1:] == [0x52, 0x97, 0xA1, 0xB2], rx
-            rx = await ctrl.transfer([0xC0 | 0x3F, 0, 0, 0])
-            assert rx[1:] == [0x97, 0xA1, 0xB2], rx
-
-            # Host updates an odd register and controller reads it
-            await chip.host(lambda link: target_mod.SpiSensor(link).write_reg(0x21, 0x5C))
-            rx = await ctrl.transfer([0x80 | 0x21, 0x00])
-            assert rx[1] == 0x5C, rx
-
-            await delay(200)
+async def _sweep(dut, points, rounds):
+    """Random bursts of writes and reads at each (threads, mode, period, ppm). Returns the faults of the checker."""
+    for threads, mode, period, ppm in points:
+        board, programs = build(mode, threads)
+        async with Chip(dut, PIN_MAP, ppm=ppm) as chip:
+            await chip.load(board, programs)
+            bus = Bus(chip, mode, period, ppm=-ppm, high=TURN)
+            bus.check()
+            await delay(GAP)
+            pick = bus.random.randrange
+            for _ in range(rounds):
+                start, more = pick(64), pick(2) * NEXT
+                await bus.write(more | start, [pick(256) for _ in range(pick(1, 5))])
+                await bus.read(more | (start + pick(2)) % 64, pick(1, 5))
+                await bus.read(pick(128), 1)
+            await bus.finish(target_mod.SpiSensor(None, threads=threads))
             chip.report.clean()
 
 
 @cocotb.test(skip=RTL)
 async def test_limits(dut):
-    """SCK sweep 50 kHz..1.67 MHz with chip-clock phase sweep (A1!=A0), modes 0 & 3, +-100 / +-500 ppm."""
-    # Fastest: 1.67 MHz (600 ns) in mode 3 (+100 ppm chip / -500 ppm controller)
-    board, src = _build_board(mode=3)
-    async with Chip(dut, PIN_MAP, ppm=100) as chip:
-        await chip.load(board, src)
-        pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
-        fmt = Format(mode=3, width=8)
-        ctrl = Controller(pins, Timebase(ppm=-500, jitter_ns=0.5), fmt, period=600, lead=50, lag=50, idle=200)
-        checker = Checker(pins, chip.report, fmt, LIS3DH, so_driven=_miso_driven(chip))
-        chip.spawn(checker.run())
-        await delay(200)
-        await ctrl.transfer([0x40 | 0x10, 0x11, 0x22, 0x33])
-        rx = await ctrl.transfer([0xC0 | 0x10, 0, 0, 0])
-        assert rx[1:] == [0x11, 0x22, 0x33], rx
-        rx = await ctrl.transfer([0xC0 | 0x11, 0, 0])
-        assert rx[1:] == [0x22, 0x33], rx
-        await delay(200)
-        chip.report.clean()
+    """5 MHz in thread 0 and 4.35 MHz in the others, in both modes, at any phase and with +-100 ppm on each side.
 
-    # Mode 0 at 1.67 MHz with -100 ppm chip / +500 ppm controller
-    board, src = _build_board(mode=0)
-    async with Chip(dut, PIN_MAP, ppm=-100) as chip:
-        await chip.load(board, src)
-        pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
-        fmt = Format(mode=0, width=8)
-        ctrl = Controller(pins, Timebase(ppm=500, jitter_ns=0.5), fmt, period=600, lead=50, lag=50, idle=200)
-        checker = Checker(pins, chip.report, fmt, LIS3DH, so_driven=_miso_driven(chip))
-        chip.spawn(checker.run())
-        await delay(200)
-        rx = await ctrl.transfer([0x8F, 0x00])
-        assert rx[1] == 0x33, rx
-        rx = await ctrl.transfer([0xA0, 0x00])
-        assert rx[1] == 0x07, rx
-        await delay(200)
-        chip.report.clean()
+    What stops it is the way from A1 to the first data bit, 1.5 clocks of SCK: the pins (2 clocks of the chip), up to 4
+    until the thread sees the word, 4 instructions, the output, and then the pads. Other threads need one more instruction.
+    """
+    points = [(threads, mode, period, ppm) for mode in (0, 3) for ppm in (100, -100) for threads, period in
+              (((0, 1), FASTEST), (0, FASTEST + 1.7), (1, FASTEST_OTHER), ((3, 2), FASTEST_OTHER + 1.3))]
+    await _sweep(dut, points, rounds=12)
 
-    # Frequency and chip-clock phase sweep: 50 kHz..1.67 MHz, A1!=A0 addresses (0x21 odd, 0x22 even)
-    board, src = _build_board(mode=0)
+
+@cocotb.test(skip=RTL)
+async def test_slower(dut):
+    """Every clock down to 50 kHz: between two bytes the thread also looks for changes of the host."""
+    periods = (213, 237, 251, 278, 300, 307, 333, 389, 450, 617, 1_000, 3_100)
+    await _sweep(dut, [(threads, k % 2 * 3, period, 0) for k, period in enumerate(periods)
+                       for threads in ((0, 1),) + (((2, 3),) if period > FASTEST_OTHER else ())], rounds=8)
+    await _sweep(dut, [((0, 1), 0, 20_000, 100)], rounds=2)
+
+
+@cocotb.test(skip=RTL)
+async def test_stopped_clock(dut):
+    """SCK stops for 30 us before any edge of a read and of a write, and then goes on at full speed."""
+    board, programs = build(0)
     async with Chip(dut, PIN_MAP) as chip:
-        await chip.load(board, src)
-        pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
-        fmt = Format(mode=0, width=8)
-        checker = Checker(pins, chip.report, fmt, LIS3DH, so_driven=_miso_driven(chip))
-        chip.spawn(checker.run())
-        await delay(200)
-        for idx, period in enumerate((20_000, 10_000, 4_000, 2_000, 1_000, 667, 600)):
-            # Sweep sub-clock (0, 4, 8, 12 ns) and thread-slot (0, 17, 33, 50 ns) phases
-            for phase in (0, 4, 8, 12, 17, 33, 50):
-                await delay(phase)
-                ctrl = Controller(pins, Timebase(), fmt, period=period, lead=60, lag=50, idle=200)
-                v_odd = (0x31 + idx * 7 + phase) & 0xFF
-                v_even = (0xA4 + idx * 5 + phase) & 0xFF
-                await ctrl.transfer([0x21, v_odd])   # A1=0, A0=1
-                await ctrl.transfer([0x22, v_even])  # A1=1, A0=0
-                rx_odd = await ctrl.transfer([0x80 | 0x21, 0x00])
-                rx_even = await ctrl.transfer([0x80 | 0x22, 0x00])
-                assert rx_odd[1] == v_odd, f"period={period}ns phase={phase}ns odd: {rx_odd[1]:#x} != {v_odd:#x}"
-                assert rx_even[1] == v_even, f"period={period}ns phase={phase}ns even: {rx_even[1]:#x} != {v_even:#x}"
-        await delay(200)
-        chip.report.clean()
+        await chip.load(board, programs)
+        bus = Bus(chip, 0, FASTEST)
+        await delay(GAP)
+        wait, left = bus.time.wait, [0]
+
+        def wait_or_stop(ns):
+            left[0] -= 1
+            return wait(ns + 30_000 * (left[0] == 0))
+
+        bus.time.wait = wait_or_stop
+        for edge in range(2, 50):
+            left[0] = edge
+            await bus.write(NEXT | edge, [edge, 255 - edge])
+            left[0] = edge
+            await bus.read(NEXT | edge, 2)
+        left[0] = 0
+        await bus.finish(target_mod.SpiSensor(None))
 
 
 @cocotb.test(skip=RTL)
 async def test_bad_neighbour(dut):
-    """Truncated controller transfers (drops CS mid-byte): target recovers cleanly on next transfer."""
-    board, src = _build_board(mode=3)
-    async with Chip(dut, PIN_MAP) as chip:
-        await chip.load(board, src)
-        pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
-        fmt = Format(mode=3, width=8)
-        ctrl = Controller(pins, Timebase(), fmt, period=600, lead=50, lag=50, idle=200)
-        await delay(200)
+    """Each kind of transfer cut at each bit. The next one starts at once and gives the right byte, at full speed."""
+    for mode in (0, 3):
+        board, programs = build(mode)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, programs)
+            bus = Bus(chip, mode, FASTEST)
+            await delay(GAP)
+            values, count = [0x11, 0x22, 0x44], 0
+            for command in (0x08, 0x09, NEXT | 0x08, NEXT | 0x09):
+                for cut in range(32):
+                    for _ in range(2):
+                        await bus.transfer([command, *values], cut)
+                        for address, value in zip(bus._each(command, (32 - cut) // 8 - 1), values):
+                            bus.registers[address] = value
+                        await bus.read(WHO_AM_I, 1)
+                        await bus.transfer([READ | command, 0, 0, 0], cut)
+                        await bus.read(command & 63, 1)
+                        count += 2 + 2 * (cut <= 24)
+            sensor = target_mod.SpiSensor(None)
+            await bus.finish(sensor)
+            assert await chip.host(lambda link: target_mod.SpiSensor(link).transactions()) == count
 
-        await ctrl.transfer([0x8F, 0x00], truncate=3)
-        await ctrl.transfer([0x8F], truncate=5)
-        await delay(200)
 
-        # Short CS high (50 ns) after 1-byte commands and 7-bit truncated commands at 1.67 MHz
-        ctrl_short = Controller(pins, Timebase(), fmt, period=600, lead=50, lag=50, idle=50)
-        await ctrl_short.transfer([0x20, 0xA5])  # seed reg 0x20 = 0xA5
-        # 1-byte read command then immediate read of WHO_AM_I (0x0F -> 0x33)
-        await ctrl_short.transfer([0xA0])
-        rx = await ctrl_short.transfer([0x8F, 0x00])
-        assert rx[1] == 0x33, f"after 1-byte read with 50 ns CS high: got {rx[1]:#x}"
-        # 1-byte write command then immediate read of 0x20 (must not overwrite 0x20 with 0)
-        await ctrl_short.transfer([0x20])
-        rx = await ctrl_short.transfer([0xA0, 0x00])
-        assert rx[1] == 0xA5, f"after 1-byte write with 50 ns CS high: got {rx[1]:#x}"
-        # 7-bit truncated read command then immediate read of WHO_AM_I
-        await ctrl_short.transfer([0xA0], truncate=7)
-        rx = await ctrl_short.transfer([0x8F, 0x00])
-        assert rx[1] == 0x33, f"after 7-bit read with 50 ns CS high: got {rx[1]:#x}"
-        # 7-bit truncated write command then immediate read of 0x20
-        await ctrl_short.transfer([0x20], truncate=7)
-        rx = await ctrl_short.transfer([0xA0, 0x00])
-        assert rx[1] == 0xA5, f"after 7-bit write with 50 ns CS high: got {rx[1]:#x}"
-        await delay(200)
+@cocotb.test(skip=RTL)
+async def test_host_changes(dut):
+    """The host changes one register of a pair while the controller reads it and writes the other one.
 
-        checker = Checker(pins, chip.report, fmt, LIS3DH, so_driven=_miso_driven(chip))
-        chip.spawn(checker.run())
-        await delay(200)
-        rx = await ctrl.transfer([0x8F, 0x00])
-        assert rx[1] == 0x33, f"recovery failed: got {rx[1]:#x}"
-        await chip.host(lambda link: target_mod.SpiSensor(link).check_errors())
-        await delay(200)
-        chip.report.clean()
+    Every byte on the wire is an old or a new one, never a mixture, and no write of the controller is lost."""
+    for mine, period, high in ((0x12, 550, SHORTEST_HIGH), (0x13, 800, SHORTEST_HIGH), (0x13, FASTEST, GAP)):
+        board, programs = build(3)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, programs)
+            bus = Bus(chip, 3, period, high=high)
+            await delay(GAP)
+            await bus.write(mine, [0x00])
+
+            def host(link):
+                sensor = target_mod.SpiSensor(link)
+                for k in range(12):
+                    sensor.write_reg(mine, 0x00 if k % 2 else 0xFF)
+                    assert sensor.read_reg(mine) == (0x00 if k % 2 else 0xFF)
+
+            changes, seen, value = chip.spawn(chip.host(host)), Counter(), 0
+            while not changes.done():
+                value = (value + 37) % 256
+                await bus.write(mine ^ 1, [value])
+                seen.update((await bus.transfer([READ | mine, 0, 0, 0, 0]))[1:])
+                await bus.read(mine ^ 1, 1)
+            await changes
+            assert set(seen) == {0x00, 0xFF} and min(seen.values()) > 3, seen
+            await bus.finish(target_mod.SpiSensor(None))
 
 
 @cocotb.test(skip=RTL)
 async def test_chip_neighbours(dut):
-    """Exact MISO edge timing with all free threads saturating the bus in group 1 and continuous host reads."""
+    """The same edges on MISO with other threads that take the bus in each clock and a host that reads."""
     async def capture(noisy):
-        board, src = _build_board(mode=3, noisy=noisy)
+        board, programs = build(3, noisy=noisy)
         edges = []
         async with Chip(dut, PIN_MAP) as chip:
-            await chip.load(board, src)
-            pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
-            fmt = Format(mode=3, width=8)
-            ctrl = Controller(pins, Timebase(), fmt, period=600, lead=50, lag=50, idle=200)
+            await chip.load(board, programs)
+            pins = [chip.wire(target_mod.DEFAULT_PINS[name], None if name == "miso" else 0) for name in ORDER]
+            controller = Controller(pins, Timebase(), Format(mode=3, width=8), period=FASTEST, lead=50, lag=50, idle=200)
 
             async def record():
-                t0 = None
                 while True:
                     await pins[3].change()
-                    t = get_sim_time("ps")
-                    if t0 is None:
-                        t0 = t
-                    edges.append((t - t0, pins[3].read()))
+                    edges.append((get_sim_time("ps"), pins[3].read()))
 
-            async def host_spam():
-                if not noisy:
-                    return
+            async def host_reads():
                 for _ in range(15):
                     await chip.read(0, 0x200)
 
             chip.spawn(record())
-            spam = chip.spawn(host_spam())
+            reads = chip.spawn(host_reads()) if noisy else None
             await delay(200)
-            rx = await ctrl.transfer([0xC0 | 0x0F, 0x00, 0x00])
-            await spam
+            got = await controller.transfer([READ | NEXT | WHO_AM_I, 0x00, 0x00])
+            if reads:
+                await reads
             await delay(200)
-            assert rx[1] == 0x33, rx
-        return edges
+            assert got == [0x00, 0x33, 0x00], got
+        return [(at - edges[0][0], level) for at, level in edges]
 
     alone = await capture(noisy=False)
     busy = await capture(noisy=True)
-    assert alone and alone == busy, f"MISO timing shifted:\nalone={alone[:10]}\nbusy={busy[:10]}"
+    assert alone and alone == busy, f"MISO moved:\nalone={alone[:10]}\nbusy={busy[:10]}"
 
 
 @cocotb.test()
 async def test_negative_control(dut):
-    """One wrong constant (TXC_XOR=0x10 flips CPHA) is caught by the checker."""
-    board, src = _build_board(mode=3, defines={"TXC_XOR": 0x10})
+    """One wrong constant: thread 0 takes the way of the other threads, with one instruction more. MISO comes too late."""
+    board, programs = build(0, defines={"ANY_PAGE": 1})
     async with Chip(dut, PIN_MAP) as chip:
-        await chip.load(board, src)
-        pins = [chip.wire(PINS[k], 0 if k != "miso" else None) for k in ("cs", "sck", "mosi", "miso")]
-        fmt = Format(mode=3, width=8)
-        ctrl = Controller(pins, Timebase(), fmt, period=600, lead=50, lag=50, idle=200)
-        checker = Checker(pins, chip.report, fmt, LIS3DH, so_driven=_miso_driven(chip))
-        chip.spawn(checker.run())
-        await delay(200)
-        await ctrl.transfer([0x8F, 0x00])
-        await delay(200)
-        assert any(v.rule in ("SO-V", "SO-H") for v in chip.report.violations), chip.report.violations
+        await chip.load(board, programs)
+        bus = Bus(chip, 0, FASTEST, high=TURN)
+        bus.check()
+        await delay(GAP)
+        await bus.write(WHO_AM_I - 1, [0xFF])
+        for _ in range(60):             # one phase in fourteen is late
+            await bus.transfer([READ | (WHO_AM_I - 1), 0])
+        await delay(GAP)
+        assert any(v.rule == "SO-V" for v in chip.report.violations), chip.report.violations
+
+
+@cocotb.test()
+async def test_negative_order(dut):
+    """The odd register first in each pair of bits: the controller reads the partner of each register, and sees it."""
+    lane = target_mod._lane
+    target_mod._lane = lambda register, value: lane(register ^ 1, value)
+    try:
+        board, programs = build(0)
+    finally:
+        target_mod._lane = lane
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, programs)
+        bus = Bus(chip, 0, FASTEST)
+        await delay(GAP)
+        got = [(await bus.transfer([READ | a, 0]))[1] for a in (WHO_AM_I, WHO_AM_I ^ 1, CTRL_REG1, CTRL_REG1 ^ 1)]
+        assert got == [0x00, 0x33, 0x00, 0x07], got

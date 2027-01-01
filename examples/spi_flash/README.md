@@ -1,21 +1,16 @@
-# SPI Boot Flash
+# SPI boot flash
 
-W25Q-compatible boot flash (modes 0, 3) with a power-of-two RAM image up to **1024 B** (512 words), O(1) wrap, live patching, and 16-entry read log. Commands: `9Fh`, `05h` (clears `BUSY` with CS low), `06h`, `04h`, `03h`, `0Bh`, `02h` (`&=`, 256 B wrap), `20h` (sector 0, `A23..12=0`).
-
-**Pins**: `cs` (`ui5`), `sck` (`ui3`), `mosi` (`ui4`), `miso` (`uio0`).
-**Settings**: `mode` (0/3), `image`, `image_words` (pow2, 16–512), `busy_clocks` (0–32767).
+Like a W25Q, modes 0 and 3, with an image of up to 1,024 bytes that repeats. Commands: `9Fh 05h 06h 04h 03h 0Bh 02h 20h`. The log keeps the last 15 reads.
 
 ```python
-from quartet.board import Board
-from spi_flash import add, SpiFlash
-
 board = Board()
-add(board, threads=0, unit=0, image=boot_bin)
+add(board, threads=0, image=boot_bin)
 board.plan().apply(link)
-flash = SpiFlash(link, thread=0)
-flash.write_bytes(0x100, b"\x5A\xA5")
+SpiFlash(link, thread=0).write_bytes(0x100, b"\x5A\xA5")
 ```
 
-**Resources**: 1 thread, 1 line unit, 14 LUTs, 256 program words, 544 data words (1024 B).
-**Limits (60 MHz)**: `03h`/`05h`/`9Fh` 1.67 MHz (`1.5 MHz` with pads); `0Bh` 5.56 MHz (`5.0 MHz` with pads); `02h` 5.0 MHz; CS high >= 300 ns after read (50 ns after WREN/WRDI); `tV` ~66 ns. Assumes 12 ns output and 4 ns input pad delays (estimated until final layout).
-**Standard**: W25Q64JV §8.2/§9.6.
+**Resources:** 1 thread (0 to 2), 1 line unit, 15 LUTs, 363 program words (also the page of the next thread), 623 data words.
+
+**Limits at 60 MHz**, with 12 ns to MISO and 4 ns from the pins: `03h` 5 MHz (3.7 in other threads or under 512 bytes), `05h 9Fh` 5.3 MHz, `0Bh 02h` 5.9 MHz. Select high: 50 ns, and 150 ns after a write.
+
+**What stops it:** in `03h`, the way from A1 to the first bit: both bytes are queued interleaved, and A0 picks. In `0Bh`, 19 instructions for each first byte.

@@ -22,7 +22,7 @@ Results of 2027-01-01.
 | LIN | 5 | 5 | 4 | 1 | |
 | CAN | 16 | 6 | 6 | 0 | 8 FD, 2 undersampled |
 | PS/2 | 2 | 2 | 1 | 1 | |
-| SPI target | 158 | 30 | 23 | 7 | 34 fast, 28 mode, 26 undersampled, 25 select, 15 other |
+| SPI target | 158 | 39 | 39 | 0 | 22 fast, 28 mode, 29 undersampled, 25 select, 15 other |
 | SPI tap (flash, again) | 29 | 2 | 2 | 0 | 10 fast, 12 undersampled, 5 multi-line |
 | I2C | 147 | 139 | 123 | 16 | 3 undersampled, 2 too large, 1 analog, 1 no rate, 1 mute |
 | USB, 1-Wire | 44 | 0 | | | left out |

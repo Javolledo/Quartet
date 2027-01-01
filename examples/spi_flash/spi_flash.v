@@ -1,69 +1,55 @@
-// SPI boot-flash target for modes 0 and 3 (tag[1] = CPOL, tag[0] = CPHA).
-// Free-running mod-8 bit counter (q = 0..7, tc = (q == 7)) tracks byte boundaries.
-// Setting tag[2] = 1 arms one byte of hold/cut (until done7 latches on tc):
-//   - for 03h (armed during byte 2): cuts RX at q == 6 (1-bit-early address),
-//     suppresses rx_valid at q == 7, and holds tx_stall until q == 7 finishes;
-//   - for 0Bh (armed after byte 3): holds pre-loaded TX data during the 8 dummy clocks
-//     until the dummy byte finishes (q == 7), then streams 16-bit words without a gap.
-// pin[0] = SCK, pin[1] = MOSI, pin[2] = CS (active low).
-// line[0] = MISO data, line[1] = MISO enable (combinational ~CS for fast SO-Z).
-// Use DIV = 1, CTRL.ALIGN = 1, FABEN, TXEN, RXEN, MSB, RXNB = 7.
+// SPI boot flash for modes 0 and 3: both sample at the rising edge of SCK and launch at the falling one.
+// pin 0 = SCK, 1 = MOSI, 2 = select. Line 0 = MISO, line 1 = its enable.
+//
+// The last address bit, A0, comes half a clock before the first data bit. That is too late for a thread. So the thread
+// queues the two candidates when it has A1, in one word with their bits interleaved, the even address first. The last bit
+// before the data says here which bit of every pair goes to the wire. It is A0 in 03h, and a 1 in 05h and 9Fh.
+//
+// tag[0], arm:    the byte on its way is the last one before the data. Its end also ends the received word.
+// tag[1], spread: in the data, a 1 is received before every bit: a mask for one byte of an interleaved word.
+// ev[0]: six bits of a byte are in, enough to tell the commands that answer at once. ev[1]: the select rose.
+// Use DIV = 1, MSB first. Enable FABEN, TXEN, RXEN, ALIGN.
 module fabric (
-    input clk,
-    input rst_n,
-    input [3:0] pin,
-    input tx_bit,
-    input tx_act,
-    input [3:0] tag,
-    input [1:0] pin_q,
-    output [1:0] line,
-    output rx_bit,
-    output rx_valid,
-    output tx_stall,
-    output restart,
-    output rx_cut,
-    output [1:0] ev
-);
-    wire now = pin[0] ^ tag[1];
-    wire prev = pin_q[0] ^ tag[1];
-    wire lead = now & ~prev;
-    wire trail = ~now & prev;
-    wire sample = tag[0] ? trail : lead;
-    wire launch = tag[0] ? lead : trail;
-    wire active_sample = ~pin[2] & sample;
+    input clk, input rst_n, input [3:0] pin, input [1:0] pin_q, input [3:0] tag, input tx_bit, input tx_act,
+    output [1:0] line, output rx_bit, output rx_valid, output rx_cut, output tx_stall, output restart,
+    output [1:0] ev);
 
-    wire [3:0] q;
-    wire tc;
-    fabric_counter #(.LIMIT(7), .SAT(0)) cnt (
-        .clk(clk), .rst_n(rst_n), .en(sample), .clr(pin[2]), .q(q), .tc(tc)
-    );
+    wire sck = pin[0], mosi = pin[1], cs = pin[2];
+    wire arm = tag[0], spread = tag[1];
+    wire sample = sck & ~pin_q[0];
 
-    reg m, done7;
-    wire arm = tag[2] & ~done7;
-    wire at6 = arm & q[2] & q[1] & ~q[0];
-    wire at7 = arm & tc;
+    wire [3:0] q;   // bits of this byte sampled so far
+    wire tc;        // seven
+    fabric_counter #(.LIMIT(7), .SAT(0)) bits (.clk(clk), .rst_n(rst_n), .en(sample), .clr(cs), .q(q), .tc(tc));
 
-    assign rx_bit = pin[1];
-    assign rx_valid = active_sample & ~at7 & ~tx_act;
-    assign rx_cut = active_sample & at6;
-    assign tx_stall = ~sample | pin[2] | arm;
-    assign restart = pin[2];
-    assign ev = {pin[2], ~pin[2]};
-    assign line[1] = ~pin[2];
-    assign line[0] = launch ? tx_bit : m;
+    reg run;        // the data
+    reg mine;       // the transmitter shows a bit of the byte that the last bit picked
+    reg taken;      // the bit of this low half of SCK is on the wire
+    reg level;      // that bit
+
+    wire last = sck & ~pin_q[0] & tc & arm;
+    // A word that comes after the falling edge still goes out, late, in the same low half.
+    wire take = ~sck & ~taken & mine & tx_act;
+    wire keep = run ? mine | tx_act : ~mosi;
+    wire level_now = ~cs & (take ? tx_bit : level);
+    // What is left in the transmitter goes away outside the data, in the first six bits of each byte.
+    wire skip = run ? ~mine : ~(q[2] & q[1]);
+
+    assign line = {~cs, level_now};
+    assign tx_stall = ~(take | skip);
+    assign rx_bit = mosi | ~sck;
+    assign rx_valid = sck ? ~pin_q[0] : pin_q[0] & run & spread;
+    assign rx_cut = last;
+    assign restart = cs;
+    assign ev = {cs, q[2] & q[1]};
 
     always @(posedge clk or negedge rst_n)
         if (!rst_n) begin
-            m <= 1'b0;
-            done7 <= 1'b0;
+            run <= 0; mine <= 0; taken <= 0; level <= 0;
         end else begin
-            if (pin[2])
-                m <= 1'b0;
-            else if (launch)
-                m <= tx_bit;
-            if (pin[2] | ~tag[2])
-                done7 <= 1'b0;
-            else if (sample & tc)
-                done7 <= 1'b1;
+            run   <= ~cs & arm & (run | last);
+            mine  <= keep & ~take;
+            taken <= ~run | (~sck & (taken | take));
+            level <= level_now;
         end
 endmodule

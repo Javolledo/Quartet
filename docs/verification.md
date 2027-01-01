@@ -100,7 +100,7 @@ one of the test: the same bytes, in the same order, and nothing else. A run with
 **Real devices.** The sigrok project publishes 1,018 recordings of real devices, made with logic analysers. [`verif/captures`](../verif/captures) plays into the pins those that a chip can understand by listening: 364, of UART, DMX512,
 LIN, CAN, PS/2, SPI and I2C. At first the chip and sigrok said the same in 326. Ten of the other 38 showed four faults of our programs that no device model had found: an SPI sensor that mixed two address bits when the clock was slow,
 a wrong length in a log, and an I2C sensor that could miss a START or store an address as data after an unusual STOP. Next to the second one there was a worse one, a word lost in a read from address 0.
-All of them are corrected, and today it is 335 of 364. In the other 29 the recording breaks its standard, cannot be replayed as it is, or comes from a device that had its own reasons to refuse. [Each one is explained](../verif/captures/differences.md).
+All of them are corrected, and the SPI sensor became fast enough for nine more recordings: today it is 351 of 373. In the other 22 the recording breaks its standard, cannot be replayed as it is, or comes from a device that had its own reasons to refuse. [Each one is explained](../verif/captures/differences.md).
 
 **An assumption that hid mistakes.** At first a transfer of the host took 7 clocks on the model. On the wire it takes 360 at 8 MHz. Every test passed. With the true time seven of them failed: two promised more Ethernet
 frames per second than the host can fetch, and the others needed a host that answers at once. The model now takes the same time as the pins, and one test measures it.

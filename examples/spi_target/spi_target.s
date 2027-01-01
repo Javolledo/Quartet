@@ -1,149 +1,280 @@
-; Fast SPI target implementing the 64-register LIS3DH sensor protocol (modes 0 and 3).
-; Two threads share one line unit: this thread handles even addresses (A0 = 0) and
-; all subsequent bytes; the partner thread handles odd addresses (A0 = 1) in parallel.
-; Data page:
-;   [0..127]  4 mirrors of the 32 even registers (reg[2k] at k, k+32, k+64, k+96)
-;   [128]     transaction count
-;   [129]     initial TXC
-;   [130]     base address of partner thread's data page (32 odd registers, 4 mirrors)
+; SPI sensor with 64 registers, modes 0 and 3. Line unit: see spi_target.v.
+;
+; A read has its first data bit half a clock of SCK after A0. This thread starts one clock before, with A1: it queues the
+; registers of both values of A0 in one word, and the line unit picks. That is the race at `first`. All the rest is as
+; short as it is so that the thread is back there in time after a transfer.
+;
+; Page:  +0..31   even registers, as the host reads them
+;        +32..95  the pairs: both registers of each value of A5..A1 with their bits interleaved, the even one first. This
+;                 goes to the wire. Twice, for both values of MS, because the seven bits that come first are the index.
+;                 They come inverted, so that a read has a 0 on top: the pairs are in reverse order.
+;        +96..    the variables below
+; The odd registers for the host are at [ODD] from the even ones.
+; Only this thread writes the registers: two of them share a word, so a second writer could undo a change. The host leaves
+; its change in KEEP..REQUEST, and it is served between two transfers and between two bytes of a read.
 
-.pin MOSI, ui4
-.equ WHO_AM_I_ADDR, 0x0F
+.equ PAIRS, 32
+.equ COPY, 32               ; from a pair to its copy for the other MS
+.equ VARS, 96
+.equ COUNT, 0               ; transfers of at least eight bits
+.equ EVEN_LANE, 1           ; 0xAAAA
+.equ ODD_LANE, 2            ; 0x5555
+.equ ODD, 3
+.equ READ_ONLY, 4           ; address of the even partner of WHO_AM_I. The odd one cannot be written
+.equ KEEP, 5                ; change of the host: bits of the pair that stay,
+.equ NEW, 6                 ; the new ones,
+.equ PLAIN_AT, 7            ; the address of the register for the host,
+.equ PLAIN, 8               ; its value,
+.equ MIRROR, 10              ; address of a pair = this - address of its even register
+.equ REQUEST, 9            ; and the address of the pair, written last. 0: nothing to do
+
 .equ EV_RXF, 2
-.equ EV_CS_RISE, 8
-.equ COUNT_OFF, 128
-.equ TXC_OFF, 129
-.equ ODD_BASE_OFF, 130
-.equ CTRL_OFF, 131
-.equ TXC_XOR, 0            ; nonzero only for negative control
+.equ IS_WRITE, 64           ; bits of the first word, all inverted
+.equ SAME, 32
+.equ ANY_PAGE, 0            ; 0 only for thread 0, whose page starts at address 0: it saves the instruction `own`
 
-        ldi   r0, TXC_OFF
-        own   r0, r0
-        ld    r0, [r0]
-        li    r1, TXC_XOR
-        xor   r0, r1
-        st    r0, LU.TXC
-
-idle:   ldi   r4, ODD_BASE_OFF
+        ldi   r4, VARS
         own   r4, r4
-        ld    r4, [r4]     ; preload partner page base before bit 6
-        waite LU.RXF       ; wakes on bit 6 of command: LU.RXD = {RW, MS, A5..A1}
-        ld    r0, LU.RXD
-        own   r2, r0
-        ld    r3, [r2]     ; reg[2k] (even) pre-fetched before 8th rising edge
-        add   r4, r0
-        ld    r4, [r4]     ; reg[2k+1] (odd) pre-fetched before 8th rising edge
-        waite LU.EV0 | LU.EV1, get ; wait for 8th rising edge (A0) or CS rise
-        tstp  MOSI, 1      ; sample A0 at 8th rising edge (works at any slow SCK)
-        bnz   was_odd
-        st    r3, LU.TXD   ; queued in 15-18 clocks from 8th rising edge (1.67 MHz)
-        ldi   r1, 0
-        jmp   after_tx
-was_odd:
-        st    r4, LU.TXD   ; queued in 15-18 clocks from 8th rising edge (1.67 MHz)
-        ldi   r1, 1
+        ldi   r2, 0                 ; transfers
+        jmp   rest
 
-after_tx:
-        tsti  r7, EV_CS_RISE ; CS rose at 7 bits -> flush TX and end
-        bnz   end_flush
-        teste LU.EV1       ; CS rose right after 8th rising edge -> flush TX and end
-        bnz   end_flush
-        mov   r2, r0
-        andi  r2, 0x1F
-        shl   r2, r2
-        or    r1, r2       ; full 6-bit register address (0..63)
+last:   ld    r0, LU.RXD
+end:    teste LU.EV0 | LU.EV1
+        jmp   idle
+; After a transfer. LU.EV0 says that bits came, and the old ones count no more: as early as possible, because those of the
+; next transfer may be coming. Nor does a short select that came and went meanwhile. The number in r4 is also good as the
+; time without news until a look at REQUEST: 96 clocks or more.
+rest:   addi  r2, -1
+counted:
+        teste LU.EV0 | LU.EV1
+        addi  r2, 1
+        sync  r4
+idle:   waite LU.EV0, to
+        bnz   first0 + ANY_PAGE * (first - first0)
 
-        ldi   r4, 0
-        tsti  r0, 0x20     ; MS bit (bit 5 of 7-bit prefix)
-        bz    no_inc
-        ldi   r4, 1
-no_inc: tsti  r0, 0x40     ; R/W bit (bit 6 of 7-bit prefix): 1 = read, 0 = write
-        bnz   rd_prep
-
-wr_loop:
-        waite LU.RXF | LU.EV1, get
-        tsti  r7, EV_RXF
-        bz    end_tx
-        mov   r6, r7
-        ld    r3, LU.RXD
-        cmpi  r1, WHO_AM_I_ADDR
-        bz    wr_skip
-        call  write_reg
-wr_skip:
-        add   r1, r4
-        andi  r1, 0x3F
-        tsti  r6, EV_CS_RISE
-        bnz   end_tx
-        jmp   wr_loop
-
-rd_prep:
-        add   r1, r4
-        andi  r1, 0x3F
-        call  read_reg
-        teste LU.EV1       ; if CS already rose during read_reg, do not pollute next transfer
-        bnz   end_tx
-        st    r3, LU.TXD   ; pre-load next byte into tbuf
-rd_loop:
-        waite LU.RXF | LU.EV1, get
-        tsti  r7, EV_RXF
-        bz    end_tx
-        mov   r6, r7
-        ld    r3, LU.RXD   ; drain dummy MOSI byte
-        tsti  r6, EV_CS_RISE
-        bnz   end_tx
-        add   r1, r4
-        andi  r1, 0x3F
-        call  read_reg
-        teste LU.EV1       ; if CS already rose during read_reg, do not pollute next transfer
-        bnz   end_tx
-        st    r3, LU.TXD   ; pre-load next byte into tbuf
-        jmp   rd_loop
-
-end_flush:
-        ldi   r2, CTRL_OFF
-        own   r2, r2
-        ld    r3, [r2]     ; toggle TXEN off/on to flush any late TXD write after short CS high
-        st    r3, LU.CTRL
-        ld    r3, [r2+1]
-        st    r3, LU.CTRL
-end_tx: ldi   r2, COUNT_OFF
-        own   r2, r2
-        ld    r3, [r2]
-        addi  r3, 1
-        st    r3, [r2]
-        notify 1
+; Nothing came for a while, so there are six clocks of SCK to be at `first`. That is enough for half of a change: the
+; registers change in the second half, and only if there are still no bits.
+        st    r2, [r4+COUNT]
+        ld    r0, [r4+REQUEST]
+        or    r0, r0
+        bz    look_again
+        ld    r5, [r0]
+        ld    r7, [r4+KEEP]
+        and   r5, r7
+        ld    r7, [r4+NEW]
+        or    r5, r7
+        teste LU.EV0
+        bnz   first0 + ANY_PAGE * (first - first0)
+        jal   r7, change
+look_again:
+        sync  r4
         jmp   idle
 
-; --- Subroutines (r5 = link register) ---
-; read_reg: r1 = addr (0..63) -> r3 = reg[r1]
-read_reg:
-        shr   r2, r1
-        tsti  r1, 1
-        bnz   rr_odd
-        own   r2, r2
-        ld    r3, [r2]
-        ret
-rr_odd: ldi   r3, ODD_BASE_OFF
-        own   r3, r3
-        ld    r3, [r3]
-        add   r2, r3
-        ld    r3, [r2]
-        ret
+; r0: address of the pair, r5: the new pair.
+change: st    r5, [r0]
+        st    r5, [r0+COPY]
+        ld    r5, [r4+PLAIN]
+        ld    r0, [r4+PLAIN_AT]
+        st    r5, [r0]
+        ldi   r0, 0
+        st    r0, [r4+REQUEST]
+        jr    r7
 
-; write_reg: r1 = addr (0..63), r3 = byte -> updates all 4 mirrors
-write_reg:
-        shr   r2, r1
-        tsti  r1, 1
-        bnz   wr_odd
-        own   r2, r2
-        jmp   wr_do
-wr_odd: ldi   r0, ODD_BASE_OFF
-        own   r0, r0
-        ld    r0, [r0]
-        add   r2, r0
-wr_do:  st    r3, [r2]
-        st    r3, [r2+32]
-        addi  r2, 64
-        st    r3, [r2]
-        st    r3, [r2+32]
-        ret
+; The race: from A1 to the first data bit. If the select rises before A1, what this queues is gone before the next one.
+first:  waite LU.RXF | LU.EV1, get
+        ld    r1, LU.RXD
+        own   r1, r1
+        ld    r3, [r1+PAIRS]
+        st    r3, LU.TXD
+        jmp   queued
+first0: waite LU.RXF | LU.EV1, get
+        ld    r1, LU.RXD            ; R/W, MS, A5..A1
+        ld    r3, [r1+PAIRS]
+        st    r3, LU.TXD
+queued: cmpi  r7, EV_RXF
+        bnz   rest                  ; with seven bits or less it is over
+        waite LU.RXF | LU.EV1, get
+        ld    r0, LU.RXD            ; A0, inverted
+        cmpi  r7, EV_RXF
+        bnz   cut
+        tsti  r1, IS_WRITE
+        bnz   write
+
+; Reads. The line unit goes on in the lane of A0, so a register of the other lane moves one bit to it. The second byte has
+; to be in the queue before the first one ends. After that, each byte waits for its turn in r3.
+        tsti  r1, SAME
+        bnz   same
+        or    r0, r0
+        bz    from_odd
+        shl   r3, r3
+        teste LU.EV1
+        bnz   counted
+        st    r3, LU.TXD
+        addi  r2, 1
+        st    r2, [r4+COUNT]
+from_even:
+        addi  r1, -1
+        andi  r1, 31
+        own   r1, r1
+        ld    r3, [r1+PAIRS]
+        jal   r6, queue
+        ld    r3, [r1+PAIRS]
+        shl   r3, r3
+        jal   r6, queue
+        jmp   from_even
+from_odd:
+        addi  r1, -1
+        andi  r1, 31
+        own   r1, r1
+        ld    r3, [r1+PAIRS]
+        shr   r3, r3
+        teste LU.EV1
+        bnz   counted
+        st    r3, LU.TXD
+        addi  r2, 1
+        st    r2, [r4+COUNT]
+odd_loop:
+        ld    r3, [r1+PAIRS]
+        jal   r6, queue
+        addi  r1, -1
+        andi  r1, 31
+        own   r1, r1
+        ld    r3, [r1+PAIRS]
+        shr   r3, r3
+        jal   r6, queue
+        jmp   odd_loop
+same:   teste LU.EV1
+        bnz   counted
+        st    r3, LU.TXD
+        addi  r2, 1
+        st    r2, [r4+COUNT]
+same_loop:
+        ld    r3, [r1+PAIRS]
+        jal   r6, queue
+        jmp   same_loop
+
+; The select rose around A0. A transfer of eight bits counts.
+cut:    tsti  r7, EV_RXF
+        bz    rest
+        jmp   counted
+
+; Waits for the end of a byte, and queues the one after the next.
+queue:  sync  r4
+        waite LU.RXF | LU.EV1, to, get
+news:   cmpi  r7, EV_RXF
+        bnz   no_byte
+        ld    r0, LU.RXD
+        teste LU.EV1                ; the usual end
+        bnz   end
+        st    r3, LU.TXD
+        jr    r6
+no_byte:
+        bnn   last                  ; the select rose
+        ld    r0, [r4+REQUEST]
+        or    r0, r0
+        bz    queue
+        ld    r5, [r0]
+        ld    r7, [r4+KEEP]
+        and   r5, r7
+        ld    r7, [r4+NEW]
+        or    r5, r7
+        teste LU.RXF | LU.EV1, get
+        bnz   news
+        jal   r7, change
+        jmp   queue
+
+; Writes. RXD already has zeros between the bits. r3: where the host reads the even register. r6: what stays of the pair.
+; r1 keeps SAME, r5 is the pair.
+write:  not   r3, r1
+        andi  r3, 31
+        own   r3, r3
+        ld    r5, [r4+MIRROR]
+        sub   r5, r3
+        ld    r6, [r5]
+        teste LU.EV1
+        bnz   counted
+        or    r0, r0
+        bnz   even
+        ld    r0, [r4+READ_ONLY]
+        cmp   r3, r0
+        bz    skip
+        ld    r0, [r4+EVEN_LANE]
+        and   r6, r0
+odd:    waite LU.RXF | LU.EV1, get
+        ld    r0, LU.CRCH           ; the byte without zeros, until the next bit
+        cmpi  r7, EV_RXF
+        bnz   odd_last
+        ld    r7, LU.RXD
+        or    r7, r6
+        st    r7, [r5]
+        st    r7, [r5+COPY]
+        ld    r7, [r4+ODD]
+        add   r3, r7
+        st    r0, [r3]
+        tsti  r1, SAME
+        bnz   odd_same
+next:   addi  r3, 1
+        teste LU.EV1                ; half way between two bytes
+        bnz   counted
+        andi  r3, 31
+        own   r3, r3
+        ld    r5, [r4+MIRROR]
+        sub   r5, r3
+        ld    r6, [r5]
+
+even:   ld    r0, [r4+ODD_LANE]
+        and   r6, r0
+        waite LU.RXF | LU.EV1, get
+        ld    r0, LU.CRCH
+        cmpi  r7, EV_RXF
+        bnz   even_last
+        ld    r7, LU.RXD
+        shl   r7, r7
+        or    r6, r7
+        st    r6, [r5]
+        st    r6, [r5+COPY]
+        st    r0, [r3]
+        teste LU.EV1
+        bnz   counted
+        tsti  r1, SAME
+        bnz   even
+        ld    r0, [r4+EVEN_LANE]
+        and   r6, r0
+        ld    r0, [r4+READ_ONLY]
+        cmp   r3, r0
+        bnz   odd
+skip:   waite LU.RXF | LU.EV1, get
+        ld    r0, LU.RXD
+        cmpi  r7, EV_RXF
+        bnz   counted
+        tsti  r1, SAME
+        bnz   skip
+        jmp   next
+odd_same:
+        sub   r3, r7
+        teste LU.EV1
+        bnz   counted
+        jmp   odd
+
+; The select rose: alone, or right after a byte.
+even_last:
+        tsti  r7, EV_RXF
+        bz    counted
+        ld    r7, LU.RXD
+        shl   r7, r7
+        or    r6, r7
+        st    r6, [r5]
+        st    r6, [r5+COPY]
+        st    r0, [r3]
+        jmp   counted
+odd_last:
+        tsti  r7, EV_RXF
+        bz    counted
+        ld    r7, LU.RXD
+        or    r7, r6
+        st    r7, [r5]
+        st    r7, [r5+COPY]
+        ld    r7, [r4+ODD]
+        add   r3, r7
+        st    r0, [r3]
+        jmp   counted

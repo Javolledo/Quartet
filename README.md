@@ -37,8 +37,8 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [UART](examples/uart) | Both directions at once. 7 or 8 bits, parity, 1 or 2 stop bits | 7,400 baud to 5 Mbaud. Both directions without a pause: 2 Mbaud | 1, 1, 10 |
 | [UART messages](examples/uart_messages) | The same, and it cuts whole messages: start bytes, end bytes, fixed length, a length field or a silence, alone or together. Modbus RTU ready to use | 7,330 baud to 1.25 Mbaud with any rule | 1, 1, 10 |
 | [SPI](examples/spi) | Controller, modes 0 to 3, words of 8 to 32 bits. Reads and programs a flash memory | 15 MHz. 30 if the other chip needs no time | 1, 1, 6 |
-| [SPI](examples/spi_target) | A sensor with 64 registers | 1.5 MHz | 2, 1, 12 |
-| [SPI](examples/spi_flash) | The boot flash of a microcontroller, 1,024 bytes | 1.5 MHz, fast read 5 MHz | 1, 1, 14 |
+| [SPI](examples/spi_target) | A sensor with 64 registers | 5 MHz | 1, 1, 16 |
+| [SPI](examples/spi_flash) | The boot flash of a microcontroller, 1,024 bytes | 5 MHz, fast read 5.9 MHz | 1, 1, 15 |
 | [SPI](examples/spi_tap) | In the middle of the wire between a controller and its flash: changes bytes on the fly, keeps a log, and gives a trigger in an exact clock | 4.2 MHz, or 8.8 when it only listens | 2, 1, 16 |
 | [I2C](examples/i2c) | Controller, with stretching, lost arbitration and a memory driver | Modes of 100 kbit/s, 400 kbit/s and 1 Mbit/s: 99, 395 and 883 with the slowest pull-ups | 1, 0, 0 |
 | [I2C](examples/i2c) | A sensor with 256 registers | 492 kbit/s, or 1.18 Mbit/s with a line unit | 1, 0, 0 or 1, 1, 15 |

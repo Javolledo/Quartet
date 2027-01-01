@@ -59,7 +59,8 @@ The chip samples less than 1 us away from the pulse, so do not read this as immu
 
 **7. `spi/spi_atmega32/spi_atmega32_11`: chip counts 300 selects, sigrok 65 bytes.** 235 selects rise in the same 2 us
 sample as the 8th clock edge (first one: select at 0.000396 s). sigrok drops that edge; the chip sees 7 clocks or more
-and counts the command. No data byte is lost: there is none after the first.
+and counted the command. No data byte is lost: there is none after the first. The program now counts from eight clocks
+on, and the capture is equal.
 
 **8. Melexis: the chip acknowledges bytes that nobody acknowledged.** `i2c/melexis_mlx90614/` `_5s_24deg` and
 `_60s_26deg_34deg`. The controller sends the address `00` with the write bit and then reads the temperature. By the
@@ -79,8 +80,8 @@ chip is that host and nobody else drives CLK. Without the inhibit pulses all 18 
 mind: the program cannot listen next to another host.
 
 **11. Six captures of `spi/allmodes/*_trigger_clk_*_ok`: the chip counts one command more.** The capture begins inside a
-select (0 s). sigrok needs the fall of the select; the chip takes the 7 clocks that remain as a command and counts it.
-No register changes.
+select (0 s). sigrok needs the fall of the select; the chip took the 7 clocks that remain as a command and counted it.
+No register changed. The program now counts from eight clocks on, and the six are equal.
 
 ## The recorded device is not our device
 

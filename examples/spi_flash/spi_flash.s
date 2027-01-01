@@ -1,324 +1,477 @@
-; W25Q-compatible SPI boot-flash target (modes 0 and 3).
-; Commands: 9Fh (JEDEC ID), 05h (Status), 06h (WREN), 04h (WRDI),
-;           03h (Read), 0Bh (Fast Read, 8 dummy clocks), 02h (Page Program), 20h (Sector Erase).
-; Data page [0..31]:
-;   [0] STATUS (bit0=BUSY, bit1=WEL)  [1] BUSY_CLKS  [2] IMG_BASE  [3] IMG_WORDS (pow2)
-;   [4] IMG_END  [5] TXC_8  [6] TXC_16  [7] TXC_8_ARM  [8] TXC_16_ARM
-;   [10] WR_COUNT  [11] LOG_IDX  [12] 0x4017  [13] IMG_MASK  [14] 0xFFFF  [15] 0xFF00
-;   [16..31] 16-entry read-addr log
-; Image packed big-endian (2 bytes/word) at [IMG_BASE .. IMG_END-1].
+; SPI boot flash like a W25Q, modes 0 and 3. Line unit: see spi_flash.v.
+; Commands: 9Fh identification, 05h status, 06h and 04h write enable, 03h read, 0Bh fast read, 02h program, 20h erase.
+;
+; A word of the image is two bytes with their bits interleaved, the even address first. To one address bit before the end,
+; the thread queues the word, and the line unit picks the byte with the last bit. So there is no time to lose at `idle0`
+; (05h, 9Fh) and at `read0` (03h). The rest is as short as it is to be back at `idle0` soon after the select rises.
+;
+; Address words: A23 to one above the size of the image, and then the offset in the image, which needs no sum.
+; All the received words have eight bits or more. So a transfer that is cut leaves nothing to restore for the next command.
+;
+; Page: +0..62 answers and variables, then the image. An opcode with its bits 7, 6, 4 and 2 in `ANSWERS` has its first answer
+; at that address, 0 if it has none. The variables are at the other ones.
 
-.pin SCK, ui3
-.pin MOSI, ui4
+.pin CS, ui5
+
+.equ ANSWERS, 0b110101
+.equ STATUS, 1
+.equ BUSY, 1                ; bits of STATUS, in the lane of the odd byte
+.equ ENABLED, 4
+.equ HEAD, 2                ; CTRL for words of different sizes: A23 to above the offset,
+.equ OFFSET, 3              ; the offset without A0,
+.equ OFFSET_A0, 6           ; and with it
+.equ ARM, 7                 ; TXC with the tags of spi_flash.v
+.equ OFF, 8
+.equ SPREAD, 9
+.equ FIRST, 10              ; address of the image,
+.equ LAST, 11               ; of its last word,
+.equ MASK, 12               ; its words minus one
+.equ LOG, 13                ; a ring of 16 heads of an address, one of offsets, and one of A0
+.equ READS, 14
+.equ WRITES, 15
+.equ BUSY_CLOCKS, 18
+.equ LEFT, 19               ; words still to erase
+.equ ID1, 22
+.equ ID2, 23
+.equ ODD_LANE, 24           ; 0x5555
+.equ BEFORE, 25             ; the address before the image
+.equ NOT_SECTOR0, 26        ; bits of the head that are 0 in the first 4 KB
+.equ PAGE, 27               ; bits of the offset without A0 that stay in a program,
+.equ IN_PAGE, 28            ; and of the offset that count
+.equ WIDE, 29               ; CTRL for words of 16 bits
+.equ SIZE, 30               ; words of the image
+
+.equ IMAGE, 63              ; the image in thread 0
+.equ FAST, 1                ; 0: the image is not in thread 0, or is so small that the offset has bits above it
+.equ THREAD0, 1             ; 0: another thread
+
 .equ EV_RXF, 2
-.equ EV_CS_RISE, 8
-.equ TXC_XOR, 0            ; nonzero only for negative control
+.equ EV_SIX, 4              ; LU.EV0: six bits of a byte are in
+.equ EV_SELECT, 8           ; LU.EV1: the select rose
+        jmp   restore
 
-        ld    r0, [6]      ; apply TXC_XOR to TXC_16 (negative control only)
-        ldi   r1, TXC_XOR
-        xor   r0, r1
-        st    r0, [6]
-
-idle:   ld    r0, [7]      ; TXC_8_ARM: cut command byte at bit 6 for fast 05h/9Fh
+; Program and erase. r4: opcode. r6: the last bits of the address, with A0.
+write:  ld    r0, [WIDE]            ; the line unit cuts this word after A0, and the words of the data have 16 bits
+        jal   r5, head_wait
+        ld    r0, [SPREAD]
+        st    r0, LU.TXD            ; as in `read`
         st    r0, LU.TXC
-        ld    r0, LU.RXD   ; drain any stale RXD
-idle_w: waite LU.RXF | LU.EV1, get
-        tsti  r7, EV_RXF
-        bz    idle_w       ; <7-bit truncated transfer: ignore EV1 and stay in idle
-        ld    r0, LU.RXD   ; 7-bit prefix (cmd >> 1)
-
-        cmpi  r0, 0x02     ; 04h (b0=0) or 05h (b0=1)?
-        bz    pfx_04_05
-        cmpi  r0, 0x4F     ; 9Fh (b0=1)?
-        bz    pfx_9f
-        cmpi  r0, 0x01     ; 02h (b0=0) or 03h (b0=1)?
-        bnz   chk_nb
-        tstp  MOSI, 1      ; t=43..46: inside [20..56] at 600 ns
-        bnz   chk_nb       ; r0 stays 1 -> 03h Read
-        ldi   r0, 0        ; r0 = 0 -> 02h Page Program
-
-chk_nb: tsti  r7, EV_CS_RISE
-        bnz   idle         ; 7-bit truncated command ended at bit 6
-        ld    r1, [0]      ; update BUSY and reject non-05h commands while BUSY
-        tsti  r1, 1
-        bz    not_busy
-        bndue wait_cs
-        ldi   r1, 0
-        st    r1, [0]
-not_busy:
-        cmpi  r0, 0x05     ; 0Bh Fast Read
-        bz    cmd_fread
-        cmpi  r0, 0x01     ; 03h Read
-        bz    cmd_read
-        cmpi  r0, 0x00     ; 02h Page Program
-        bz    cmd_pp
-        cmpi  r0, 0x10     ; 20h Sector Erase
-        bz    cmd_se
-        cmpi  r0, 0x03     ; 06h WREN
-        bnz   wait_cs
-        ldi   r1, 2
-set_st: st    r1, [0]
-        jmp   wait_cs
-
-; --- 04h (WRDI) / 05h (Read Status Register-1) ---
-pfx_04_05:
-        ld    r1, [0]
-        tsti  r1, 1        ; update BUSY before first TX byte (t<=50 <= 54 at 600 ns)
-        bz    p05_first
-        bndue p05_first
-        ldi   r1, 0
-p05_first:
-        st    r1, LU.TXD   ; flushed by restart if command is 04h
-        tstp  MOSI, 1      ; t=43..54: inside [20..56] at 600 ns
-        bz    cmd_wrdi
-rdsr_w: waite LU.TXE | LU.EV1, get
-        tsti  r7, EV_CS_RISE
-        bnz   rdsr_end
-        tsti  r1, 1        ; re-check BUSY deadline while CS stays low
-        bz    rdsr_tx
-        bndue rdsr_tx
-        ldi   r1, 0
-rdsr_tx:
-        st    r1, LU.TXD
-        jmp   rdsr_w
-rdsr_end:
-        st    r1, [0]      ; persist cleared BUSY=0 on exit
-        jmp   idle
-
-; --- 9Fh: JEDEC ID (EF 40 17) ---
-pfx_9f: ld    r1, [0]
-        tsti  r1, 1
-        bz    rdid_go
-        bndue wait_cs
-rdid_go:
-        ldi   r3, 0xEF     ; TXC is already TXC_8_ARM -> shifts 0xEF right after bit 7
-        st    r3, LU.TXD
-        ld    r2, [6]      ; TXC_16 (tag[2]=0) for 0x4017
-        st    r2, LU.TXC
-        ld    r3, [12]     ; 0x4017
-        st    r3, LU.TXD
-        jmp   wait_cs
-
-; --- 04h: Write Disable ---
-cmd_wrdi:
-        tsti  r1, 1
-        bnz   wait_cs
-        ldi   r1, 0
-        jmp   set_st
-
-; --- 03h: Read Data (1-bit-early address on byte 3, O(1) power-of-two mask) ---
-cmd_read:
-        call  rx_byte      ; A23..16
-        bz    idle
-        ld    r2, [5]      ; TXC_8 (tag[2]=0): reset done7
-        st    r2, LU.TXC
-        call  rx_byte      ; A15..8
-        bz    idle
-        mov   r4, r3
-        ld    r2, [8]      ; TXC_16_ARM: arm tag[2]=1 for byte 3
-        st    r2, LU.TXC
-        swap  r0, r4
-        shr   r0, r0       ; A[15:8] << 7 (word offset)
-        ld    r5, [13]     ; IMG_MASK
-        and   r0, r5
-        ld    r6, [2]      ; IMG_BASE (preloaded before critical path)
-        ld    r2, [7]      ; TXC_8_ARM (preloaded before critical path)
-
-        ; Critical path from bit 6 of byte 3 (even: 43..46 clks, odd: 47..50 clks <= 54):
+        ldi   r5, BUSY
         waite LU.RXF | LU.EV1, get
-        ld    r1, LU.RXD   ; A[7:1] (0..127)
-        add   r1, r0
-        and   r1, r5       ; O(1) wrap for any power-of-two image size
-        add   r1, r6
-        ld    r3, [r1]     ; {mem[2k], mem[2k+1]}
-wf_03:  tstp  SCK, 1       ; t=27..30: inside [20..38] at 600 ns, waits at 50 kHz
-        bnz   wf_03
-        tstp  MOSI, 1
-        bnz   rd03_odd
-        st    r3, LU.TXD
-        ldi   r0, 0
-        jmp   rd03_fin
-rd03_odd:
-        st    r2, LU.TXC   ; TXC_8_ARM: push odd byte immediately
-        st    r3, LU.TXD
-        ldi   r0, 1
-rd03_fin:
-        tsti  r7, EV_CS_RISE
-        bnz   idle         ; truncated at bit 6 -> restart already flushed TXD
-        ld    r2, LU.RXD
-        shl   r2, r2
-        or    r2, r0
-        jmp   rd_start
+        ld    r6, LU.RXD
+        tsti  r7, EV_RXF
+        bz    restore
+        cmpi  r4, 0x20
+        bz    erase
 
-; --- 0Bh: Fast Read (8 dummy clocks, O(1) wrap, 16-bit streaming up to 5.56 MHz) ---
-cmd_fread:
-        call  rx_addr
-        bz    idle
-        mov   r2, r3
-        swap  r1, r4
-        or    r1, r2
-        shr   r1, r1       ; word offset
-        ld    r5, [13]     ; IMG_MASK
-        and   r1, r5       ; O(1) wrap for any 24-bit address
-        ld    r0, [2]      ; IMG_BASE
-        add   r1, r0
+; Program: bits only go from 1 to 0. A received word has ones at the bits of the other byte.
+; r2: address of the page. r6: place in it, in bytes. r4: mask of that place. r1: address of the word r3.
+        tsti  r7, EV_SELECT
+        bnz   restore
+        ld    r4, [IN_PAGE]
+        ld    r2, [PAGE]
+        shr   r0, r6
+        and   r2, r0
+        teste LU.EV1
+        bnz   restore
+        ld    r0, [FIRST]
+        add   r2, r0
+        and   r6, r4
+        shr   r1, r6
+        add   r1, r2
         ld    r3, [r1]
-        ld    r0, [8]      ; TXC_16_ARM: arm tag[2]=1 for dummy byte
-        tsti  r2, 1
-        bz    rd_tx_go
-        ld    r0, [7]      ; TXC_8_ARM: odd start byte
-rd_tx_go:
-        st    r0, LU.TXC
-        st    r3, LU.TXD
-
-; Shared read streaming: pre-load word 1 with TXC_16 (tag[2]=0), log addr, stream 16-bit
-rd_start:
-        ld    r6, [4]      ; IMG_END
-        ld    r0, [6]      ; TXC_16 (tag[2]=0) for word 1 and rd16 streaming
-        st    r0, LU.TXC
-        call  inc_w
-        ld    r3, [r1]
-        st    r3, LU.TXD   ; pre-load word 1 into tbuf
-        teste LU.TXE       ; clear TXE from word 0 load before entering rd16
-        call  inc_w
-        swap  r4, r4
-        or    r4, r2
-        ld    r3, [11]     ; LOG_IDX (also total read count)
-        mov   r0, r3
-        andi  r0, 15
-        own   r0, r0
-        st    r4, [r0+16]
-        addi  r3, 1
-        st    r3, [11]
-        ld    r5, [2]      ; IMG_BASE for fast wrap in rd16
-
-; Tight 16-bit streaming loop: 10 instructions (40 clocks / 16 bits)
-rd16:   waite LU.TXE | LU.EV1, get
-        tsti  r7, EV_CS_RISE
-        bnz   idle
-        ld    r3, [r1]
-        teste LU.EV1       ; do not write TXD if CS already rose
-        bnz   idle
-        st    r3, LU.TXD
-        addi  r1, 1
-        cmp   r1, r6
-        bn    rd16
-        mov   r1, r5
-        jmp   rd16
-
-; --- 20h: Sector Erase (erases RAM image when A23..12 == 0, answers 05h BUSY=1) ---
-cmd_se: tsti  r1, 2
-        bz    wait_cs
-        call  rx_addr      ; r6 = A23..16, r4 = A15..8, r3 = A7..0
-        bz    idle
-        waite LU.EV1
-        andi  r4, 0xF0     ; sector 0 requires A23..16 == 0 and A15..12 == 0
-        or    r6, r4
-        bnz   start_busy
-        ld    r1, [7]      ; TXC_8_ARM: respond 0x01 to 05h polls during erase
-        st    r1, LU.TXC
-        ld    r1, [2]      ; IMG_BASE
-        ld    r4, [3]      ; IMG_WORDS
-        ld    r3, [14]     ; 0xFFFF
-se_lp:  st    r3, [r1]
-        addi  r1, 1
-        teste LU.RXF
-        bz    se_nxt
+        waite LU.RXF | LU.EV1, get
         ld    r0, LU.RXD
-        cmpi  r0, 0x02     ; 05h 7-bit prefix
-        bnz   se_nxt
-        ldi   r0, 1
-        st    r0, LU.TXD
-se_nxt: djnz  r4, se_lp
-        jmp   start_busy
-
-; --- 02h: Page Program (one-to-zero &=, 256-byte page wrap, O(1) mask) ---
-cmd_pp: tsti  r1, 2
-        bz    wait_cs
-        call  rx_addr      ; r4 = A15..8, r3 = A7..0
-        bz    idle
-        swap  r4, r4
-        shr   r4, r4       ; page word base = A[15:8] << 7
-        mov   r6, r3       ; page_off = A[7:0]
-        ld    r5, [13]     ; IMG_MASK
-        waite LU.RXF | LU.EV1, get
         tsti  r7, EV_RXF
-        bz    idle         ; 0 data bytes -> do not program or set BUSY
-        jmp   pp_body
-
-pp_lp:  waite LU.RXF | LU.EV1, get
+        bz    restore               ; without data nothing happens
+        st    r5, [STATUS]
+        jmp   program_lane
+program_byte:
+        shr   r1, r6
+        add   r1, r2
+        ld    r3, [r1]
+        waite LU.RXF | LU.EV1, get
+        ld    r0, LU.RXD
         tsti  r7, EV_RXF
         bz    start_busy
-pp_body:
-        mov   r2, r7
-        ld    r3, LU.RXD
-        shr   r1, r6
-        add   r1, r4
-        and   r1, r5
-        ld    r7, [2]      ; IMG_BASE
-        add   r1, r7
-        ld    r7, [r1]
+program_lane:
         tsti  r6, 1
-        bnz   pp_odd
-        swap  r3, r3
-        ldi   r0, 0xFF
-pp_and: or    r3, r0
-        and   r7, r3
-        st    r7, [r1]
+        bnz   program_word
+        shl   r0, r0
+        addi  r0, 1
+program_word:
+        and   r3, r0
+        st    r3, [r1]
         addi  r6, 1
-        andi  r6, 0xFF
-        tsti  r2, EV_CS_RISE
-        bz    pp_lp
-
+        and   r6, r4
+        tsti  r7, EV_SELECT
+        bnz   start_busy
+        teste LU.EV1
+        bz    program_byte
 start_busy:
-        ld    r2, [10]     ; WR_COUNT++
-        addi  r2, 1
-        st    r2, [10]
-        ldi   r1, 0
-        ld    r2, [1]      ; BUSY_CLKS
-        cmpi  r2, 0
-        bz    st_done
-        sync  r2
-        ldi   r1, 1        ; BUSY=1, WEL=0
-st_done:
-        st    r1, [0]
-        jmp   idle
+        teste LU.EV0 | LU.EV1
+        ld    r0, [ARM]
+        st    r0, LU.TXC
+        ld    r0, [BUSY_CLOCKS]
+        sync  r0
 
-wait_cs:
+; Busy. Only 05h has an answer. While the select is high, the erase goes on. r3: status.
+busy_status:
+        ld    r3, [STATUS]
+busy_next:
+        tstp  CS, 0
+        bnz   busy_selected
+        jal   r6, work
+        ld    r3, [STATUS]
+        tsti  r3, BUSY
+        bnz   busy_next
+        jmp   idleN + THREAD0 * (idle0 - idleN)
+busy:   teste LU.RXF | LU.EV0 | LU.EV1
+        ld    r0, LU.RXD
+        jmp   busy_status
+busy_selected:
+        waite LU.EV0 | LU.EV1, get
+        st    r3, LU.TXD
+        cmpi  r7, EV_SIX
+        bnz   busy
         waite LU.RXF | LU.EV1, get
-        tsti  r7, EV_CS_RISE
-        bnz   idle
-        ld    r2, LU.RXD   ; drain ignored byte so ERR2_OVERRUN stays clear
-        jmp   wait_cs
-
-pp_odd: ld    r0, [15]     ; 0xFF00
-        jmp   pp_and
-
-; --- Subroutines ---
-inc_w:  addi  r1, 1
-        cmp   r1, r6
-        bn    inc_ok
-        ld    r1, [2]
-inc_ok: ret
-
-rx_addr:
-        mov   r0, r5
-        call  rx_byte
-        bz    rxa_ret
-        mov   r6, r3
-        ld    r2, [5]      ; TXC_8 (tag[2]=0)
-        st    r2, LU.TXC
-        call  rx_byte
-        bz    rxa_ret
-        mov   r4, r3
-        call  rx_byte
-rxa_ret:
-        jr    r0
-
-rx_byte:
-        waite LU.RXF | LU.EV1, get
+        ld    r0, LU.RXD
         tsti  r7, EV_RXF
-        bz    rxb_ret
-        ld    r3, LU.RXD
-rxb_ret:
-        ret
+        bz    busy
+        cmpi  r0, 0x05
+        bz    status
+busy_ignore:
+        tsti  r7, EV_SELECT
+        bnz   busy
+        waite LU.RXF | LU.EV1, get
+        ld    r0, LU.RXD
+        jmp   busy_ignore
+
+; Erases one word, or ends the busy time when it is over.
+work:   ld    r1, [LEFT]
+        or    r1, r1
+        bz    work_time
+        ld    r0, [BEFORE]
+        add   r0, r1
+        ldi   r7, 0
+        not   r7, r7
+        st    r7, [r0]
+        addi  r1, -1
+        st    r1, [LEFT]
+        bnz   worked
+        ld    r0, [BUSY_CLOCKS]
+        sync  r0
+        jr    r6
+work_time:
+        bndue worked
+        st    r1, [STATUS]          ; r1 is 0
+        ld    r0, [WRITES]
+        addi  r0, 1
+        st    r0, [WRITES]
+worked: jr    r6
+
+; Erase: the image, if the address is in the first 4 KB.
+erase:  st    r5, [STATUS]
+        ld    r0, [NOT_SECTOR0]
+        and   r2, r0
+        bnz   erase_select
+        ld    r1, [SIZE]
+        st    r1, [LEFT]
+erase_select:
+        tsti  r7, EV_SELECT
+        bnz   start_busy
+        teste LU.EV1                ; mostly it is here already, and this is the short way
+        bnz   start_busy
+        waite LU.RXF | LU.EV1, get
+        ld    r0, LU.RXD
+        jmp   erase_select
+
+; The select rose. Old flags go, also those of a short select that came and went meanwhile.
+; To be back at `idle0` there is the time until the sixth bit of the next command. So nothing here is long without a look
+; at the select.
+restore:
+        ld    r0, [ARM]
+        st    r0, LU.TXC
+end:    teste LU.RXF | LU.EV0 | LU.EV1
+        ld    r0, LU.RXD
+        jmp   idleN + THREAD0 * (idle0 - idleN)
+
+; In thread 0 the answers need no `own`, which is the time that 9Fh needs at the highest rate.
+idle0:  waite LU.EV0 | LU.EV1, get
+        ld    r1, LU.RXS
+        andi  r1, ANSWERS
+        bz    address
+        ld    r3, [r1]
+        st    r3, LU.TXD
+        jmp   answered
+idleN:  waite LU.EV0 | LU.EV1, get
+        ld    r1, LU.RXS
+        andi  r1, ANSWERS
+        bz    address
+        own   r1, r1
+        ld    r3, [r1]
+        st    r3, LU.TXD
+
+; Commands without address.
+answered:
+        cmpi  r7, EV_SIX
+        bnz   end
+        waite LU.RXF | LU.EV1, get
+        ld    r0, LU.RXD
+        tsti  r7, EV_RXF
+        bz    end
+        cmpi  r0, 0x06              ; first: the next command may come at once
+        bz    enable
+        cmpi  r0, 0x04
+        bz    disable
+        tsti  r7, EV_SELECT
+        bnz   end
+        teste LU.EV1
+        bnz   end
+        cmpi  r0, 0x05
+        bz    status
+        cmpi  r0, 0x9F
+        bz    identify
+        jmp   ignoring
+disable:
+        ldi   r0, 0
+        jmp   set_status
+enable: ldi   r0, ENABLED
+set_status:
+        st    r0, [STATUS]
+        tsti  r7, EV_SELECT
+        bz    ignoring
+        teste LU.EV1                ; of a short select after this one. The other flags are down, and 02h may be on its way
+        jmp   idleN + THREAD0 * (idle0 - idleN)
+ignoring:
+        waite LU.RXF | LU.EV0 | LU.EV1, get
+        ld    r0, LU.RXD
+        tsti  r7, EV_SELECT
+        bz    ignoring
+        jmp   idleN + THREAD0 * (idle0 - idleN)
+
+identify:
+        ld    r3, [ID1]
+        st    r3, LU.TXD
+        waite LU.RXF | LU.EV1, get
+        ld    r0, LU.RXD
+        cmpi  r7, EV_RXF
+        bnz   end
+        ld    r3, [ID2]
+        st    r3, LU.TXD
+        jmp   ignoring
+
+; The status, r3, for as long as the select is low. Between two bytes there is time to erase a word.
+status_byte:
+        ld    r3, [STATUS]
+        st    r3, LU.TXD
+        tsti  r3, BUSY
+        bz    status_wait
+        teste LU.EV1
+        bnz   busy
+        jal   r6, work
+status_wait:
+        waite LU.RXF | LU.EV1, get
+        ld    r0, LU.RXD
+status: tsti  r7, EV_SELECT
+        bz    status_byte
+        tsti  r3, BUSY
+        bnz   busy
+        teste LU.EV0 | LU.EV1
+        jmp   idleN + THREAD0 * (idle0 - idleN)
+
+; Commands with address. The line unit takes the size of a word with its first bit.
+address:
+        ld    r5, [HEAD]
+        st    r5, LU.CTRL
+        cmpi  r7, EV_SIX
+        bnz   end
+        waite LU.RXF | LU.EV1, get
+        ld    r4, LU.RXD
+        cmpi  r7, EV_RXF
+        bnz   end
+        cmpi  r4, 0x03
+        bz    read
+        cmpi  r4, 0x0B
+        bz    fast
+        ld    r1, [OFF]             ; here, because `head` would come too late
+        st    r1, LU.TXC
+        ld    r3, [STATUS]
+        teste LU.EV1
+        bnz   restore
+        tsti  r3, ENABLED
+        bz    refused
+        cmpi  r4, 0x02
+        bz    write
+        cmpi  r4, 0x20
+        bz    write
+refused:
+        ld    r0, [ARM]
+        st    r0, LU.TXC
+        jmp   ignoring
+
+; r0: size of the word after the head. Returns the head in r2, with the line unit disarmed.
+head:   ld    r1, [OFF]
+head_wait:
+        waite LU.EV0 | LU.EV1, get
+        cmpi  r7, EV_SIX
+        bnz   restore
+        st    r1, LU.TXC            ; before the end of this byte, which would cut the head
+        st    r0, LU.CTRL
+        waite LU.RXF | LU.EV1, get
+        ld    r2, LU.RXD
+        cmpi  r7, EV_RXF
+        bnz   restore
+        teste LU.EV0
+        jr    r5
+
+; The head goes to the log, at r5. The log counts the read later, when the rest of the address is there.
+log_head:
+        mov   r6, r5
+        ld    r5, [READS]
+        teste LU.EV1
+        bnz   restore
+        andi  r5, 15
+        ld    r0, [LOG]
+        add   r5, r0
+        st    r2, [r5]
+        ld    r4, [ODD_LANE]
+        ld    r2, [FIRST]
+        jr    r6
+
+; The tag has to change after A8, which may not have come yet. What is sent here keeps the old tag, and it goes away in the
+; first bits of the last address byte: then the new one counts.
+read:   ld    r0, [OFFSET]
+        jal   r5, head
+        ld    r0, [ARM]
+        st    r0, LU.TXD
+        st    r0, LU.TXC
+        jal   r5, log_head
+        jmp   readN + FAST * (read0 - readN)
+readN:  ld    r0, [MASK]
+        waite LU.RXF | LU.EV1, get
+        ld    r1, LU.RXD
+        and   r0, r1
+        add   r0, r2
+        ld    r3, [r0]
+        st    r3, LU.TXD
+        cmpi  r7, EV_RXF
+        bnz   end
+        st    r1, [r5+16]
+        mov   r1, r0
+        jmp   stream
+read0:  waite LU.RXF | LU.EV1, get
+        ld    r1, LU.RXD            ; the address without A0
+        ld    r3, [r1+IMAGE]
+        st    r3, LU.TXD
+        cmpi  r7, EV_RXF
+        bnz   end
+        st    r1, [r5+16]
+        add   r1, r2
+
+; r1: address of the word r3, whose even or odd byte is the first one. r4: 0x5555. r5: place in the log.
+; All the other bytes go in both lanes, so it does not matter here which one the line unit took.
+stream: waite LU.RXF | LU.EV1, get
+        ld    r2, LU.RXD            ; A0
+        cmpi  r7, EV_RXF
+        bnz   end
+second: or    r2, r2
+        bz    second_odd
+        addi  r1, 1
+        ld    r0, [LAST]
+        cmp   r0, r1
+        bnn   second_even
+        ld    r1, [FIRST]
+second_even:
+        ld    r3, [r1]
+        teste LU.EV1
+        bnz   end
+        shr   r0, r3
+second_send:
+        and   r0, r4
+        shl   r7, r0
+        or    r0, r7
+        st    r0, LU.TXD
+        st    r2, [r5+32]
+        ld    r7, [READS]
+        addi  r7, 1
+        st    r7, [READS]
+        teste LU.EV1
+        bnz   end
+        djnz  r2, next              ; r2 was 0
+
+odd:    mov   r0, r3
+        and   r0, r4
+        shl   r7, r0
+        or    r0, r7
+        waite LU.RXF | LU.EV1, get
+        ld    r2, LU.RXD
+        cmpi  r7, EV_RXF
+        bnz   end
+        st    r0, LU.TXD
+next:   addi  r1, 1
+        ld    r0, [LAST]
+        cmp   r0, r1
+        bnn   even
+        ld    r1, [FIRST]
+even:   ld    r3, [r1]
+        teste LU.EV1                ; half way between two bytes
+        bnz   end
+        shr   r0, r3
+        and   r0, r4
+        shl   r7, r0
+        or    r0, r7
+        waite LU.RXF | LU.EV1, get
+        ld    r2, LU.RXD
+        cmpi  r7, EV_RXF
+        bnz   end
+        st    r0, LU.TXD
+        teste LU.EV1
+        bnz   end
+        jmp   odd
+second_odd:                         ; here, because the other way has more to do
+        teste LU.EV1
+        bnz   end
+        mov   r0, r3
+        jmp   second_send
+
+; The first byte also goes in both lanes: the last bit before it says nothing. It waits until there are six bits of the dummy
+; byte, because the line unit throws away what comes before.
+fast:   ld    r0, [OFFSET_A0]
+        jal   r5, head
+        jal   r5, log_head
+        mov   r3, r2
+        ld    r6, [MASK]
+        waite LU.EV0 | LU.EV1, get  ; the one of the address
+        cmpi  r7, EV_SIX
+        bnz   restore
+        ld    r0, [ARM]
+        waite LU.RXF | LU.EV1, get
+        ld    r2, LU.RXD
+        cmpi  r7, EV_RXF
+        bnz   restore
+        st    r0, LU.TXC
+        shr   r1, r2
+        st    r1, [r5+16]
+        and   r1, r6
+        teste LU.EV1
+        bnz   end
+        add   r1, r3
+        ld    r3, [r1]
+        mov   r0, r3
+        andi  r2, 1
+        bnz   fast_send
+        shr   r0, r3
+fast_send:
+        and   r0, r4
+        shl   r7, r0
+        or    r0, r7
+        waite LU.EV0 | LU.EV1, get
+        st    r0, LU.TXD
+        cmpi  r7, EV_SIX
+        bnz   end
+        waite LU.RXF | LU.EV1, get
+        ld    r0, LU.RXD
+        cmpi  r7, EV_RXF
+        bz    second
+        jmp   end

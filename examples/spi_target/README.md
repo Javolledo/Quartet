@@ -1,21 +1,18 @@
-# SPI Target (Register Sensor)
+# SPI sensor
 
-Four-wire SPI target emulating a 64-register LIS3DH sensor (modes 0, 3; 8-bit MSB; read-only `WHO_AM_I` at `0x0F`; 6-bit auto-increment wrap).
-
-**Pins**: `cs` (`ui5`), `sck` (`ui3`), `mosi` (`ui4`), `miso` (`uio0`).
-**Settings**: `mode` (0/3), `registers` (optional dict).
+A target with 64 registers like a LIS3DH: modes 0 and 3, `WHO_AM_I` at `0Fh`, bursts with or without increment.
 
 ```python
-from quartet.board import Board
-from spi_target import add, SpiSensor
-
 board = Board()
-add(board, threads=(0, 1), unit=0, mode=3)
+add(board, threads=(0, 1), mode=3, registers={0x28: 0x12})
 board.plan().apply(link)
-sensor = SpiSensor(link, threads=(0, 1))
-sensor.write_reg(0x21, 0x5C)
+SpiSensor(link, threads=(0, 1)).write_reg(0x21, 0x5C)
 ```
 
-**Resources**: 2 threads (1 active, 1 register page), 1 line unit, 12 LUTs, 112 program words, 261 data words.
-**Limits (60 MHz)**: 50 kHz to 1.67 MHz (`600 ns` ideal, `1.5 MHz` with pads), CS high >= 50 ns. A0 is sampled at the 8th rising edge (`LU.EV0`); `tV` is ~66 ns (3 clocks + pads, >50 ns 25-series limit). Assumes 12 ns output and 4 ns input pad delays (estimated until final layout).
-**Standard**: LIS3DH SPI (pp. 27–29, table 7).
+Only the first thread runs. With `threads=0` all the data is in its own page.
+
+**Resources:** 1 thread, 1 line unit, 16 LUTs, 211 program words, 192 data words.
+
+**Limits at 60 MHz**, with 12 ns to MISO and 4 ns from the pins: 5 MHz in thread 0, 4.3 MHz in others, and any slower clock. Select high: 35 ns.
+
+**What stops it:** the way from A1 to the first data bit, and the instructions between two transfers. A0 comes too late, so the thread queues both registers with their bits interleaved, and the line unit picks. The odd one first gives the partner of each register: `test_negative_order`.

@@ -19,7 +19,7 @@ Case = namedtuple("Case", "name path protocol channels settings")
 
 SLOW = "below 7,400 baud, the slowest of the UART program"
 FEW = "under 4 samples per bit"
-FAST = "SPI clock above the 3 MHz of the target"
+FAST = "SPI clock above the 5 MHz of the target"
 OTHER = "no program of ours that only listens"
 
 
@@ -148,10 +148,11 @@ def _spi(path):
         return "chip select active high"
     if re.search(r"/(sqi|spiflash_dualio|dualspi|quadspi)/|esp32_|0xbb_", path):
         return "two or four data lines"
-    if re.search(r"/(cc1101|enc28j60|max3420e|max7301|wordwidths|ssi32|adesto_at25sf041|fidelix_fm25q32)", path) or \
-            re.search(r"nrf24l01-communication", path):
+    if re.search(r"/cc1101/|/max3420e_.xtouch|/max7301/|/ssi32_watchdog", path):
+        return spi(path, 0, "CS#" if "xtouch" in path or "ssi32" in path else "CS", "CLK", "MOSI")
+    if re.search(r"/(enc28j60|max3420e|wordwidths|adesto_at25sf041|fidelix_fm25q32)", path):
         return FAST
-    if re.search(r"/(sensormote|macronix_mx25l1605d|mx25l1605d|winbond_w25q80d)/|nrf24l01-test", path):
+    if re.search(r"/(sensormote|macronix_mx25l1605d|mx25l1605d|winbond_w25q80d|nrf24l01)/", path):
         return FEW
     if re.search(r"spi-count|/(nrf905|rfm12)/", path):
         return "wiring not described"
