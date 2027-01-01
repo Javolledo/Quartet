@@ -23,6 +23,8 @@ The output of each run is in [`results/`](results), also of those that fail.
 |---|---|---|
 | 1 | `fec27af` | T0 passed: **the chip runs on the board**. T1 failed, 11 of 12 stages. In stage `efpga` the self-test reads the time, makes an edge, and expects `CAP`, the time of the edge, in between. `CAP` has 16 bits and comes round every 2.2 ms, and over JTAG those steps took 2.3 ms or more. With fewer steps 60 of 60 edges were right. The chip was not wrong, the self-test was: it now moves one pin instead of three, and tries again if the time was too long. The condition stays: 12 of 12 |
 | 2 | `b3b3b49` | T0 and T1 passed, 12 of 12 stages. T2 did not start: the kernel has no `unbind` for the driver of the serial port. Now `pinctrl` takes its two pins (rule 3) |
+| 3 | `c855a22` | **T0 to T8b passed, 10 of 10**, with every negative control noticed |
+| 4 | `c855a22` | The same on another board of the same kind: **10 of 10** |
 
 Between runs 2 and 3 each test was tried alone on the loaded card ([`trials.txt`](results/trials.txt)). The chip passed. What
 was corrected, all of it outside the chip:
@@ -32,6 +34,7 @@ was corrected, all of it outside the chip:
 | Scripts | The mark in the kernel log had no end of line, so `dmesg` did not show it yet |
 | `examples/linux_board/pi/check.py` | On a Pi 5 the overlay `w1-gpio` is loaded as `w1-gpio-pi5`, and it stayed there after the end |
 | The same | It waited 10 s for the thermometer, and Linux repeats a search that fails after 10 s. Now 25 |
+| Nothing, explained | Why that search fails, 3 times in more than 1,051: `w1-gpio` counts the time of each bit in software, and an interrupt makes a bit longer. With the four cores busy, 4 of 216 searches failed and the others needed 3 to 15 resets. With `modprobe wire disable_irqs=1`, none of 238, with 3 or 4 resets. The error flags of the chip stayed at 0 |
 | T8a, stricter | One loop read the three other drivers in turn, 15 reads in ten swaps. Now each one has its loop, and each swap waits until all three end a read that began before it |
 
 ## What is loaded
@@ -216,4 +219,4 @@ together over the four wires; a replacement of the sensor under a UART stream; s
 on a fake Pi, where each of 25 planted faults fails its test and an error at any step leaves the Pi as it was.
 
 **Not checked:** the other stages of the self-test in this simulation, the virtual pins among them (stage `pins` was
-not run to its end); the driver `linuxgpiod`; anything on a board.
+not run to its end); the driver `linuxgpiod`. The runs on the board do both.

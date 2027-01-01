@@ -1,0 +1,161 @@
+12:54:36      -   header    commit  [c855a22175b237b7a88df1555a4c637b4b38cbb4]
+12:54:36      -   header    SHA-256 of the bitstream  [f34b41ecb4ba4e00380b6462fbbe83bde203ea21e5d4f7cd655a4c35cb06bc02]
+12:54:36      -   header    kernel  [6.12.119+rpt-rpi-v8]
+12:54:36      -   header    seeds  [100, 2001-2002, 3001-3005, 4001-4011, 5001-5002, 6001, 8001-8003]
+12:54:36      -   header    started  [2027-01-01 12:54:36 +0000]
+12:54:36      -   header    dry run  [False]
+12:54:36      T0  start     T0: load the bitstream and try the host port. Negative control: `acorn.py id` before the load must fail.  [limit 300 s]
+12:54:36 PASS T0  control   acorn.py id before the load fails: noticed  [RuntimeError: USER2 answers 0x0000 instead of 0xAC07: is the bitstream loaded?]
+12:54:36 PASS T0  condition the SHA-256 of the file on the Pi is the one of PLAN.md  [f34b41ecb4ba4e00380b6462fbbe83bde203ea21e5d4f7cd655a4c35cb06bc02]
+12:56:09 PASS T0  condition the loader ends with done 1  [ir: 1 isc_done 1 isc_ena 0 init 1 done 1]
+12:56:09      T0  info      time of the load, s  [93.2]
+12:56:09 PASS T0  condition id: the clock is 30000000 Hz  [30000000]
+12:56:09 PASS T0  condition id: ID is 0x5112  [0x5112]
+12:56:09 PASS T0  condition id: SIZE is 0x0102  [0x102]
+12:56:19 PASS T0  condition TIME advances at 30 MHz within 0.5 %, over 10 s of the Pi  [29999417]
+12:56:19 PASS T0  condition cluster 0: 1,024 words of seed 100 read back equal  [0 wrong]
+12:56:19      T0  info      cluster 0: write 88 ms, read 50 ms, so TCK is about kHz  [238]
+12:56:20 PASS T0  condition cluster 1: 1,024 words of seed 100 read back equal  [0 wrong]
+12:56:20      T0  info      cluster 1: write 63 ms, read 49 ms, so TCK is about kHz  [294]
+12:56:20 PASS T0  condition cluster 0 keeps its first word after the write to 1 (not in PLAN.md)
+12:56:20 PASS T0  condition HERR stays 0  [0]
+12:56:20 PASS T0  condition its negative control ran
+12:56:20 PASS T0  end       passed  [104 s]
+12:56:20      T1  start     T1: the self-test of the chip, through the virtual pins. Negative control: told that the clock is 60 MHz, the  [limit 420 s]
+12:56:32      T1  info      PASS host      8 checks (2 clusters)
+12:56:32      T1  info      PASS registers 48 checks
+12:56:32      T1  info      PASS memory    8 checks
+12:56:32      T1  info      PASS sum       2 checks
+12:56:32      T1  info      PASS threads   388 checks
+12:56:32      T1  info      PASS paths     120 checks
+12:56:32      T1  info      PASS deadline  12 checks
+12:56:32      T1  info      PASS pins      326 checks
+12:56:32      T1  info      PASS mail      25 checks
+12:56:32      T1  info      PASS lines     248 checks
+12:56:32      T1  info      PASS efpga     3148 checks
+12:56:32      T1  info      PASS groups    44 checks
+12:56:32      T1  info      12 of 12 stages passed
+12:56:32 PASS T1  condition all 12 stages of the self-test pass  [12 of 12, exit 0]
+12:56:32      T1  info      PASS host      8 checks (2 clusters)
+12:56:32      T1  info      FAIL deadline  cluster 0: 20 periods of the wave take 40000 us instead of 20000: clock of the chip? (and 1 more)
+12:56:32      T1  info      1 of 2 stages passed
+12:56:32 PASS T1  control   chip_hz=60 MHz fails in deadline: noticed  [cluster 0: 20 periods of the wave take 40000 us instead of 20000: clock of the chip?]
+12:56:32 PASS T1  condition its negative control ran
+12:56:32 PASS T1  end       passed  [12 s]
+12:56:32      T2  start     T2: the four wires, driven by the chip, by the Pi, as open drain, and released.  [limit 150 s]
+12:56:33 PASS T2  condition J2 (a) the chip drives, the Pi reads, seed 2001  [0 of 64 bits wrong]
+12:56:33 PASS T2  control   J2 (a) with the wire not connected fails: noticed  [36 of 64 bits wrong]
+12:56:34 PASS T2  condition J2 (b) the Pi drives, the chip reads, seed 2002  [0 of 64 bits wrong]
+12:56:34 PASS T2  condition J2 (c) open drain pulls low and releases  [0 of 128 bits wrong]
+12:56:34 PASS T2  condition J2 (d) reads 0 connected to a pin at 0, and 1 once released  [[0, 1]]
+12:56:34      T2  info      J2 released, with the pull-down of the Pi against the pull-up of the FPGA  [1]
+12:56:35 PASS T2  condition K2 (a) the chip drives, the Pi reads, seed 2001  [0 of 64 bits wrong]
+12:56:35 PASS T2  control   K2 (a) with the wire not connected fails: noticed  [36 of 64 bits wrong]
+12:56:36 PASS T2  condition K2 (b) the Pi drives, the chip reads, seed 2002  [0 of 64 bits wrong]
+12:56:37 PASS T2  condition K2 (c) open drain pulls low and releases  [0 of 128 bits wrong]
+12:56:37 PASS T2  condition K2 (d) reads 0 connected to a pin at 0, and 1 once released  [[0, 1]]
+12:56:37      T2  info      K2 released, with the pull-down of the Pi against the pull-up of the FPGA  [1]
+12:56:38 PASS T2  condition J5 (a) the chip drives, the Pi reads, seed 2001  [0 of 64 bits wrong]
+12:56:38 PASS T2  control   J5 (a) with the wire not connected fails: noticed  [36 of 64 bits wrong]
+12:56:38 PASS T2  condition J5 (b) the Pi drives, the chip reads, seed 2002  [0 of 64 bits wrong]
+12:56:39 PASS T2  condition J5 (c) open drain pulls low and releases  [0 of 128 bits wrong]
+12:56:40 PASS T2  condition J5 (d) reads 0 connected to a pin at 0, and 1 once released  [[0, 1]]
+12:56:40      T2  info      J5 released, with the pull-down of the Pi against the pull-up of the FPGA  [1]
+12:56:40 PASS T2  condition H5 (a) the chip drives, the Pi reads, seed 2001  [0 of 64 bits wrong]
+12:56:41 PASS T2  control   H5 (a) with the wire not connected fails: noticed  [36 of 64 bits wrong]
+12:56:41 PASS T2  condition H5 (b) the Pi drives, the chip reads, seed 2002  [0 of 64 bits wrong]
+12:56:42 PASS T2  condition H5 (c) open drain pulls low and releases  [0 of 128 bits wrong]
+12:56:42 PASS T2  condition H5 (d) reads 0 connected to a pin at 0, and 1 once released  [[0, 1]]
+12:56:42      T2  info      H5 released, with the pull-down of the Pi against the pull-up of the FPGA  [1]
+12:56:42 PASS T2  condition its negative control ran
+12:56:42 PASS T2  end       passed  [10 s]
+12:56:42      T3  start     T3: examples/uart against the Pi's pl011 at four rates. Negative control: the Pi at half the rate.  [limit 200 s]
+12:56:47 PASS T3  condition 9600 baud, seed 3001: 4096 bytes Pi to chip equal  [4096 arrived]
+12:56:47 PASS T3  condition 9600 baud, seed 3001: 4096 bytes chip to Pi equal  [4096 arrived]
+12:56:47 PASS T3  condition 9600 baud: no framing, parity or lost in the chip  [0 flags, lost (0, False)]
+12:56:47 PASS T3  condition 9600 baud: the error counters of the Pi's port do not move  [{}]
+12:56:47      T3  info      9600 baud, time in s  [4.7]
+12:56:48 PASS T3  condition 115200 baud, seed 3002: 4096 bytes Pi to chip equal  [4096 arrived]
+12:56:48 PASS T3  condition 115200 baud, seed 3002: 4096 bytes chip to Pi equal  [4096 arrived]
+12:56:48 PASS T3  condition 115200 baud: no framing, parity or lost in the chip  [0 flags, lost (0, False)]
+12:56:48 PASS T3  condition 115200 baud: the error counters of the Pi's port do not move  [{}]
+12:56:48      T3  info      115200 baud, time in s  [0.7]
+12:56:49 PASS T3  condition 460800 baud, seed 3003: 4096 bytes Pi to chip equal  [4096 arrived]
+12:56:49 PASS T3  condition 460800 baud, seed 3003: 4096 bytes chip to Pi equal  [4096 arrived]
+12:56:49 PASS T3  condition 460800 baud: no framing, parity or lost in the chip  [0 flags, lost (0, False)]
+12:56:49 PASS T3  condition 460800 baud: the error counters of the Pi's port do not move  [{}]
+12:56:49      T3  info      460800 baud, time in s  [0.5]
+12:56:49 PASS T3  condition 921600 baud, seed 3004: 4096 bytes Pi to chip equal  [4096 arrived]
+12:56:49 PASS T3  condition 921600 baud, seed 3004: 4096 bytes chip to Pi equal  [4096 arrived]
+12:56:49 PASS T3  condition 921600 baud: no framing, parity or lost in the chip  [0 flags, lost (0, False)]
+12:56:49 PASS T3  condition 921600 baud: the error counters of the Pi's port do not move  [{}]
+12:56:49      T3  info      921600 baud, time in s  [0.5]
+12:56:50 PASS T3  control   the Pi at 57600 and the chip at 115200 do not get the bytes: noticed  [16 and 33 bytes came]
+12:56:50 PASS T3  condition its negative control ran
+12:56:50 PASS T3  end       passed  [8 s]
+12:56:50      T4  start     T4: the I2C target of examples/i2c under the drivers lm75 (T4a) and at24 (T4b). Negative control: address 0x51.  [limit 300 s]
+12:59:02 PASS T4  condition T4a, seed 4001: 64 temperatures equal in temp1_input  [64 equal ]
+12:59:05 PASS T4  condition T4b, seeds 4002 on: 256 bytes equal by the driver and by the host, 10 times  [10 times]
+12:59:05 PASS T4  control   a read of address 0x51 fails: noticed  [[Errno 6] No such device or address]
+12:59:06 PASS T4  condition its negative control ran
+12:59:06 PASS T4  end       passed  [135 s]
+12:59:06      T5  start     T5: examples/spi_flash under spi-gpio and the stock spi-nor driver. Negative control: with the thread stopped no  [limit 150 s]
+12:59:06 PASS T5  condition spi-nor found the flash with ID ef4017  [{'jedec_id': 'ef4017', 'partname': 's25fl064k'}]
+12:59:06 PASS T5  condition the first 1,024 bytes of the MTD device equal the image of seed 5001  [10 of 10]
+12:59:06      T5  info      erase size  [4096]
+12:59:06 PASS T5  condition after the erase MTD reads 0xFF  [0 bytes are not]
+12:59:07 PASS T5  condition after the write of seed 5002 MTD reads it back
+12:59:07 PASS T5  condition and so does the host
+12:59:10 PASS T5  control   with the thread stopped the probe finds no flash: noticed  [[]]
+12:59:10 PASS T5  condition its negative control ran
+12:59:10 PASS T5  end       passed  [4 s]
+12:59:10      T6  start     T6: the 1-Wire thermometer alone, under w1-gpio and w1_therm. Negative control (not in PLAN.md): the wire  [limit 200 s]
+12:59:10 PASS T6  condition one device 28-* appears  [['28-ab8967452301']]
+13:00:31 PASS T6  condition 100 reads of w1_slave with CRC YES and 29.75 degrees  [100 of 100]
+13:00:31 PASS T6  control   with the wire released the read fails: noticed
+13:00:31 PASS T6  condition its negative control ran
+13:00:31 PASS T6  end       passed  [81 s]
+13:00:31      T7  start     T7: six stock drivers at once. First examples/linux_board/pi/check.py, then the counts of PLAN.md.  [limit 420 s]
+13:00:42      T7  info      check.py: ir-keytable is not installed: the scancodes of the live swap are read from /dev/lirc
+13:00:42      T7  info      check.py: seed=6001 bus=i2c-3 sda=GPIO14 scl=GPIO15 w1=GPIO3 slot=GPIO4
+13:00:42      T7  info      check.py: PASS  at24: 64 B write/read matched
+13:00:42      T7  info      check.py: PASS  lm75: temp=(24.5, -10.5) C, max/hyst verified
+13:00:42      T7  info      check.py: PASS  rtc-ds1307: /dev/rtc1 ticked +3 s in 3.1 s
+13:00:42      T7  info      check.py: PASS  w1_therm: 28-ab8967452301 temp=(23.25, -10.125) C, CRC YES
+13:00:42      T7  info      check.py: PASS  dht11: 55%/23C and 48%/27C matched
+13:00:42      T7  info      check.py: PASS  live-swap: to_ir=37.7 ms, to_dht11=31.7 ms, bg_i2c=117, bg_w1=1, 0 errors
+13:00:42      T7  info      check.py: SUMMARY: 6/6 passed, 0 failed
+13:00:42 PASS T7  condition examples/linux_board/pi/check.py exits 0  [exit 0]
+13:00:42 PASS T7  condition and it leaves the overlays as they were (not in PLAN.md)  [['fpgas-cam-lens']]
+13:02:04 PASS T7  condition the DS1307 advances 60 s within 2 s  [60]
+13:02:04 PASS T7  condition 100 of 100 reads of the memory are correct  [100]
+13:02:04 PASS T7  condition 100 of 100 reads of the temperature are correct  [100]
+13:02:04 PASS T7  condition 100 of 100 reads of the 1-Wire thermometer are correct  [100]
+13:02:04 PASS T7  condition of 20 reads of the DHT11 at least 18 succeed and none is wrong  [20 good, 0 failed, wrong []]
+13:02:04 PASS T7  condition no I2C or 1-Wire error in the kernel log  [[]]
+13:02:08 PASS T7  control   with H5 released the reads fail for the DHT11 only: noticed  [{'memory': True, 'temperature': True, '1-Wire': True, 'DHT11': False}]
+13:02:08 PASS T7  condition its negative control ran
+13:02:08 PASS T7  end       passed  [97 s]
+13:02:08      T8a start     T8a: DHT11 and infrared receiver replaced 10 times while Linux reads the other drivers.  [limit 240 s]
+13:02:18 PASS T8a condition after each swap the infrared driver gets the value of the host  [10 of 10]
+13:02:18 PASS T8a condition after each swap the DHT11 driver gets the value of the host  [10 of 10]
+13:02:18 PASS T8a condition no read of the memory fails or is wrong  [103 reads, bad []]
+13:02:18 PASS T8a condition no read of the temperature fails or is wrong  [207 reads, bad []]
+13:02:18 PASS T8a condition no read of the thermometer fails or is wrong  [11 reads, bad []]
+13:02:20 PASS T8a control   with H5 released no scancode arrives: noticed
+13:02:21 PASS T8a condition its negative control ran
+13:02:21 PASS T8a end       passed  [12 s]
+13:02:21      T8b start     T8b: a UART stream both ways while the I2C sensor beside it is replaced 20 times.  [limit 400 s]
+13:02:21      T8b info      TCK is about 362 kHz, so the stream runs at baud  [57600]
+13:02:24 PASS T8b condition after each of 20 replacements the new address answers and the old one does not  [20 of 20]
+13:02:24 PASS T8b condition bytes moved in both directions during every replacement  [20 of 20]
+13:02:24 PASS T8b condition seed 8002: not one UART byte from the Pi lost or wrong  [14080 sent, 14080 arrived]
+13:02:24 PASS T8b condition seed 8002: not one UART byte to the Pi lost or wrong  [13560 sent, 13560 arrived {}]
+13:02:24      T8b info      Pi to chip, bytes per second of 5760  [5752]
+13:02:24      T8b info      chip to Pi, bytes per second of 5760  [5540]
+13:02:24 PASS T8b control   with K2 released the bytes to the Pi are missed: noticed  [0 of 48 arrived]
+13:02:24 PASS T8b condition its negative control ran
+13:02:24 PASS T8b end       passed  [3 s]
+13:02:24 PASS END condition the pins and the overlays of the Pi are as before
+13:02:24 PASS -   summary   10 of 10 tests passed  [T0=pass T1=pass T2=pass T3=pass T4=pass T5=pass T6=pass T7=pass T8a=pass T8b=pass]
+log: quartet-log/20270101-125435

@@ -70,7 +70,14 @@ The real hardware run passes if and only if **all 6 checks print `PASS` (`SUMMAR
 5. `dht11`: IIO reads `(55000, 23000)` and, after >2 s cache expiry, `(48000, 27000)`.
 6. `live-swap`: while background threads continuously read `lm75`, `rtc-ds1307`, and `w1_therm` through the kernel, swapping `dht11` -> `gpio-ir` decodes NEC scancodes `0x0408` and `0x1234` via `ir-keytable`, swapping back to `dht11` reads `(42000, 29000)`, background kernel errors = 0, and chip `ERR = ERR2 = HERR = 0`.
 
+## Result on real boards
+
+On 1 January 2027, with the chip in an FPGA at 30 MHz and a Raspberry Pi 5 (kernel 6.12), on two boards: **6/6 passed** on both. Then 100 reads of each device, ten live swaps and a minute of the clock, without an error.
+The conditions, the runs and what went wrong before are in [`fpga/acorn/PLAN.md`](../../fpga/acorn/PLAN.md) (T6, T7 and T8a).
+
+The first search of the 1-Wire thermometer fails about 3 times in 1,000, because `w1-gpio` counts the time of each bit in software and an interrupt makes a bit longer. Linux searches again 10 s later, and `check.py` waits for that.
+`modprobe wire disable_irqs=1` before the overlay avoids it.
+
 ## Not checked here
 
-- No physical Raspberry Pi 5 or FPGA board was used: `pi/check.py` was only syntax- and CLI-checked, never executed against a real Linux kernel, real GPIO pull-ups/capacitance, or the JTAG/SPI host bridge.
 - Gate-level netlist (`CHIP=gates`) was not run for this folder.

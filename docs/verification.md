@@ -23,6 +23,7 @@ Three rules guided all of it:
 | Third party | Do other people read the same on the wires? | The decoders of sigrok | `verif/sigrok/judge.py --all --bad` |
 | Netlist proof | Is the final netlist the RTL, whatever its registers hold? | SAT, for every register, memory pin and output | `verif/gates/equal.py` |
 | Gates | Did synthesis and layout keep all this? | The same tests on the netlist | `verif/gates/`, `CHIP=gates` |
+| Real board | Does it work outside a simulator? | The RTL in an FPGA, and the drivers of Linux on a Raspberry Pi 5 | [`fpga/acorn`](../fpga/acorn/PLAN.md) |
 
 ## 2. The specification was attacked first
 
@@ -106,6 +107,23 @@ LIN, CAN, PS/2, SPI and I2C. At first the chip and sigrok said the same in 326. 
 a wrong length in a log, an I2C sensor that could miss a START or store an address as data after an unusual STOP, and a LIN responder that refused a slow node. Next to the second one there was a worse one, a word lost in a read from address 0.
 All of them are corrected, and the SPI sensor became fast enough for nine more recordings: today it is 352 of 373. In the other 21 the recording breaks its standard, cannot be replayed as it is, or comes from a device that had its own reasons to refuse. [Each one is explained](../verif/captures/differences.md).
 
+**A real board.** The same RTL, with both clusters, runs in an FPGA next to a Raspberry Pi 5, on two of the public boards of [fpgas.online](https://fpgas.online). The clock there is 30 MHz, because an FPGA is slower than the chip.
+[The plan](../fpga/acorn/PLAN.md) with the condition and the planted error of each test was public before the run it applies to, and [the output of every run](../fpga/acorn/results) is next to it, also of the two that failed.
+The programs of the other side are the drivers that the kernel of the Pi has for everybody:
+
+| Test | Result on each of two boards |
+|---|---|
+| Self-test, 12 stages | 12 of 12 |
+| UART, 9,600 to 921,600 baud | 4,096 bytes each way at each of four rates, none wrong |
+| SPI flash | Linux finds it by its ID `ef4017`, reads it 10 times, erases and writes it |
+| I2C thermometer and memory | 64 of 64 temperatures, and 256 bytes 10 times |
+| Six devices on four wires: memory, thermometer and clock on I2C, 1-Wire thermometer, and a humidity sensor or an infrared receiver | 100 of 100 reads of the memory and of both thermometers, 20 of 20 of the humidity sensor, and the clock advances 60 s in 60 s |
+| The humidity sensor becomes an infrared receiver and comes back, ten times, while Linux reads the others | No read failed or was wrong |
+| An I2C sensor is replaced 20 times under a UART that sends in both directions | Not one byte lost |
+
+The first runs found mistakes in our self-test and in our scripts, none in the chip. About 3 in 1,000 first searches of the 1-Wire thermometer fail, and that is Linux: it counts the time of each bit in software, and an interrupt makes a bit longer.
+Without interrupts none of 238 failed.
+
 **Never late.** The thread of a program always runs at the same speed, so the time of each path can be counted. [`quartet.timing`](../verif/timing) follows all of them and says how many clocks are left at each deadline, or gives an
 input with which the program is late. Of the 76 deadlines in the example programs, 60 are proved and 11 may be late because the program says so. The other 5 still need a note about what the other side may do. Is the tool right? 1,450 random programs ran on the
 C++ model: none that was proved was ever late, and with one clock less than the tool asks for, the tool refuses all of them. 22 broken copies of the tool are all caught.
@@ -119,8 +137,8 @@ a fault, eight are planted between it and the chip, such as two crossed address 
 
 ## 7. What is not checked
 
-- No silicon and no FPGA board: everything here is simulation and proof.
-- The devices are models. Real parts have habits that no data sheet mentions.
+- No silicon. On the FPGA the clock is 30 MHz and not 60, the host comes through JTAG and not through the pins of Tiny Tapeout, and only four wires leave the board.
+- On those four wires a real computer uses the devices that our programs imitate. The opposite, a controller of ours with a real part at the other end, has only been tried with models. Real parts have habits that no data sheet mentions.
 - The free simulators ignore the timing checks of the cells. A netlist that passes in Icarus can still have a setup violation of 0.8 ns: we tried.
 - Static timing analysis covers the inside of the chip. The multiplexer and the pads of Tiny Tapeout add a delay that nobody has measured yet in this process.
 

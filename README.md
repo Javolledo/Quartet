@@ -80,7 +80,7 @@ To write your own protocol, read [Programming the chip](sw/README.md) (threads),
 ## How it was checked
 
 The RTL and a model in C++, written by different authors from the same text, are compared in every clock: 160 million clocks in a minute, without a difference. Each function of the eFPGA comes with a proof, and another one shows that no group can disturb its neighbours.
-Each protocol talks to a device that somebody else wrote from the standard. And each of these checks is tested with errors planted on purpose. [How the chip was verified](docs/verification.md) has the
+Each protocol talks to a device that somebody else wrote from the standard. The chip also runs in an FPGA, where the stock drivers of a Raspberry Pi 5 use [six of its devices on four wires](fpga/acorn/PLAN.md#runs). And each of these checks is tested with errors planted on purpose. [How the chip was verified](docs/verification.md) has the
 details, the faults that were found, what is not checked, and how AI was used.
 
 ## Where everything is
