@@ -1,0 +1,97 @@
+# What the examples need to be proved, kept here because those sources belong to others.
+#   = file [NAME=pin ...]
+#   code | note         the note goes behind each line with this code. `code #2`: only behind the second one
+# The numbers are what the Python driver of the example writes at 60 MHz, from its slowest rate to its fastest.
+
+= can/can.s
+# a bit has 60 to 2849 clocks: bit - 16, 5.5 bits - 33, 7 bits + 23, 6.5 bits - 70
+ld r0, [BITS8] | r0 = 480..22792
+# after a loop with `bndue` the deadline is due, and these only move it on
+waitt r0 #1 | may be late
+waitt r0 #3 | may be late
+ld r0, [BITS1] | r0 = 44..2833
+ld r0, [BITS5] | r0 = 297..15636
+ld r0, [BITS7] | r0 = 443..19966
+ld r0, [BITS6] | r0 = 320..18448
+
+= i2c/controller.s
+ld r1, [A] | r1 = 8..260
+ld r2, [B] | r2 = 28..2483
+ld r3, [C] | r3 = 8..233
+ld r4, [PAUSE] | r4 = 36..288
+# `stretch` starts the time again when SCL is high: it is due there, and the time of SCL high counts from that clock
+waitt r3 | may be late
+
+= onewire/onewire.s
+ld r1, [SETTLE] | r1 = 360
+
+= linux_board/ds18b20.s
+ld r1, [PRES_WAIT] | r1 = 1800
+
+= uart_messages/uart_messages.s
+# its comment says it: the deadline is due there, and this only moves it on
+waitt r2 | may be late
+
+= lin/commander.s BUS=uio0
+# the rates of the standard, 1 to 20 kbit/s
+ld r0, [HALF] | r0 = 1500..30000
+# after the wait for an edge has given up, it is due
+waitt r0 #5 | may be late
+
+= lin/responder.s BUS=uio0
+ld r0, [HALF] | r0 = 1500..30000
+
+= ps2/host.s DATA=uio0 CLK=uio1
+ld r1, [FILTER] | r1 = 120
+ld r1, [INHIBIT] | r1 = 7200
+ld r1, [SETUP] | r1 = 360
+
+= ps2/keyboard.s DATA=uio0 CLK=uio1
+ld r1, [SETUP] | r1 = 900
+ld r1, [LOW] | r1 = 2400
+ld r1, [LOOK] | r1 = 300
+ld r1, [HIGH] | r1 = 1200
+ld r1, [ANSWER] | r1 = 6000
+ld r1, [SAMPLE] | r1 = 480
+ld r1, [REST] | r1 = 1020
+
+= spi_tap/trigger.s
+ld r3, PAIR.7 | r3 = 38..32765
+ld r3, PAIR.8 | r3 = 12..32767
+jr r6 | to later..later+7
+
+= usb/usb.s
+ld r7, [T_TURN] | r7 = 150
+# "only the wait counts": the answer may go later than this. How much later is not checked here
+waitt r7 | may be late
+jr r1 | to set_address, set_config, clear_halt, set_halt, set_idle, set_protocol
+
+= usb_full/answer.s
+jr r0 | to end, acked, arm, setup
+
+# One deadline of the line unit: the next word is there before the one that is going out ends. At 96 kHz, the fastest rate, the
+# shortest word of 8 half bits has 39 clocks, that of 24 has 117 and that of 32 has 156: see the table in spdif_tx.v.
+# TXE cannot come before a write to TXD, and it was found just before, so it is 0 there.
+= spdif/spdif_tx.s
+st r2, LU.TXD | LU.TXE is 0
+st r0, LU.TXD | LU.TXE is 0
+st r1, LU.TXD | LU.TXE is 0
+waite LU.TXE #2 | LU.TXE every 39
+waite LU.TXE #3 | LU.TXE every 117
+waite LU.TXE #4 | LU.TXE every 156
+waite LU.TXE #5 | LU.TXE every 39
+waite LU.TXE #6 | LU.TXE every 117
+st r2, LU.TXD #2 | within 155 of LU.TXE
+st r2, LU.TXD #3 | within 155 of LU.TXE
+st r0, LU.TXD | within 38 of LU.TXE
+st r1, LU.TXD | within 116 of LU.TXE
+
+= standby/uart_tx.s
+# the start of the next slot, of 11 x 520 clocks: the other thread writes it in the first ones of a slot
+ld r3, [r2+NEXT] | r3 = now - -5720..100
+# "a slot that starts now or next": the first wait can find its time passed
+waitt r0 #1 | may be late
+
+= standby/uart_tx_v2.s
+ld r3, [r2+NEXT] | r3 = now - -5720..100
+waitt r0 #1 | may be late

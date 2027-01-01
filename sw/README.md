@@ -112,6 +112,14 @@ Change one protocol while others run: `new = board.copy()`, `new.drop_thread(0)`
 On a MicroPython host copy `quartet/__init__.py isa.py link.py board.py`; give `thread()` the loaded `--json`
 dictionary.
 
+## Never late
+
+`python -m quartet.timing program.s` follows every path and gives the clocks left at each timed action and `waitt`: proved, can be late (with an example), needs an assumption, or not proved. Exit code 0: nothing is
+open. Options: `-D`, `--pin`, `--paths`.
+
+Assumptions go next to the instruction, and the report repeats them: `;@ r0 = 8..260`, `;@ r3 = now - 0..50`, `;@ wait ..90`, `;@ turns 8`, `;@ to a, b`, `;@ LU.TXE every 39`, `;@ LU.TXE is 0`, `;@ may be late`.
+`;@ within 38 of LU.TXE` is checked. Examples: `verif/timing/examples.txt`.
+
 ## Watch out
 
 - Registers and memory start unknown: set what you read.

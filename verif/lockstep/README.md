@@ -20,4 +20,4 @@ The second command should fail. Set REDUCE=exact to find the shortest failing pr
 
 A mutation run checks a clean control, then activates one RTL edit at a time in a copy. See build/changes.tsv and build/mutations.tsv. Extra unused SRAM reads can escape detection.
 
-The test deliberately abandons undefined_CFG seeds when the fabric is enabled during configuration. That happened in 316 of 102,125 earlier seeds. Simulation cannot check physical timing or prove every input.
+The test deliberately abandons undefined_CFG seeds when the fabric is enabled during configuration. That happened in 671 of the 150,250 seeds of the longest run. Simulation cannot check physical timing or prove every input.

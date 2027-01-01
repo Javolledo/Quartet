@@ -19,6 +19,7 @@ Three rules guided all of it:
 | eFPGA proof | Do these 39 words do the same as this Verilog? | SAT, for every input | `python -m quartet.fabric x.v --prove --spoil` |
 | Isolation proof | Can a protocol disturb its neighbours? | SAT, for every program and configuration | `verif/isolation/run.sh` |
 | Protocols | Does a real device understand the chip? | Device models written from the standards | `verif/bench/run.py examples/spi` |
+| Time | Can a program be late for its own deadline? | Every path of the program, and the C++ model against the answer | `python -m quartet.timing x.s` |
 | Third party | Do other people read the same on the wires? | The decoders of sigrok | `verif/sigrok/judge.py --all --bad` |
 | Netlist proof | Is the final netlist the RTL, whatever its registers hold? | SAT, for every register, memory pin and output | `verif/gates/equal.py` |
 | Gates | Did synthesis and layout keep all this? | The same tests on the netlist | `verif/gates/`, `CHIP=gates` |
@@ -49,7 +50,7 @@ When they differ, one of the two is wrong or the text can be read in two ways. A
 | A thread that read its own program counter saw the next one | Model | The counter moved before the access |
 | The second of two writes of the host was served two clocks later than the model expected | The text | It did not say when the next request may start. Now it does |
 
-One minute on a laptop compares 160 million clocks. One hour on a desktop computer compared 9,500 million, from 102,125 random programs on chips of one and two clusters, without a difference. The random programs reach every branch of the RTL (300 of 300), 201 of 204 lines and 1,463 of 1,463 functional cases (each instruction with each result of its
+One minute on a laptop compares 160 million clocks. Three hours on a desktop computer compared 17,991 million, from 150,250 random programs on chips of one and two clusters, without a difference. (671 of them stop early: they turn on an eFPGA in the middle of its configuration, and the specification does not say what it does then.) The random programs reach every branch of the RTL (300 of 300), 201 of 204 lines and 1,463 of 1,463 functional cases (each instruction with each result of its
 flags, each pair of actions on the same pin in the same clock, and so on).
 
 **Is it able to see an error?** A script makes 278 copies of the RTL with one change each: an inverted condition, an exchanged operand, a missing term. The comparison catches 277. The last one
@@ -97,10 +98,17 @@ They run on the C++ model, which is fast, and the first and the last kind also o
 **A third party.** We wrote both ends of these wires. So the decoders of [sigrok](https://sigrok.org), written by other people for real logic analysers, read the same wires, and their list has to be exactly the
 one of the test: the same bytes, in the same order, and nothing else. A run with one wrong bit has to be noticed, for every protocol.
 
+**A real Linux kernel.** In [`verif/linux`](../verif/linux) the other end of the wires is not a model of a computer but the kernel itself, with the drivers that it has for everybody. It finds the USB port of the chip and makes
+`/dev/ttyACM0`, finds the keyboard and reads its keys, and reaches the Ethernet port with its own ARP and `ping`. The chip and the wires are still simulated.
+
 **Real devices.** The sigrok project publishes 1,018 recordings of real devices, made with logic analysers. [`verif/captures`](../verif/captures) plays into the pins those that a chip can understand by listening: 364, of UART, DMX512,
 LIN, CAN, PS/2, SPI and I2C. At first the chip and sigrok said the same in 326. Eleven of the other 38 showed five faults of our programs that no device model had found: an SPI sensor that mixed two address bits when the clock was slow,
 a wrong length in a log, an I2C sensor that could miss a START or store an address as data after an unusual STOP, and a LIN responder that refused a slow node. Next to the second one there was a worse one, a word lost in a read from address 0.
 All of them are corrected, and the SPI sensor became fast enough for nine more recordings: today it is 352 of 373. In the other 21 the recording breaks its standard, cannot be replayed as it is, or comes from a device that had its own reasons to refuse. [Each one is explained](../verif/captures/differences.md).
+
+**Never late.** The thread of a program always runs at the same speed, so the time of each path can be counted. [`quartet.timing`](../verif/timing) follows all of them and says how many clocks are left at each deadline, or gives an
+input with which the program is late. Of the 76 deadlines in the example programs, 60 are proved and 11 may be late because the program says so. The other 5 still need a note about what the other side may do. Is the tool right? 1,450 random programs ran on the
+C++ model: none that was proved was ever late, and with one clock less than the tool asks for, the tool refuses all of them. 22 broken copies of the tool are all caught.
 
 **An assumption that hid mistakes.** At first a transfer of the host took 7 clocks on the model. On the wire it takes 360 at 8 MHz. Every test passed. With the true time seven of them failed: two promised more Ethernet
 frames per second than the host can fetch, and the others needed a host that answers at once. The model now takes the same time as the pins, and one test measures it.
@@ -131,6 +139,9 @@ So that no model confirms its own mistakes, the work crosses from one to another
 | Model in C++, lockstep, test bench | GPT-6.3 Astra | The RTL, planted errors |
 | Devices: UART, LIN, I2C, 1-Wire, PS/2 | Gemini 4 Neon | Claude Opus 5.6 |
 | Devices: SPI, JTAG, SWD, CAN, USB, 10BASE-T | GPT-6.3 Astra | Gemini 4 Neon. USB and 10BASE-T only in part |
+| Device: SpaceWire | Gemini 4 Neon | Claude Sonnet 5.6 and Opus 5.6 |
+| Linux kernel at the other end | Gemini 4 Neon | Claude Opus 5.6 |
+| Analysis of the time of a program | Claude Opus 5.6 | The C++ model, and another session with other random programs |
 | Compiler of the eFPGA | Claude Opus 5.6, GPT-6.3 Astra | A proof for each result |
 | Isolation proof | Claude Opus 5.6 | 22 broken copies, and every assumption shown to be needed |
 | Structure, recovery and netlist proofs | Claude Opus 5.6 | 17, 17 and 200 broken copies |
