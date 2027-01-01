@@ -139,6 +139,9 @@ so a guard in the FPGA lets only read orders through. It is [proved](../fpga/aco
 The first runs found mistakes in our self-test and in our scripts, none in the chip. About 3 in 1,000 first searches of the 1-Wire thermometer fail, and that is Linux: it counts the time of each bit in software, and an interrupt makes a bit longer.
 Without interrupts none of 238 failed.
 
+**A real Ethernet PHY: one test of five failed.** On an Arty A7-35T, also of fpgas.online, the chip wrote by MDIO what a DP83848J offers over the cable, and the network adapter of a Raspberry Pi at the other end saw exactly that in 8 of 8 rounds.
+The run has failed all the same, because one condition was not met: for the way back, the pause bit that the chip read from the PHY is not the one that Linux gives for its own adapter. [The result](../fpga/arty/RESULT.md) has the log, and what we know of the cause.
+
 **Never late.** The thread of a program always runs at the same speed, so the time of each path can be counted. [`quartet.timing`](../verif/timing) follows all of them and says how many clocks are left at each deadline, or gives an
 input with which the program is late. Nearly all the deadlines depend on values that the host writes, such as the length of a bit, so the tool needs their range in [a note](../verif/timing/examples.txt). With the notes, 61 of the 77 deadlines of the examples are proved, 11 may be late on purpose and 5 are open. Without them only one is proved,
 and nothing checks yet that the driver stays within the ranges. Is the tool right? 1,450 random programs ran on the

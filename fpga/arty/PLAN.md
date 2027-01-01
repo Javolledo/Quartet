@@ -4,6 +4,8 @@ Written on 1 January 2027, before the first load on the board. A result that doe
 and is reported as one. A condition changes only by a new commit of this file that says why, before the run it applies
 to.
 
+**It has run once, on 1 January 2027, and failed:** [the result](RESULT.md). Nothing else in this file has changed since.
+
 **Changed on 1 January 2027, still before the first load,** after an independent review of the scripts:
 
 | Where | Before | Now | Why |
