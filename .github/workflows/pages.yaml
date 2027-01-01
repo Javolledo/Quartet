@@ -1,0 +1,64 @@
+# https://javolledo.github.io/Quartet/ : the chip in a web page, and under layout/ the 3D view of its last official layout.
+# The viewer job of gds.yaml puts its own page there. So this one also runs after it, and keeps both.
+name: pages
+
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [gds]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+
+permissions:
+  actions: read           # the files of the last layout
+  contents: read
+  id-token: write
+  pages: write
+
+jobs:
+  pages:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          version: '2026-12-31'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Python packages
+        run: python -m venv .venv && .venv/bin/pip install -r test/requirements.txt
+      - name: Make the page
+        run: web/build.sh
+      - name: Add the 3D view of the last layout, if there is one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="$(gh run list --workflow gds --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          [ -n "$run" ] || { echo "no layout yet"; exit 0; }
+          gh run download "$run" --name tt_submission --dir build/layout
+          mkdir -p web/build/layout
+          cp build/layout/*.oas web/build/layout/tinytapeout.oas
+          pdk="$(jq -r .PDK build/layout/pdk.json)"
+          cat > web/build/layout/index.html <<END
+          <!DOCTYPE html>
+          <html lang="en"><meta charset="utf-8"><title>Quartet: layout</title>
+          <script>location.href = "https://gds-viewer.tinytapeout.com/?pdk=$pdk&model=" + encodeURIComponent(new URL("tinytapeout.oas", location.href))</script>
+          </html>
+          END
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/build
+      - id: deploy
+        uses: actions/deploy-pages@v5

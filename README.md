@@ -5,7 +5,7 @@ program in Verilog. It is made for the 8x4 tile of [Tiny Tapeout](https://tinyta
 
 ![The chip in a web page: an LED strip has been replaced with Ethernet, and the other three protocols did not notice](docs/web.png)
 
-**Try it without a chip.** [A web page](web) runs it in your browser: change a program or the Verilog of an eFPGA, and the wires change. In this picture Ethernet has just replaced an LED strip.
+**[Try it without a chip](https://javolledo.github.io/Quartet/).** [A web page](web) runs it in your browser: change a program or the Verilog of an eFPGA, and the wires change. In this picture Ethernet has just replaced an LED strip.
 The shaded time is the load, 1.11 ms, and the page has compared every pin of the other three protocols with a second chip that got no load. `web/build.sh --serve` makes the page and shows it.
 
 ![Block diagram](docs/architecture.svg)
