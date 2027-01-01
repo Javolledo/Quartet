@@ -1,0 +1,30 @@
+/dts-v1/;
+/plugin/;
+
+// The SPI flash of examples/spi_flash on the four wires, as an spi-gpio bus with the stock spi-nor driver (PLAN.md, T5).
+// Build on the Pi: dtc -@ -I dts -O dtb -o quartet-spi.dtbo quartet-spi-overlay.dts
+/ {
+   compatible = "brcm,bcm2712";
+
+   fragment@0 {
+      target-path = "/";
+      __overlay__ {
+         spi-quartet {
+            compatible = "spi-gpio";
+            #address-cells = <1>;
+            #size-cells = <0>;
+            sck-gpios = <&gpio 3 0>;      // J5
+            mosi-gpios = <&gpio 14 0>;    // J2
+            miso-gpios = <&gpio 15 0>;    // K2
+            cs-gpios = <&gpio 4 1>;       // H5, active low
+            num-chipselects = <1>;
+
+            flash@0 {
+               compatible = "jedec,spi-nor";
+               reg = <0>;
+               spi-max-frequency = <500000>;
+            };
+         };
+      };
+   };
+};

@@ -1,0 +1,28 @@
+# SQRL Acorn CLE-215+ (xc7a200tfbg484-3). Sources of every ball: PLAN.md, section "Pins".
+set_property PACKAGE_PIN J19 [get_ports clk200_p_i]
+set_property PACKAGE_PIN H19 [get_ports clk200_n_i]
+set_property IOSTANDARD DIFF_SSTL15 [get_ports clk200_p_i]
+set_property IOSTANDARD DIFF_SSTL15 [get_ports clk200_n_i]
+
+# P2 connector to the Pi: J2 (GPIO14), K2 (GPIO15), J5 (GPIO3), H5 (GPIO4)
+set_property PACKAGE_PIN J2 [get_ports {pi_io[0]}]
+set_property PACKAGE_PIN K2 [get_ports {pi_io[1]}]
+set_property PACKAGE_PIN J5 [get_ports {pi_io[2]}]
+set_property PACKAGE_PIN H5 [get_ports {pi_io[3]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {pi_io[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {pi_io[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {pi_io[2]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {pi_io[3]}]
+set_property PULLTYPE PULLUP [get_ports {pi_io[0]}]
+set_property PULLTYPE PULLUP [get_ports {pi_io[1]}]
+set_property PULLTYPE PULLUP [get_ports {pi_io[2]}]
+set_property PULLTYPE PULLUP [get_ports {pi_io[3]}]
+
+set_property PACKAGE_PIN G3 [get_ports {led_o[0]}]
+set_property PACKAGE_PIN H3 [get_ports {led_o[1]}]
+set_property PACKAGE_PIN G4 [get_ports {led_o[2]}]
+set_property PACKAGE_PIN H4 [get_ports {led_o[3]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_o[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_o[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_o[2]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_o[3]}]
