@@ -1,0 +1,255 @@
+"""The chip and the four wires of the dry run. It answers the JTAG scans that acorn.Card makes, keeps a memory, and
+does of the programs only what the host and the drivers can see: rings of the UART, registers, a flash image.
+
+It runs no program. The chip itself is checked by fpga/acorn/sim and by the test bench."""
+import acorn
+import board as lb
+import spi_flash
+from acorn import C_OD, C_ON, C_SEL, GPIO, PINS, REG_W, STATUS, USER1, USER2, WIRES
+from quartet import isa
+from rig import CHIP_INPUTS
+from uart import RX_HEAD, RX_RING, RX_SIZE, RX_TAIL, TX_HEAD, TX_RING, TX_SIZE, TX_TAIL
+
+LEVEL, ENABLE = isa.PIN_LEVEL, isa.PIN_ENABLE
+HZ = 30_000_000
+SCAN_S = 0.0003                                 # a guess: the round trip to OpenOCD, besides the bits
+TCK_HZ = 600_000                                # a guess, T0 measures it
+
+
+class Wires:
+    """Level of each Pi wire from what drives it. pi(gpio) says how the Pi holds it: (level or None, pull)."""
+
+    def __init__(self, chip, pi):
+        self.chip, self.pi, self.fights = chip, pi, []
+
+    def pin_of(self, wire):
+        """The pin of the chip behind a wire, or None."""
+        n, control = WIRES.index(wire), self.chip.control
+        on = control >> C_ON + n & 1 or self.chip.fault("no-release")
+        return PINS[control >> C_SEL + 5 * n & 31] if on else None
+
+    def chip_side(self, wire):
+        """The level that the chip drives onto the wire, or None."""
+        pin = self.pin_of(wire)
+        if pin is None or pin in CHIP_INPUTS:
+            return None
+        word = self.chip.pin_words.get(pin, 0)
+        level = int(bool(word & LEVEL))
+        if pin.startswith("uio"):
+            open_drain = word >> isa.PIN_ENABLE_SHIFT & 3 == 3
+            if not (not level if open_drain else word & ENABLE):
+                return None
+            level = 0 if open_drain else level
+        if self.chip.control >> C_OD + WIRES.index(wire) & 1 and level:
+            return None
+        return level
+
+    def level(self, wire):
+        gpio = GPIO[wire]
+        chip = self.chip_side(wire)
+        driven, _ = self.pi(gpio)
+        if chip is not None and driven is not None:
+            self.fights.append("%s: the chip and GPIO%d both drive" % (wire, gpio))
+        if self.chip.fault("stuck-wire") and wire == "H5":
+            return 0
+        if chip is not None or driven is not None:
+            return chip if chip is not None else driven
+        return 1                                # the pull-up of the FPGA, also against the pull-down of the Pi
+
+    def check(self):
+        for wire in WIRES:
+            self.level(wire)
+
+
+class FakeChip:
+    def __init__(self, world):
+        self.world, self.fault = world, world.fault
+        self.memory, self.pin_words = {}, {}
+        self.control, self.loaded = 0, False
+        self.sum, self.kinds = 0, ()
+        self.wires = Wires(self, world.pi_side)
+        self.to_chip, self.budget = bytearray(), [0.0, 0.0]
+        self.remote = []                        # scancodes on their way
+
+    # -- JTAG ---------------------------------------------------------------------------
+    def scan(self, ir, data, bits):
+        self.world.scans += 1
+        self.world.bits += bits
+        self.world.advance(SCAN_S + bits / (60_000 if self.fault("slow-jtag") and self.kind("target") else TCK_HZ))
+        if not self.loaded:
+            return 0
+        if ir == USER2:
+            answer = self.status()
+            if data >> REG_W - 1 & 1:
+                self.control = data & (1 << 61) - 1
+                if self.control & 1:
+                    self.reset()
+                self.wires.check()
+            return answer
+        assert ir == USER1
+        return acorn.spi_to_scan(self.host(acorn.scan_to_spi(data, bits // 8)))
+
+    def status(self):
+        values = {"magic": acorn.MAGIC, "clk_div": 40, "control": self.control,
+                  "uio": sum(self.uio_in(n) << n for n in range(8)),
+                  "uo": sum(int(bool(self.pin_words.get("uo%d" % n, 0) & LEVEL)) << n for n in range(8))}
+        return sum(value << STATUS[name][0] for name, value in values.items())
+
+    def host(self, data):
+        words = [data[i] << 8 | data[i + 1] for i in range(0, len(data), 2)]
+        command, rest = words[0], words[1:]
+        cluster, address = command >> 12 & 7, command & 0xFFF
+        if command & 0x8000:
+            for i, word in enumerate(rest):
+                self.write(cluster, address + i, word)
+            return bytes(len(data))
+        answer = [0, 0] + [self.read(cluster, address + i) for i in range(len(rest) - 1)]
+        return b"".join(word.to_bytes(2, "big") for word in answer)
+
+    # -- memory and registers ---------------------------------------------------------------
+    def reset(self):
+        self.pin_words, self.kinds, self.to_chip = {}, (), bytearray()
+        for c in (0, 1):
+            self.memory[c, isa.sys_address("RUN")] = 0
+
+    def get(self, cluster, address):
+        return self.memory.get((cluster, address), 0)
+
+    def put(self, cluster, address, word):
+        self.memory[cluster, address] = word & 0xFFFF
+
+    def read(self, cluster, address):
+        ticks = int(self.world.t * (HZ - (1_000_000 if self.fault("slow-clock") else 0)))
+        if cluster == isa.CHIP:
+            fixed = {isa.CHIP_ID: isa.ID_VALUE, isa.CHIP_SIZE: 0x0102, isa.CHIP_SUM: self.sum, isa.CHIP_HERR: 0}
+            return fixed.get(address, 0)
+        if address == isa.sys_address("TIMEL"):
+            return ticks & 0xFFFF
+        if address == isa.sys_address("TIMEH"):
+            return ticks >> 16 & 0xFFFF
+        if address == isa.sys_address("PINS"):
+            return self.sys_pins()
+        value = self.get(cluster, address)
+        if self.fault("wrong-bit") and cluster == 1 and address == isa.data_address(0, 700):
+            value ^= 4
+        return value
+
+    def write(self, cluster, address, word):
+        if cluster == isa.CHIP and address == isa.CHIP_SUM:
+            self.sum = word
+            return
+        self.sum = self.sum + word & 0xFFFF
+        if cluster == isa.CHIP:
+            if isa.CHIP_PIN0 <= address < isa.CHIP_PIN0 + len(isa.DRIVE_PINS):
+                self.pin_words[isa.DRIVE_PINS[address - isa.CHIP_PIN0]] = word
+                self.wires.check()
+            return
+        if address in (isa.sys_address("ERR"), isa.sys_address("ERR2")):
+            word = self.get(cluster, address) & ~word       # write 1 to clear
+        self.put(cluster, address, word)
+        if "ir" in self.kinds and cluster == lb.SLOT_CLUSTER and address == isa.data_address(lb.SLOT_THREAD, lb.NEC_GO):
+            self.send_infrared(word)
+
+    # -- pins -------------------------------------------------------------------------------------
+    def wired(self, pin):
+        return next((wire for wire in WIRES if self.wires.pin_of(wire) == pin), None)
+
+    def uio_in(self, n):
+        pin = "uio%d" % n
+        word = self.pin_words.get(pin, 0)
+        open_drain = word >> isa.PIN_ENABLE_SHIFT & 3 == 3
+        if (not word & LEVEL) if open_drain else word & ENABLE:
+            return 0 if open_drain else int(bool(word & LEVEL))
+        wire = self.wired(pin)
+        return self.wires.level(wire) if wire else 1
+
+    def sys_pins(self):
+        value = sum(self.uio_in(n) << n for n in range(8))
+        for i, name in enumerate(isa.READ_PINS[8:13]):
+            wire = self.wired(name)
+            value |= (self.wires.level(wire) if wire else 0) << 8 + i
+        return value
+
+    def connected(self, **pins):
+        """Whether each wire named is on its pin: connected(J2="ui3")."""
+        return all(self.wires.pin_of(wire) == pin for wire, pin in pins.items())
+
+    # -- what the programs do ------------------------------------------------------------------------
+    def kind(self, name):
+        return next((k for k in self.kinds if k.split(":")[0] == name), None)
+
+    def loaded_board(self, kinds):
+        """After a load through the host port: these programs run. Their pins drive as after the load."""
+        before, self.kinds = self.kinds, kinds
+        if self.kind("uart") and not any(k.startswith("uart") for k in before):
+            self.pin_words["uio0"] = ENABLE | LEVEL
+        self.wires.check()
+
+    def advance(self, seconds):
+        """The serial line moves its bytes at its own pace."""
+        uart = self.kind("uart")
+        if not uart:
+            self.budget = [0.0, 0.0]
+            return
+        baud = int(uart.split(":")[1])
+        tail, head = self.get(0, TX_TAIL), self.get(0, TX_HEAD)
+        queued = [head - tail & 0xFFFF, len(self.to_chip)]
+        for way in (0, 1):
+            self.budget[way] = min(self.budget[way] + seconds * baud / 10, queued[way])
+        for _ in range(int(self.budget[0])):
+            word = self.get(0, TX_RING + tail % TX_SIZE)
+            tail = tail + 1 & 0xFFFF
+            if self.connected(K2="uio0"):
+                self.world.from_chip(word >> 1 & 0xFF, baud)
+        self.put(0, TX_TAIL, tail)
+        count = int(self.budget[1])
+        for byte in self.to_chip[:count]:
+            if not self.connected(J2="ui3"):
+                continue
+            head = self.get(0, RX_HEAD)
+            if head - self.get(0, RX_TAIL) & 0xFFFF >= RX_SIZE:
+                self.put(0, 4, self.get(0, 4) + 1)                  # LOST
+                continue
+            self.put(0, RX_RING + head % RX_SIZE, byte | 0x100)     # the stop bit above the data
+            self.put(0, RX_HEAD, head + 1)
+        del self.to_chip[:count]
+        self.budget = [self.budget[0] % 1, self.budget[1] % 1]
+
+    def registers(self, address):
+        """The 256 registers of the I2C target at this address, or None if nobody answers."""
+        target = self.kind("target")
+        if not target or not self.connected(H5="uio2", J5="uio3"):
+            return None
+        old = int(target.split(":")[1]) ^ 7
+        if address != int(target.split(":")[1]) and not (self.fault("old-sensor") and address == old):
+            return None
+        thread = 2 if self.kind("uart") else 0
+        base = isa.data_address(thread, 128)
+        return b"".join(self.get(0, base + i).to_bytes(2, "big") for i in range(128))
+
+    def set_register(self, address, register, value):
+        thread = 2 if self.kind("uart") else 0
+        at = isa.data_address(thread, 128 + register // 2)
+        word = self.get(0, at)
+        self.put(0, at, word & 0xFF00 | value if register & 1 else word & 0x00FF | value << 8)
+
+    def flash_answers(self):
+        stopped = not self.get(0, isa.sys_address("RUN")) & 1
+        if stopped and not self.fault("flash-alive"):
+            return False
+        return bool(self.kind("flash")) and self.connected(J5="ui3", J2="ui4", H5="ui5", K2="uio0")
+
+    def flash(self):
+        base = isa.data_address(0, spi_flash.IMAGE)
+        return bytes(byte for i in range(512) for byte in spi_flash.unpair(self.get(0, base + i)))
+
+    def set_flash(self, data):
+        for i in range(0, len(data), 2):
+            self.put(0, isa.data_address(0, spi_flash.IMAGE) + i // 2, spi_flash.pair(data[i], data[i + 1]))
+
+    def send_infrared(self, sequence):
+        page = isa.data_address(lb.SLOT_THREAD)
+        address, command = (self.get(lb.SLOT_CLUSTER, page + at) & 0xFF for at in (lb.NEC_ADDR, lb.NEC_CMD))
+        if self.connected(H5="uio3"):
+            self.remote.append(address << 8 | command)
+        self.put(lb.SLOT_CLUSTER, page + lb.NEC_DONE, sequence)

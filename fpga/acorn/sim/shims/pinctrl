@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in of test_cli: only notes what was asked.
+echo "pinctrl $*" >> "$SHIM_LOG"

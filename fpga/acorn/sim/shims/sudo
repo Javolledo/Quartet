@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in of test_cli: no root is needed here.
+exec "$@"

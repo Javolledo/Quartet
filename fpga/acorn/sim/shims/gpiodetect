@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in of test_cli: what a free Acorn board of welland prints.
+echo "gpiochip15 [pinctrl-rp1] (54 lines)"

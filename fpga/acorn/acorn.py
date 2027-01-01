@@ -188,8 +188,9 @@ def header_gpio_chip():
 class OpenOcd:
     """An OpenOCD that stays up, spoken to over its Tcl port: scan() is irscan and drscan."""
 
-    def __init__(self, port=6666, command=("sudo", "openocd"), adapter=None):
-        """adapter: the lines of OpenOCD that choose another adapter, for the test against the simulation."""
+    def __init__(self, port=6666, command=("sudo", "openocd"), adapter=None, group=None):
+        """adapter: the lines of OpenOCD that choose another adapter, for the test against the simulation.
+        group=0: its own process group, so that Ctrl-C reaches this program first and it can still release the wires."""
         self.on_pi = adapter is None
         if adapter is None:
             chip = header_gpio_chip()
@@ -203,8 +204,16 @@ class OpenOcd:
         for line in setup:
             arguments += ["-c", line]
         self.log = tempfile.NamedTemporaryFile(prefix="openocd-", suffix=".log", delete=False)
-        self.process = subprocess.Popen(arguments, stdout=self.log, stderr=subprocess.STDOUT)
-        self.ir = None
+        self.process = subprocess.Popen(arguments, stdout=self.log, stderr=subprocess.STDOUT, process_group=group)
+        self.ir, self.answers, self.owed = None, bytearray(), 0
+        try:
+            self._connect(port)
+        except BaseException:                       # also Ctrl-C: nothing else would end an OpenOCD of group 0
+            self.process.kill()
+            self.process.wait(timeout=10)
+            raise
+
+    def _connect(self, port):
         for _ in range(100):                        # until it answers: a forwarded port accepts before that
             try:
                 self.socket = socket.create_connection(("127.0.0.1", port), timeout=600)
@@ -218,23 +227,32 @@ class OpenOcd:
                 if self.process.poll() is not None:
                     raise RuntimeError("openocd ended with status %d, see %s"
                                        % (self.process.returncode, self.log.name)) from None
+                self.answers, self.owed = bytearray(), 0
                 time.sleep(0.1)
         else:
-            self.process.terminate()
             raise RuntimeError("openocd does not open its Tcl port, see %s" % self.log.name)
 
     def command(self, text):
+        """The answer to this command. Ctrl-C may have cut off the reading of an earlier one: its answer is still to
+        come, and is thrown away."""
         self.socket.sendall(text.encode() + b"\x1a")
-        answer = bytearray()
-        while not answer.endswith(b"\x1a"):
-            piece = self.socket.recv(65536)
-            if not piece:
-                raise RuntimeError("openocd closed the connection")
-            answer += piece
-        return answer[:-1].decode().strip()
+        self.owed += 1
+        while self.owed:
+            end = self.answers.find(b"\x1a")
+            if end < 0:
+                piece = self.socket.recv(65536)
+                if not piece:
+                    raise RuntimeError("openocd closed the connection")
+                self.answers += piece
+                continue
+            answer = bytes(self.answers[:end])
+            del self.answers[:end + 1]
+            self.owed -= 1
+        return answer.decode().strip()
 
     def scan(self, ir, data, bits):
         if ir != self.ir:
+            self.ir = None                          # unknown if Ctrl-C cuts the next command off
             self.command("irscan xc7.tap 0x%x" % ir)
             self.ir = ir
         answer = self.command("drscan xc7.tap %d 0x%x" % (bits, data))

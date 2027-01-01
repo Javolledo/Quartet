@@ -1,6 +1,7 @@
 """Simulation of top.sv with Icarus and cocotb. Usage: .venv/bin/python -B fpga/acorn/sim/run.py [test ...]
 
-OPENOCD=1 adds test_openocd, which needs the image of Dockerfile.openocd. STAGES chooses those of test_selftest."""
+OPENOCD=1 adds test_openocd and test_cli, which need the image of Dockerfile.openocd. STAGES chooses those of
+test_selftest and of test_cli."""
 import os
 import sys
 from pathlib import Path

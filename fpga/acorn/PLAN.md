@@ -4,6 +4,17 @@ Written on 1 January 2027, before the first load on a board. A result that does 
 and is reported as one. A condition changes only by a new commit of this file that says why, before the run it applies
 to.
 
+**Changed on 1 January 2027, still before the first load**, when the scripts of [`pi/`](pi) were written and tried on a
+fake board:
+
+| Test | Before | Now | Why |
+|---|---|---|---|
+| T2 (d) | a released wire reads 0 with the pull-down of the Pi | the wire of a pin that pulls low reads 1 as soon as it is released | The pull-up of the FPGA (10 to 37 kΩ, data sheet DS181) is stronger than the pull-down of the Pi: the old condition could not be met, and did not tell a released wire from one that the chip drives high |
+| T5 | the ID of the flash in the kernel log | the ID that the driver gives in sysfs | `spi-nor` prints it only with dynamic debug, which the kernel of these Pis does not have |
+| T7 | `check.py` as it is | the same through `pi/check_at_hz.py` | It builds the programs for 60 MHz. This chip runs at 30 |
+| T8b | 115200 baud | the fastest usual rate that the measured JTAG can feed | A byte costs 32 bits of JTAG, which here is the only way to the host port and is slower than the SPI port of the chip |
+| T6, T8a, T8b | no negative control | one each | |
+
 ## What is loaded
 
 The frozen RTL of `src/`, unchanged, with two clusters, behind [`top.sv`](top.sv). Built by
@@ -72,8 +83,8 @@ that takes a `quartet.link.Link` gets one from `acorn:link`, with `QUARTET_WIRES
 
 ## Tests
 
-"New program" means a program for the chip that is not one of `examples/` as it is today. T2 to T5 and T8b also need a
-script for the Pi that is not written yet.
+"New program" means a program for the chip that is not one of `examples/` as it is today. Each test also has a
+script for the Pi. All of them are in [`pi/`](pi): `run.py` runs T0 to T8b in order and keeps the log.
 
 | Test | New program |
 |---|---|
@@ -106,7 +117,8 @@ For each wire, with `pinctrl` on the Pi and `SYS.PINS` and the pin words on the 
 (a) the chip drives 64 bits of seed 2001 from a `uo` pin, the Pi reads them;
 (b) the Pi drives 64 bits of seed 2002, the chip reads them on a `ui` pin;
 (c) an open-drain `uio` pin pulls low and releases 64 times;
-(d) wire released: with the Pi's pull-down it reads 0 and with its pull-up 1. On GPIO3 both read 1.
+(d) an open-drain pin at 0 and the Pi's pull-up: 0 with the wire connected, 1 once it is released. The level with the
+Pi's pull-down is recorded.
 **Pass:** no bit wrong. **Negative control:** (a) with the wire not connected must fail.
 
 ### T3: UART with `pl011` (`/dev/ttyAMA0`)
@@ -134,7 +146,7 @@ counters of the Pi's port do not move.
 
 `J5=ui3` (SCK), `J2=ui4` (MOSI), `H5=ui5` (select), `K2=uio0` (MISO), UART unbound, overlay
 [`quartet-spi-overlay.dts`](quartet-spi-overlay.dts). Image: 1,024 bytes of seed 5001.
-**Pass:** the kernel log shows the flash found by `spi-nor` with ID `ef 40 17`; the first 1,024 bytes of the MTD device
+**Pass:** `spi-nor` finds the flash and gives the ID `ef4017` in sysfs (`jedec_id`); the first 1,024 bytes of the MTD device
 equal the image 10 times; after an erase and a write of 1,024 bytes of seed 5002 through MTD, MTD and the host read
 them back.
 **Negative control:** with the thread stopped (`RUN` = 0) the probe must not find the flash.
@@ -145,11 +157,14 @@ out.
 
 Part of T7, run alone first: `J5=uio2`, `sudo dtoverlay w1-gpio gpiopin=3`.
 **Pass:** one device `28-*` appears; 100 reads of `w1_slave` all with `crc=.. YES` and the temperature that the host set.
+**Negative control:** with the wire released the read must fail.
 
 ### T7: six stock drivers at once
 
 UART unbound. `QUARTET_WIRES="J2=uio0,K2=uio1,J5=uio2,H5=uio3"` and
-`sudo -E python3 examples/linux_board/pi/check.py --link acorn:link --seed 6001`.
+`examples/linux_board/pi/check.py --link acorn:link --seed 6001`, started by `pi/check_at_hz.py`, which builds its programs
+for the clock of the card, takes only the devices that appear after its start, and reads the infrared codes from
+`/dev/lirc` if the Pi has no `ir-keytable`. Then the counts below, with the same programs and drivers.
 I2C on GPIO14/15 (`at24`, `lm75`, `rtc-ds1307`), 1-Wire on GPIO3 (`w1_therm`), on GPIO4 a DHT11 (`dht11`).
 **Pass:** the script exits 0, and: 100 of 100 reads of the memory, the temperature and the 1-Wire thermometer are
 correct; the clock of the DS1307 advances 60 s ± 2 s in 60 s; of 20 reads of the DHT11 at least 18 succeed and none
@@ -160,11 +175,12 @@ gives a wrong value; no I2C or 1-Wire error in the kernel log.
 
 - T8a: the swap of T7 (DHT11 to infrared receiver and back, `gpio-ir`), 10 times, while a loop reads memory, temperature
   and thermometer. Seed 8001. **Pass:** no read of the other drivers fails or is wrong; after each swap the new driver
-  gets the value that the host set.
-- T8b: `examples/uart` on `J2`, `K2` with a continuous stream in both directions at 115200 baud (`pl011`), while the I2C
-  sensor on `H5`, `J5` is replaced 20 times between addresses 0x2B and 0x2C. One program does both, because only one
-  can hold JTAG. Seed 8002. **Pass:** not one UART byte lost or wrong; after each replacement the new address answers
-  and the old one does not.
+  gets the value that the host set. **Negative control:** with wire H5 released no infrared code arrives.
+- T8b: `examples/uart` on `J2`, `K2` with a stream in both directions (`pl011`), while the I2C sensor on `H5`, `J5` is
+  replaced 20 times between addresses 0x2B and 0x2C. One program does both, because only one can hold JTAG. The rate is
+  the fastest of 115200, 57600, 38400, 19200 and 9600 baud that is at most a fifth of the TCK measured just before, and
+  the bytes per second of each direction are recorded. Seed 8002. **Pass:** not one UART byte lost or wrong; after each replacement the new address answers
+  and the old one does not. **Negative control:** with wire K2 released the bytes to the Pi must be missed.
 
 ### Not planned
 
@@ -176,7 +192,8 @@ gives a wrong value; no I2C or 1-Wire error in the kernel log.
 Passed: the host port at three TCK rates; the wires released after configuration; `examples/uart` and the I2C sensor
 together over the four wires; a replacement of the sensor under a UART stream; stages `host`, `registers` and
 `deadline` of the self-test; and, with `OPENOCD=1`, a real OpenOCD 0.12 that drives the same simulation through
-`acorn.py` (adapter `remote_bitbang`).
+`acorn.py` (adapter `remote_bitbang`), also through `acorn.link()` and the command line. The scripts of [`pi/`](pi) ran
+on a fake Pi, where each of 25 planted faults fails its test and an error at any step leaves the Pi as it was.
 
 **Not checked:** the other stages of the self-test in this simulation, the virtual pins among them (stage `pins` was
-not run to its end); `acorn.link()` and the command line of `acorn.py`; the driver `linuxgpiod`; anything on a board.
+not run to its end); the driver `linuxgpiod`; anything on a board.

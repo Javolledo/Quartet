@@ -6,7 +6,11 @@ TCK_NS is its period. Every test has the seed that moves the phase of TCK agains
 import os
 import random
 import socket
+import subprocess
+import sys
+import tempfile
 import threading
+from pathlib import Path
 
 import cocotb
 from cocotb.task import bridge, resume
@@ -311,6 +315,25 @@ async def test_selftest(dut):
     assert not wrong, wrong
 
 
+async def bitbang(dut, server, deaf=False):
+    """The TAP of the simulation behind the remote_bitbang adapter of one OpenOCD, until it leaves. deaf: an error on
+    purpose, TDO is always 0."""
+    connection, _ = server.accept()
+    running = True
+    while running:
+        for char in connection.recv(4096).decode() or "Q":
+            if char in "01234567":
+                level = int(char)
+                dut.tck.value, dut.tms.value, dut.tdi.value = level >> 2, level >> 1 & 1, level & 1
+                await delay(500)
+            elif char == "R":
+                connection.sendall(b"1" if str(dut.tdo.value) == "1" and not deaf else b"0")
+            elif char == "Q":
+                running = False
+                break
+    connection.close()
+
+
 @cocotb.test(skip=not os.getenv("OPENOCD"))
 async def test_openocd(dut):
     """The way of the Pi with a real OpenOCD (image quartet-openocd:1, see Dockerfile.openocd): acorn.OpenOcd and
@@ -347,20 +370,85 @@ async def test_openocd(dut):
 
     thread = threading.Thread(target=pi, daemon=True)
     thread.start()
-    connection, _ = server.accept()
-    running = True
-    while running:
-        for char in connection.recv(4096).decode() or "Q":
-            if char in "01234567":
-                level = int(char)
-                dut.tck.value, dut.tms.value, dut.tdi.value = level >> 2, level >> 1 & 1, level & 1
-                await delay(500)
-            elif char == "R":
-                connection.sendall(b"1" if str(dut.tdo.value) == "1" else b"0")
-            elif char == "Q":
-                running = False
-                break
-    connection.close()
-    server.close()
+    await bitbang(dut, server)
     thread.join(60)
     assert seen and not failed, failed
+    server.close()
+
+
+ACORN = Path(acorn.__file__).resolve().parent
+LINK = """import acorn
+link = acorn.link()
+print("ID 0x%04X" % link.read_word(7, 0))
+"""
+WORDS = """import random
+from quartet import isa
+from rpi import Pi
+card, close = Pi().open_card()
+card.scan.__self__.socket.settimeout(3000)          # the simulation takes minutes for what the Pi does in a second
+rng = random.Random(100)
+words = [rng.randrange(0x10000) for _ in range(1024)]
+try:
+    card.link.write(0, isa.data_address(0), words)
+    back = card.link.read(0, isa.data_address(0), 1024)
+    print("%d of 1024 words of seed 100 equal" % sum(a == b for a, b in zip(words, back)))
+finally:
+    close()
+"""
+
+
+@cocotb.test(skip=not os.getenv("OPENOCD"))
+async def test_cli(dut):
+    """The command line of acorn.py, acorn.link() and the card of fpga/acorn/pi/rpi.py, each as a process of its own,
+    unchanged. shims/ stands for sudo, gpiodetect, pinctrl and openocd; the openocd there reaches the TAP of the
+    simulation. Negative control: with TDO dead `acorn.py id` fails. STAGES chooses the stages of the self-test, host alone without it. OPENOCD=1 runs it."""
+    await settle()
+    for n in range(4):
+        set_wire(dut.bus, n, pull=1)
+    await delay(500)
+    server = socket.create_server(("127.0.0.1", 0))
+    server.settimeout(120)
+    root = ACORN.parents[1]
+    with tempfile.TemporaryDirectory() as folder:
+        notes = Path(folder, "shims.log")
+        env = dict(os.environ, SHIM_LOG=str(notes), BITBANG_PORT=str(server.getsockname()[1]),
+                   PATH=str(Path(__file__).resolve().parent / "shims") + os.pathsep + os.environ["PATH"],
+                   PYTHONPATH=os.pathsep.join(map(str, (root / "sw", root / "sw/demo_board", ACORN, ACORN / "pi"))))
+
+        async def run(*argv, deaf=False, **extra):
+            result = []
+
+            def process():
+                result.append(subprocess.run([sys.executable, "-B", *argv], env=dict(env, **extra), cwd=folder,
+                                             capture_output=True, text=True, timeout=3000))
+
+            thread = threading.Thread(target=process, daemon=True)
+            thread.start()
+            await bitbang(dut, server, deaf)
+            thread.join(60)
+            assert result and bool(result[0].returncode) == deaf, result and (result[0].stdout, result[0].stderr)
+            said = (result[0].stderr.strip().splitlines() or [""])[-1] if deaf else result[0].stdout.strip()
+            dut._log.info("%s: %s", " ".join(argv)[-60:], said)
+            return said
+
+        def control(text):
+            return int(text.split("control ")[1], 16)
+
+        command = str(ACORN / "acorn.py")
+        text = await run(command, "id")
+        assert text.startswith("clock 30000000 Hz, chip ID 0x5112, SIZE 0x0102, control "), text     # wires may be left
+        assert "ID 0x5112" in await run("-c", LINK, QUARTET_WIRES="K2=uo0,J2=ui3")
+        wired = control(await run(command, "id")) >> acorn.C_ON & 15
+        assert wired == 0b0011, "QUARTET_WIRES connected %s" % bin(wired)          # J2 is bit 0, K2 bit 1
+        stages = os.getenv("STAGES", "host").split()
+        text = await run(command, "selftest", *stages)
+        assert "FAIL" not in text, text
+        assert control(await run(command, "id")) >> acorn.C_ON & 15 == 0, "selftest leaves a wire connected"
+        assert "1024 of 1024 words of seed 100 equal" in await run("-c", WORDS)
+        said = await run(command, "id", deaf=True)
+        assert "openocd" in said or "bitstream" in said, said
+        seen = notes.read_text().splitlines()
+        for line in ("adapter gpio tck 11 -chip 15", "adapter gpio tms 8 -chip 15", "adapter gpio tdi 10 -chip 15",
+                     "adapter gpio tdo 9 -chip 15", "pinctrl set 8 ip pd", "pinctrl set 11 ip pd"):
+            assert line in seen, (line, seen)
+    server.close()

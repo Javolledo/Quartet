@@ -1,0 +1,42 @@
+# The tests of PLAN.md, on the Pi
+
+`run.py` runs T0 to T8b of [`../PLAN.md`](../PLAN.md), with their negative controls, and writes `run.jsonl` and
+`run.txt`. It needs Python 3.11 and the standard library. Nothing has run on a Pi or on a card.
+
+## Start
+
+```sh
+.venv/bin/python -B fpga/acorn/pi/pack.py quartet-acorn.tar.gz      # here, with sw/requirements.txt
+tar -xzf quartet-acorn.tar.gz && cd quartet-acorn                   # on the Pi
+sudo python3 fpga/acorn/pi/run.py --bit ../quartet-acorn-d40-s3.bit
+```
+
+Keep the folder `quartet-log/`. Before any change, `run.py` stops if a tool is missing, if `ttyAMA0` is taken, or if
+somebody else seems to be on the board. T0, T1 and T2 run first; later ones can be run alone (`run.py --bit FILE T4`).
+Afterwards: Reset on the board page.
+
+The pack brings `words.json`, the eFPGA words: the Pi has no Yosys and no python-sat.
+
+## Time
+
+Guesses, from the waits in the scripts and an assumed JTAG speed. T0 2 min, T1 1, T2 10 s, T3 30 s, T4 2.5 min,
+T5 20 s, T6 1.5 min, T7 2.5 min, T8a 1 min, T8b 1 min: about 13 minutes. Each test has its own limit (`LIMIT`).
+
+One difference with the plan: `openFPGALoader --device` names the GPIO chip, instead of a link to `gpiochip0`.
+
+## Without a board
+
+| Command | Shows |
+|---|---|
+| `.venv/bin/python -B fpga/acorn/pi/dry.py` | all tests pass on a fake Pi, and each fault of `fake.FAULTS` fails its test |
+| `... dry.py --sweep 1` | after an error or a Ctrl-C at every change, the Pi is as before |
+| `python3 fpga/acorn/pi/linux_check.py` (Linux) | the parts of `rpi.py` that need no hardware |
+| `OPENOCD=1 .venv/bin/python -B fpga/acorn/sim/run.py test_cli` | `acorn.py id` and `selftest host`, `acorn.link()` and 1,024 words, with a real OpenOCD on the simulation of `top.sv` |
+| `.venv/bin/python -B verif/bench/run.py fpga/acorn/sim/at30` | the programs of T7 built for 30 MHz work with models of the drivers; with `BUILT_HZ=60000000` they fail |
+
+The fake runs no program of the chip. Its times, its TCK (600 kHz) and its pull resistors are assumptions.
+
+## Only the board can tell
+
+TCK from OpenOCD on a Pi 5, and with it the time of T1 and the rate of T8b. The whole self-test at 30 MHz (here only
+`host` went through OpenOCD). All of `rpi.py` that needs hardware: the counters of the serial port, I2C, MTD, `/dev/lirc`.
