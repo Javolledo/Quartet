@@ -1,4 +1,4 @@
-# Quartet reference model for specification 1.0
+# Quartet reference model for specification 1.1
 
 This is a two-state C++17 model with no RTL, SPI, pad delay, metastability, assembler or eFPGA compiler dependency.
 

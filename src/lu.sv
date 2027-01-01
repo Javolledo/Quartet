@@ -48,7 +48,7 @@ module lu #(
    logic [SYNC_W-1:0]     sync_pat;
    logic [WORD_W-1:0]     psel;
    logic [CRC_W-1:0]      poly, seed;
-   logic                  txd_we, crcl_we, rxd_read, cfg_lost_word;
+   logic                  txd_we, crcl_we, rxd_read, cfg_lost_word, div_we;
    logic [N_CFG-1:0]      fab_cfg_we;
    logic [WORD_W-1:0]     cfg_data;
 
@@ -160,6 +160,7 @@ module lu #(
       .crc_i(crc),
       .txd_we_o(txd_we),
       .crcl_we_o(crcl_we),
+      .div_we_o(div_we),
       .rxd_read_o(rxd_read),
       .cfg_lost_word_o(cfg_lost_word),
       .ctrl_o(ctrl),
@@ -185,6 +186,7 @@ module lu #(
       .align_i(ctrl_align),
       .txsync_i(ctrl_txsync),
       .div_i(div_cfg),
+      .div_we_i(div_we),
       .mid_i(mid),
       .cnt_rx_clk_i(cnt_rx_clk),
       .rx_end_i(rx_end),
@@ -212,6 +214,7 @@ module lu #(
       .align_i(ctrl_align),
       .rxnb_i(ctrl_rxnb),
       .div_i(div_cfg),
+      .div_we_i(div_we),
       .mid_i(mid),
       .sync_i(sync_pat),
       .restart_i(fab_restart),

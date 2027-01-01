@@ -25,6 +25,7 @@ module lu_regs #(
    // decoded bus strobes
    output logic                  txd_we_o,
    output logic                  crcl_we_o,
+   output logic                  div_we_o,         // a write to DIV is taken: both bit timers start from 0
    output logic                  rxd_read_o,
    output logic                  cfg_lost_word_o,  // back-to-back configuration write was dropped
    // configuration and control outputs
@@ -89,6 +90,7 @@ module lu_regs #(
 
    assign txd_we_o        = we_i && (addr_i == quartet_pkg::LU_TXD);
    assign crcl_we_o       = we_i && (addr_i == quartet_pkg::LU_CRCL);
+   assign div_we_o        = we_div_next;
    assign rxd_read_o      = re_i && (addr_i == quartet_pkg::LU_RXD);
    assign is_cfg_addr     = is_reg_cfg || is_fab_cfg;
    assign cfg_accept      = we_i && is_cfg_addr && !cfg_busy_q;

@@ -223,6 +223,15 @@ Script generate(unsigned seed) {
         s.back().delay=rnd()%37;
         s.back().extra=(rnd.x>>12)%9;
         if(i%11==0)s.back().cut=1+rnd()%15;
+        if(i%16==5) {
+            // A word each way, then a new DIV, shorter or longer than the time gone by.
+            const int unit=base+0x400+256*(rnd()%2);
+            wr(unit+5,{W(0x83|(rnd()&0x1f04)),W(16+rnd()%240)});
+            wr(unit+1,{15});wr(unit,{W(rnd())});
+            const unsigned span=rnd()%2?16:256;
+            wr(unit+6,{W(1+rnd()%span)});
+            s.back().delay=rnd()%512;
+        }
     }
     for(int c=0;c<NC;c++) {
         wr(c*4096+0x600,{0});wr(c*4096+0x800,{0x80e0,0x41ff});

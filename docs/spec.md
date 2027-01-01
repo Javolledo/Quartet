@@ -1,6 +1,6 @@
 # Specification
 
-Version 1.0, 31 December 2026. **Frozen.** Section 10 was closed the same day, with the study of the eFPGA. Every change gets a new version and a line in section 15.
+Version 1.1, 1 January 2027. Frozen since 1.0, 31 December 2026: every change gets a new version and a line in section 15.
 
 This is the contract between the people and agents who write the hardware, the reference model, the assembler, the protocols
 and the tests. Each one works from this text and from the port lists in [`src/`](../src), without asking the others. If two of
@@ -215,7 +215,7 @@ Registers of the whole chip, at the host address of cluster 7:
 
 | Offset | Name | Host | Content |
 |---|---|---|---|
-| `0x000` | `ID` | R | `0x5110`: the low byte is the version of this text |
+| `0x000` | `ID` | R | `0x5111`: the low byte is the version of this text |
 | `0x001` | `SIZE` | R | 3:0 `N_CLUSTER`. 11:4 `N_LUT` |
 | `0x002` | `SUM` | RW | A write sets it. Every other data word of a write is added to it when it is served, whatever its address. Checks a load, because the configuration cannot be read back |
 | `0x003` | `HERR` | R, W1C | 0: a word of the host was lost, or the data of a read came too late (section 12) |
@@ -256,7 +256,7 @@ Offsets from the base of the unit:
 | 3 | `RXS` | R | Receive shift register as it is now. It goes on moving with each new bit, also after `RXF` |
 | 4 | `STAT` | R | 0 sending. 1 buffer full. 2 looking for the start pattern. 3 the word in `RXD` has not been read. 5:4 the outputs `ev` now. 11:8 bits received of the next word. 15:12 bits of the word in `RXD` minus one |
 | 5 | `CTRL` | W | 0 `TXEN`. 1 `RXEN`. 2 `MSB` first. 3 `HUNT`. 4 `CRCSYNC`. 5 `CRCINV`. 6 `ALIGN`. 7 `FABEN`. 11:8 `RXNB`, bits per received word minus one. 12 `TXSYNC` |
-| 6 | `DIV` | W | 11:0 clocks per bit |
+| 6 | `DIV` | W | 11:0 clocks per bit. A write that is taken also starts both bit timers from 0 |
 | 6 | `CAP` | R | `TIME[15:0]` of the last clock in which `EV0` was raised |
 | 7 | `SYNC` | W | 7:0 start pattern. Bit 0 travels first, or bit 7 with `MSB` |
 | 8 | `PSEL` | W | Input of the eFPGA pins 0 to 3, four bits each: 0 to 12 the input pins, 13 and 14 the lines 2 and 3 of the other line unit one clock later, 15 constant 0 |
@@ -309,12 +309,13 @@ Transmit
   else if tact:              tc = tx_end ? 0 : tc + 1
                              if tx_end and not tx_stall:  if tcnt == 0: tact = 0,  raise ERR2[4 + u] if tmore
                                                           else: tcnt = tcnt - 1,  tpos = MSB ? tpos - 1 : tpos + 1
+  if a write to DIV is taken:  tc = 0
   if not tact and not load:  tag = TXC.tag
   then, a write to TXD:      if TXEN:  tbuf = word, tctl = TXC, tfull = 1
                              if not TXEN, or tfull and not load and not flush:  raise ERR2[2 + u]
 
 Receive
-  rc = (restart or rx_end) ? 0 : rc + 1,  ron = RXEN
+  rc = (restart or rx_end or a write to DIV is taken) ? 0 : rc + 1,  ron = RXEN
   new  = not rx_valid ? rsh : (MSB or hunt) ? {rsh[14:0], rx_bit} : rsh with rx_bit in position rcnt
   n    = rcnt + rx_valid                                   bits of this word, with the one of this clock
   done = ron and not flush and not hunt and ((rx_valid and rcnt == size) or (rx_cut and n > 0))
@@ -343,6 +344,9 @@ and `DIV - 1` wraps, so `DIV` = 0 is 4096 clocks.
 
 - **Configuration registers.** `DIV`, `MID`, `SYNC`, `PSEL`, `POLY`, `SEED` and `CFG` of a line unit take one word every two clocks. A write to one of them in
   the clock right after one that was taken is lost and raises `ERR2[2 + u]`. One thread alone never writes that fast.
+- **`DIV` starts the bit timers.** In the clock in which `DIV` has its new value, `rc` and `tc` are 0. In the clock of the write everything else goes on with
+  the old `DIV`. So a bit that is being sent or received starts its time again, and no timer is left above the new `DIV`, counting to 4096. A write that is
+  lost does not touch the timers.
 - **Size of a received word.** It is the `RXNB` that `CTRL` had at the first bit of the word. After `RXF` a thread has the time of one bit to change it.
 - **`rx_cut`** ends a word early: with the bit of this clock if `rx_valid`, without it if not. Without any bit it does nothing. The short word can come one bit after the
   full one before it. A thread that needs longer than that to read `RXD` loses one of them, and only `ERR2[u]` tells.
@@ -512,3 +516,4 @@ and line. Definitions from outside (`-D`, `--pin`) replace those of the source.
 |---|---|
 | 0.1 | First draft |
 | 1.0 | After three independent reviews and the first assembler. **Threads:** `stale`, `ror4`, `cmp` without sign, all four `v e` legal, zero extension written down. **Bus:** writes to system registers do not need it, program memory has its own port. **Groups:** a line only reaches pins of its group. **Registers:** the host clears `FLAGS`, `PC0`–`PC3`. **Line unit:** words always in the low bits, `MID`, `TXSYNC`, `MORE`, `CAP`, `rx_cut`, `rx_last`, size of a word taken at its first bit, eight new bits before a start pattern, CRC with the last bit, exact error flags, eFPGA outputs at 0 while it is off. **Pins:** level and enable in the write of `PINn`. **Host:** a new command cancels what waits, timing of clock and select. **Reset:** inputs without reset |
+| 1.1 | **Line unit:** a write to `DIV` starts both bit timers from 0. Before, a timer above the new `DIV` counted to 4096 once, and the unit was deaf for up to 68 µs |

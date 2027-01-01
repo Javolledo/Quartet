@@ -80,8 +80,7 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0",), h
                  page + TEC, page + REC, page + P_LIST, lists, lists + len(good), lists + len(good + damaged), ONES,
                  0x8000 | STRICT | 1]
     data = dict.fromkeys(range(256), 0)         # the whole page, because the host reads slots that were not filled up
-    # The bit timer may be past the new DIV, and then it first counts to its end, 4096 clocks.
-    data.update({GROUPS: 2 + 4096 // (11 * bit), HEAD: ring[0], TAIL: ring[-1]})
+    data.update({GROUPS: 2, HEAD: ring[0], TAIL: ring[-1]})
     data.update(enumerate(constants, CONSTANTS))
     data.update(enumerate(good + damaged + delimiter, P_LISTS))
     data[KIND] = K_RECEIVER

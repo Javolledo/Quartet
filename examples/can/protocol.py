@@ -55,7 +55,7 @@ class Rig:
         if len(self.pins) > 1:
             self.chip.spawn(self.transceiver())
         await self.chip.load(self.board, {self.thread: assemble_file(can.HERE / "can.s")})
-        await delay(4096 * 1000 / 60 + 40 * self.bit)       # until it takes part
+        await delay(40 * self.bit)       # until it takes part
         return self
 
     async def __aexit__(self, *error):
@@ -357,8 +357,10 @@ async def first_edge(wire):
 
 
 @cocotb.test(**MODEL_ONLY)
-async def bus_off(dut):
-    """Every frame is spoiled until the chip leaves the bus. It stays silent, and comes back when the host says so."""
+@cocotb.parametrize(phase=range(0, 60, 12))
+async def bus_off(dut, phase):
+    """Every frame is spoiled until the chip leaves the bus. It stays silent, and comes back when the host says so, in any
+    clock of a bit. What the unit noted before must not disturb the first frame."""
     async with Rig(dut) as rig:
         saboteur, wire = rig.chip.wire(rig.pins[0], 3), rig.chip.wire(rig.pins[0])
         frame = Frame(0x355, bytes((0xA5, 0x5A)))
@@ -378,6 +380,7 @@ async def bus_off(dut):
         await delay(400 * rig.bit)
         assert not moved.done(), "the chip still moves the bus"
         rig.chip.spawn(rig.nodes[0].receive())
+        await delay(phase * 1000 / 60)
         await rig.host("recover")
         start = get_sim_time("ns")
         await moved

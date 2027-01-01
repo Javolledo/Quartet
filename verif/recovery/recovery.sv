@@ -117,6 +117,7 @@ module recover_rx (
    input logic              clk,
    input logic              hunt_old, align, restart, rx_bit, rx_valid, rxd_read,
    input logic [11:0]       div, mid,
+   input logic              div_we,
    input logic [7:0]        sync
 );
    logic [5:0]              step_q = '0;
@@ -134,7 +135,8 @@ module recover_rx (
 
    lu_rx u_rx (
       .clk(clk), .rst_n(1'b1), .rxen_i(on), .msb_i(msb), .hunt_cfg_i(!on && (step_q == '0) && hunt_old), .align_i(align),
-      .rxnb_i(rxnb), .div_i(div), .mid_i(mid), .sync_i(sync), .restart_i(restart && !on), .rx_bit_i(rx_bit), .rx_valid_i(on ? valid : rx_valid),
+      .rxnb_i(rxnb), .div_i(div), .div_we_i(div_we), .mid_i(mid), .sync_i(sync),
+      .restart_i(restart && !on), .rx_bit_i(rx_bit), .rx_valid_i(on ? valid : rx_valid),
       .rx_cut_i(1'b0), .rxd_read_i(rxd_read), .cnt_rx_clk_o(unused_rc), .rx_mid_o(unused_mid), .rx_end_o(unused_end), .rx_hunt_o(hunting),
       .rx_last_o(unused_last), .rsh_o(unused_rsh), .cnt_rx_bit_o(unused_rcnt), .rxd_o(unused_rxd), .rlen_o(unused_rlen),
       .rfull_o(unused_full), .raise_rxf_o(done), .overrun_o(unused_over)
@@ -155,7 +157,7 @@ endmodule
 // counts: the word that waits only if there is one, and the word that leaves only if there is one. For ever: it is an induction.
 module recover_tx (
    input logic              clk,
-   input logic              we, msb, align, txsync, rx_end, restart, stall, txen,
+   input logic              we, div_we, msb, align, txsync, rx_end, restart, stall, txen,
    input logic [15:0]       wdata, crc_half,
    input quartet_pkg::txc_t txc,
    input logic [11:0]       div, mid, rx_clk
@@ -173,7 +175,7 @@ module recover_tx (
    for (genvar k = 0; k < 2; k++) begin : g_copy
       lu_tx u_tx (
          .clk(clk), .rst_n(1'b1), .txd_we_i(we), .wdata_i(wdata), .txc_i(txc), .txen_i(on), .msb_i(msb), .align_i(align),
-         .txsync_i(txsync), .div_i(div), .mid_i(mid), .cnt_rx_clk_i(rx_clk), .rx_end_i(rx_end), .restart_i(restart),
+         .txsync_i(txsync), .div_i(div), .div_we_i(div_we), .mid_i(mid), .cnt_rx_clk_i(rx_clk), .rx_end_i(rx_end), .restart_i(restart),
          .tx_stall_i(stall), .crc_half_i(crc_half), .tx_bit_o(tx_bit[k]), .tx_end_o(tx_end[k]), .tx_half_o(tx_half[k]),
          .tx_act_o(tx_act[k]), .tag_o(tag[k]), .tfull_o(full[k]), .tctl_half_o(half[k]), .raise_txe_o(txe[k]),
          .lost_word_o(lost[k]), .underrun_o(under[k]),

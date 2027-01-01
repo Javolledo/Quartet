@@ -82,7 +82,7 @@ quiet:  ld    r0, LU.STAT
 
 ; The deadline is after the second bit of the intermission. A dominant level before is an overload flag.
 gap:    st    r3, LU.TXC            ; the tags while nothing is sent
-        teste LU.EV0                ; the acknowledge was one
+        teste LU.EV0 | LU.RXF | LU.TXE      ; the acknowledge was one. And words from before bus-off
         ld    r2, [P_LIST]
         waite LU.EV1, to
         bnz   overload

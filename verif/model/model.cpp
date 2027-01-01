@@ -165,7 +165,8 @@ void update_unit(Unit &u, W y, Write w, unsigned i, Effects &fx, W time, unsigne
         break;
     case 1: u.txc=v&2047; break;
     case 5: u.ctrl=v&8191; break;
-    case 6: u.div=v&4095; break;
+    // A taken write starts both timers. This clock ran with the old DIV.
+    case 6: u.div=v&4095; u.tc=u.rc=0; break;
     case 7: u.sync=v&255; break;
     case 8: u.psel=v; break;
     case 11: u.poly=(u.poly&0xffff0000u)|v; break;
@@ -505,7 +506,7 @@ q_output Cycle::run() {
         if (in.cluster==7) {
             unsigned a=in.address;
             if (!in.write) switch(a) {
-            case 0: out.data=0x5110; break;
+            case 0: out.data=0x5111; break;
             case 1: out.data=(m.luts<<4)|m.clusters; break;
             case 2: out.data=m.sum; break;
             case 3: out.data=m.herr; break;

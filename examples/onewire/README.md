@@ -1,6 +1,6 @@
 # 1-Wire
 
-Controller, standard and overdrive. One thread, one line unit: 7 LUTs, 64 program words, 207 data words.
+Controller, standard and overdrive. One thread, one line unit: 7 LUTs, 67 program words, 207 data words.
 
 Pins: `pins=(bus,)`, one uio with its pull-up. Settings: `hz`, `threads`, `unit`, `group`, `cluster`, `microseconds`.
 Give `OneWire` the same thread and `hz`.

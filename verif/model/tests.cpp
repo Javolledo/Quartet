@@ -189,7 +189,7 @@ static void matrix() {
 }
 static void bus() {
     Rig b(2);
-    EQ(b.step(rd(0,7)).data,0x5110); EQ(b.step(rd(1,7)).data,0x102);
+    EQ(b.step(rd(0,7)).data,0x5111); EQ(b.step(rd(1,7)).data,0x102);
     b.step(wr(2,0xffff,7)); b.step(wr(0x800,0xb180));
     EQ(b.step(rd(2,7)).data,0xb17f);
     b.step(wr(0,0xaffe)); EQ(b.step(rd(0)).data,0xaffe);
@@ -555,6 +555,144 @@ static void api() {
     EQ(p.ticks,1); q_reset(m); EQ(p.ticks,0);
     q_destroy(m);
 }
+// A taken write to DIV starts rc and tc of its unit from 0 (section 9).
+static void bit_timers() {
+    // Idle unit. The count is above, below or equal to the new DIV.
+    Rig i;
+    i.step(wr(0x406,100)); EQ(i.u.rc,0);
+    i.until(41); EQ(i.u.rc,40);
+    i.step(wr(0x406,10)); EQ(i.u.rc,0); EQ(i.u.tc,0); EQ(i.u.div,10);
+    i.until(51); EQ(i.u.rc,9); i.step(); EQ(i.u.rc,0); // wraps after 10 clocks
+    i.step(); i.step(); EQ(i.u.rc,2);
+    i.step(wr(0x406,100)); EQ(i.u.rc,0);
+    i.step(); i.step(); EQ(i.u.rc,2);
+    EQ(i.step(rd(0x406)).data,0); EQ(i.u.rc,3); // offset 6 reads CAP
+    i.step(wr(0x40f,3)); EQ(i.u.rc,4);
+    i.step(); i.step(wr(0x406,100)); EQ(i.u.rc,0); // the same value counts
+
+    // A word of two bits. The write does not move it, its bit starts again.
+    Rig a;
+    a.step(wr(0x406,8)); a.step(wr(0x405,1)); a.step(wr(0x401,1)); a.step(wr(0x400,2));
+    a.step(); EQ(a.u.tact,1); EQ(a.u.tc,0);
+    for (int k=0;k<5;k++) a.step();
+    EQ(a.u.tc,5);
+    a.step(wr(0x406,4)); EQ(a.u.tc,0); EQ(a.u.rc,0); EQ(a.u.tact,1); EQ(a.u.tcnt,1);
+    a.step(); a.step(); a.step(); EQ(a.u.tc,3); EQ(a.u.tcnt,1);
+    a.step(); EQ(a.u.tc,0); EQ(a.u.tcnt,0); EQ(a.u.tpos,1);
+    for (int k=0;k<3;k++) a.step();
+    EQ(a.u.tact,1); a.step(); EQ(a.u.tact,0);
+
+    // The bit ends by the old DIV in the clock of the write, not by the new one.
+    for (bool longer:{true,false}) {
+        Rig b;
+        Probe p;
+        b.attach(0,0,Probe::tick,&p);
+        W was=longer?4:8, now=longer?8:4;
+        b.step(wr(0x40f,3)); b.step(wr(0x405,1)); b.step(wr(0x406,was)); // c0, c1, c2
+        b.step(wr(0x401,1)); b.step(wr(0x400,2)); b.step(); // loaded in c5
+        b.step(); b.step(); b.step(); EQ(b.u.tc,3); EQ(b.u.rc,6%was);
+        b.step(wr(0x406,now)); // c9: tc is 3, rc is 6 modulo the old DIV
+        EQ((p.inputs>>5)&1,was==4); EQ((p.inputs>>8)&1,0); EQ((p.inputs>>6)&1,0);
+        EQ(b.u.tcnt,was==4?0:1); EQ(b.u.tc,0); EQ(b.u.rc,0);
+        b.step(); EQ((p.inputs>>6)&1,1); EQ((p.inputs>>9)&1,0); EQ(b.u.rc,1);
+        b.step(); b.step(); EQ((p.inputs>>8)&1,0);
+        b.step(); EQ((p.inputs>>8)&1,1); EQ(b.u.rc,4%now); // MID: three clocks after rc = 0
+    }
+
+    // The last bit ends in the clock of the write, with MORE and no next word.
+    Rig m;
+    m.step(wr(0x406,4)); m.step(wr(0x405,1)); m.step();
+    m.step(wr(0x401,0x400)); m.step(wr(0x400,1));
+    m.step(); m.step(); m.step(); m.step(); EQ(m.u.tc,3); EQ(m.u.tact,1);
+    m.step(wr(0x406,9)); EQ(m.u.tact,0); EQ(m.a.err2,16); EQ(m.u.tc,0); EQ(m.u.rc,0);
+
+    // The next word is loaded in the clock of the write. Its bit has the new DIV.
+    Rig l;
+    l.step(wr(0x406,4)); l.step(wr(0x405,1)); l.step(); l.step(wr(0x401,0)); l.step(wr(0x400,1));
+    l.step(); l.step(wr(0x400,0)); EQ(l.u.tfull,1); // loaded in c5
+    l.step(); l.step(); EQ(l.u.tc,3); l.a.flags=0;
+    l.step(wr(0x406,6)); // c9: rc is 0, not at its end
+    EQ(l.u.tact,1); EQ(l.u.tfull,0); EQ(l.u.tsh,0); EQ(l.u.tc,0); EQ(l.u.rc,0); EQ(l.a.flags,0x100);
+    for (int k=0;k<5;k++) l.step();
+    EQ(l.u.tact,1); EQ(l.u.tc,5); l.step(); EQ(l.u.tact,0); EQ(l.a.err2,0);
+
+    // restart in the clock of the write. With ALIGN the word is dropped as well.
+    for (bool align:{false,true}) {
+        Rig x;
+        Probe p;
+        x.attach(0,0,Probe::tick,&p);
+        x.step(wr(0x406,20)); x.step(wr(0x405,align?0xc1:0x81)); x.step(wr(0x401,3));
+        x.step(wr(0x400,5)); x.step(); x.step(); x.step(); EQ(x.u.tc,2);
+        p.drive=128; x.step(wr(0x406,7));
+        EQ(x.u.rc,0); EQ(x.u.tc,0); EQ(x.u.tact,!align); EQ(x.u.div,7);
+        p.drive=0; x.step(); EQ(x.u.rc,1); EQ(x.u.tc,!align);
+    }
+
+    // TXSYNC: a buffered word waits for the end of the receive timer.
+    Rig s;
+    s.step(wr(0x406,8)); s.step(wr(0x405,0x1001)); s.step(wr(0x400,1));
+    s.until(7); EQ(s.u.rc,6); EQ(s.u.tact,0);
+    s.step(wr(0x406,5)); EQ(s.u.rc,0); EQ(s.u.tact,0); // c7, new DIV from c8
+    s.until(12); EQ(s.u.rc,4); EQ(s.u.tact,0);
+    s.step(); EQ(s.u.tact,1); EQ(s.u.rc,0); EQ(s.u.tc,0);
+
+    // TXSYNC while sending: the bit ends 'DIV' clocks after the write.
+    Rig y;
+    y.step(wr(0x406,8)); y.step(wr(0x405,0x1001)); y.step(wr(0x401,1)); y.step(wr(0x400,2));
+    y.until(9); EQ(y.u.tact,1); EQ(y.u.rc,0); // loaded in c8, rc was 7
+    y.until(14); EQ(y.u.rc,5);
+    y.step(wr(0x406,3)); EQ(y.u.rc,0); EQ(y.u.tc,0); EQ(y.u.tcnt,1);
+    y.step(); y.step(); EQ(y.u.tcnt,1); y.step(); EQ(y.u.tcnt,0); EQ(y.u.rc,0);
+
+    // TXSYNC after a restart, when rc and tc differ: both go to 0.
+    Rig z;
+    Probe q;
+    z.attach(0,0,Probe::tick,&q);
+    z.step(wr(0x406,8)); z.step(wr(0x405,0x1081)); z.step(wr(0x401,1)); z.step(wr(0x400,2));
+    z.until(11); EQ(z.u.tc,2); q.drive=128; z.step(); q.drive=0; EQ(z.u.rc,0); EQ(z.u.tc,3);
+    z.step(); EQ(z.u.rc,1); EQ(z.u.tc,4);
+    z.step(wr(0x406,8)); EQ(z.u.rc,0); EQ(z.u.tc,0);
+
+    // A write one clock after another one is lost and leaves the timers alone.
+    Rig c;
+    c.step(wr(0x406,50)); c.until(10); EQ(c.u.rc,9);
+    c.step(wr(0x40f,1)); c.step(wr(0x406,3)); // MID taken, DIV lost
+    EQ(c.u.div,50); EQ(c.u.rc,11); EQ(c.a.err2,4);
+    c.step(wr(0x406,40)); EQ(c.u.rc,0); EQ(c.u.div,40); // the third is taken
+    c.step(wr(0x406,30)); EQ(c.u.rc,1); EQ(c.u.div,40);
+    c.step(wr(0x406,30)); EQ(c.u.rc,0); EQ(c.u.div,30);
+
+    // The same with a word on its way, and a thread that writes first.
+    Rig h;
+    h.a.lu[0].ctrl=h.a.lu[1].ctrl=1;
+    h.start({0xc1c6}); h.r.r[0]=60;
+    h.u.tact=true; h.u.tc=17; h.u.div=100;
+    EQ(h.step(wr(0x406,9)).grant,0); // c4: the thread has the bus
+    EQ(h.u.div,60); EQ(h.u.rc,0); EQ(h.u.tc,0); EQ(h.a.lu[1].rc,5);
+    EQ(h.step(wr(0x406,9)).grant,1); // c5: one clock after, lost
+    EQ(h.u.div,60); EQ(h.u.rc,1); EQ(h.u.tc,1); EQ(h.a.err2,4);
+
+    // Each unit has its own timers and its own two clocks between writes.
+    Rig u;
+    u.start({0xc1c6}); u.r.r[0]=60;
+    EQ(u.step(wr(0x506,9)).grant,0); EQ(u.u.rc,0); EQ(u.a.lu[1].rc,5);
+    EQ(u.step(wr(0x506,9)).grant,1); EQ(u.u.rc,1); EQ(u.a.lu[1].rc,0);
+    EQ(u.a.lu[1].div,9); EQ(u.a.err2,0);
+
+    // Host and thread in the same clock, each on the unit of its own cluster.
+    Rig two(2);
+    two.start({0xc1c6}); two.r.r[0]=60;
+    EQ(two.step(wr(0x406,9,1)).grant,1);
+    EQ(two.u.rc,0); EQ(two.c[1].lu[0].rc,0);
+    EQ(two.a.lu[1].rc,5); EQ(two.c[1].lu[1].rc,5);
+
+    // A thread of another group: denied, not taken.
+    Rig d;
+    d.a.group=0x100;
+    d.start({0xc1c6,0x41ff}); d.r.r[0]=60;
+    d.step(); EQ(d.a.err,4); EQ(d.u.div,0); EQ(d.u.rc,5);
+    d.step(wr(0x406,60)); EQ(d.u.rc,0); // the host may
+}
 static void prepare(Model &m,U seed) {
     for (unsigned j=0;j<m.clusters;j++) {
         auto &c=m.c[j];
@@ -619,7 +757,7 @@ int main(int argc,char **argv) {
     crc(16,0x8005,0xffff,true,0xb4c8);
     crc(5,5,31,true,0x19);
     crc(15,0x4599,0,false,0x059e);
-    fabric(); conflicts(); version_one(); api(); power_up(); random_tests();
+    fabric(); conflicts(); version_one(); bit_timers(); api(); power_up(); random_tests();
     std::printf("PASS %u checks\n",checks);
     if (argc>1) for (unsigned n:{1,2}) bench(n,std::strtoul(argv[1],nullptr,10));
 }

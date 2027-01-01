@@ -15,6 +15,7 @@ module lu_rx (
    input  logic        align_i,
    input  logic [3:0]  rxnb_i,
    input  logic [11:0] div_i,
+   input  logic        div_we_i,
    input  logic [11:0] mid_i,
    input  logic [7:0]  sync_i,
    input  logic        restart_i,
@@ -105,7 +106,7 @@ module lu_rx (
 
    // Control path: bit timer, hunt state, bit counters and full flag.
    always_comb begin : p_ctrl_next
-      cnt_rx_clk_next = (restart_i || rx_end) ? '0 : cnt_rx_clk_inc;
+      cnt_rx_clk_next = (restart_i || rx_end || div_we_i) ? '0 : cnt_rx_clk_inc;
       ron_next        = rxen_i;
       hunt_next       = hunt_q;
       cnt_rx_bit_next = cnt_rx_bit_q;

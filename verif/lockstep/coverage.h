@@ -5,7 +5,8 @@ struct Counts {
  X(pin_collision) X(priority_now) X(priority_pending) X(raise_clear) X(stale) X(stale_due) \
  X(fire) X(replace) X(drop_sync) X(drop_at) X(halt_pending) X(deny_pending) X(exact) X(schedule) X(late) \
  X(wait) X(grant_at_deadline) X(late_grant) X(late_after_drop) X(host_busy) X(host_bypass) X(cancel) X(drop) X(timeout) X(herr) X(abort) \
- X(div_active) X(div_idle) X(tx_midbit) X(rx_size_new) X(rx_size_hold) X(rx_normal_end) X(flush_write) X(flush_active) X(txs_stall) X(cut_partial) \
+ X(div_active) X(div_idle) X(div_rx) X(div_txsync) X(div_on_end) \
+ X(div_rc_above) X(div_rc_below) X(div_tc_above) X(div_tc_below) X(tx_midbit) X(rx_size_new) X(rx_size_hold) X(rx_normal_end) X(flush_write) X(flush_active) X(txs_stall) X(cut_partial) \
  X(tx_disabled) X(flush) X(clear_full) X(load) X(load_more) X(load_crc_low) X(load_crc_high) \
  X(msb) X(lsb) X(tx_active) X(tx_step) X(tx_end) X(tx_stall) X(tx_last) X(underrun) X(idle_tag) \
  X(write_off) X(write_full) X(write_free) X(refill) X(txsync_wait) X(txsync_load) X(cfg_busy) \
@@ -90,10 +91,19 @@ struct Counts {
         }
         for(int u=0;u<2;u++){
             auto &b=a.lu[u];
-            if(req.valid&&req.cluster==c&&req.write&&(RTL_host_gnt>>c&1)&&
-               req.address==0x406+256*u&&!b.cfg_busy)
-                (b.tact?div_active:div_idle)++;
             int x=RTL_fab_in,y=RTL_fab_out;
+            if(req.valid&&req.cluster==c&&req.write&&(RTL_host_gnt>>c&1)&&
+               req.address==0x406+256*u&&!b.cfg_busy) {
+                // A DIV write that is taken, and what the timers were doing.
+                const int last=(req.data-1)&4095;
+                (b.tact?div_active:div_idle)++;
+                div_rx+=b.ron&&!b.hunt&&b.rcnt;
+                const bool follow=b.ctrl&4096;
+                div_txsync+=follow&&(b.tact||b.tfull);
+                div_on_end+=b.rc==((b.div-1)&4095)||(x&32);
+                (b.rc>last?div_rc_above:div_rc_below)++;
+                if(b.tact&&!follow) (b.tc>last?div_tc_above:div_tc_below)++;
+            }
             bool tx=b.ctrl&1, align=(y&128)&&(b.ctrl&64), sync=b.ctrl&4096;
             bool valid=y&32, cut=y&4096, end=x&32, stall=y&64;
             flush_active+=align&&b.tact;

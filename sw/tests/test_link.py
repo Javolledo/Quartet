@@ -48,7 +48,7 @@ def test_through_the_fake_chip(chip):
     port = Link(chip)
     port.write(0, 0x3FE, [5, 6])
     assert port.read(0, 0x3FE, 2) == [5, 6]
-    assert port.read_word(7, 0) == 0x5110
+    assert port.read_word(7, 0) == 0x5111
 
 
 @pytest.mark.parametrize("call", [

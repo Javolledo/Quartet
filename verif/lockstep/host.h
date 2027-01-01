@@ -9,7 +9,7 @@ struct Port {
     bool skipped{};
     W local(unsigned a) const {
         switch(a) {
-        case 0:return 0x5110;
+        case 0:return 0x5111;
         case 1:return 256+NC;
         case 2:return sum;
         case 3:return herr;

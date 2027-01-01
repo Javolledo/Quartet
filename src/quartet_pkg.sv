@@ -135,7 +135,7 @@ package quartet_pkg;
    localparam logic [11:0] CHIP_SUM   = 12'h002;
    localparam logic [11:0] CHIP_HERR  = 12'h003;
    localparam logic [11:0] CHIP_PIN0  = 12'h010;
-   localparam logic [15:0] ID_VALUE   = 16'h5110;
+   localparam logic [15:0] ID_VALUE   = 16'h5111;
 
    // Flags of a line unit, in this order from bit 0
    localparam int unsigned FLAG_TXE = 0;

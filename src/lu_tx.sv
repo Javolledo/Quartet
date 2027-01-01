@@ -16,6 +16,7 @@ module lu_tx (
    input  logic              align_i,
    input  logic              txsync_i,
    input  logic [11:0]       div_i,
+   input  logic              div_we_i,
    input  logic [11:0]       mid_i,
    input  logic [11:0]       cnt_rx_clk_i,         // rc, shared when TXSYNC is 1
    input  logic              rx_end_i,
@@ -93,7 +94,7 @@ module lu_tx (
       cnt_tx_bit_next = cnt_tx_bit_q;
       tpos_next       = tpos_q;
       // cnt_tx_clk_q is always 0 when idle, so clearing outside active mid-bit clocks removes 12 hold multiplexers.
-      cnt_tx_clk_next = (tx_step && !tx_end) ? cnt_tx_clk_inc : '0;
+      cnt_tx_clk_next = (tx_step && !tx_end && !div_we_i) ? cnt_tx_clk_inc : '0;
 
       if (tx_clear) begin
          tact_next  = 1'b0;

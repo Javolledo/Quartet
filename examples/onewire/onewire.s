@@ -33,6 +33,9 @@ loop:   ld r1, [GO]
         cmp r1, r4
         bz loop
         mov r4, r1
+last:   ld r1, LU.STAT
+        tsti r1, 1              ; the end of the pulse before: the divider must not change inside a unit
+        bnz last
         ld r0, [FLAGS]
         tsti r0, RESET
         bz data
