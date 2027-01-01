@@ -43,6 +43,10 @@ CASES.update({name: (f"examples/{name}", only(test)) for name, test in [
     ("usb", r"\.complete$"), ("usb_full", r"\.complete$"), ("board", r"\.short$")]})
 CASES["i2c"] = ("examples/i2c", only(r"\.use/speed=400000$", r"\.use/speed=1000000$"))
 CASES["uart_messages"] = ("examples/uart_messages", only(r"\.use/"))
+# A clock from outside at its limit: 0.3 ns are for the flip-flop and for what the tile delays one pin more than another
+CASES["external_clock"] = ("examples/external_clock", only(
+    r"\.test_i2s_receive/", r"\.test_spi_listen/", r"\.test_gaps$", r"\.test_data_window$",
+    *(rf"\.test_{bus}_clock/duty={duty}/jitter={jitter}$" for bus in ("i2s", "spi") for duty in (0.45, 0.35) for jitter in (0, 1))))
 # The self-test of the demo board, in groups of its stages so that they can run at the same time. Each group starts
 # with the stage that the others need.
 CASES["selftest"] = ("sw/demo_board/tests", [{"STAGES": "host," + more} for more in (

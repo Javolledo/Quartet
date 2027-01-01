@@ -9,6 +9,7 @@ docker run --rm --network none -v /tmp/pads:/data -v "$PWD/phys/flow/pads:/pads:
 ```
 
 Without Docker: `python3 -I phys/flow/pads/pads.py /tmp/pads` with `sta` (OpenSTA) and `klayout` on the `PATH`. It takes less than a minute.
+`--pins` adds a line for each pin: what counts between a clock and its data is the difference, and that is much less than the ranges.
 
 **The files**, all public, none of them in this repository:
 

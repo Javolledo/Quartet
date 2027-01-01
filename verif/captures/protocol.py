@@ -545,7 +545,7 @@ def middle(items):
 
 
 # The wire that carries the data, where it is not the last one of the case
-DATA_WIRE = dict(sd="cmd", ac97="sdata", microwire="di", sd_spi="mosi", modbus="rx")
+DATA_WIRE = dict(sd="cmd", ac97="sdata", microwire="di", sd_spi="mosi", modbus="rx", listen="mosi")
 # What begins where sigrok reads an item, where the chip sends some of them itself: only what it has to understand
 STARTS = dict(sle4442=lambda expected: [at for at, _ in expected["commands"]],
               pdi=lambda expected: [at for at, (_, device) in zip(expected["at"], expected["items"]) if not device])
@@ -622,7 +622,8 @@ def add_negative(name, case, suffix, **change):
 CONTROLS = dict(
     uart="uart/hello_world/8n1/hello_world_8n1_115200", lin="uart/lin/lin_generated/single_frame",
     can="can/microchip_mcp2515dm-bm/mcp2515dm-bm-125kbits_msg_222_5bytes", ps2="ps2/keyboard/ps2_keyboard_asdfgh_no_inhibit",
-    spi="spi/adf4351/set-4000mhz", tap="spi/spiflash/adesto_at45db161e/adesto_at45db161e_basic:tap",
+    spi="spi/adf4351/set-4000mhz", i2s="i2s/2ch-32bit-8khz/2ch-32bit-8khz",
+    listen="spi/spiflash/fidelix_fm25q32/cmd/0x02_32bytes:listen", tap="spi/spiflash/adesto_at45db161e/adesto_at45db161e_basic:tap",
     i2c="i2c/potentiometer/analog_devices_ad5258/ad5258_read_32_write_63_read_63",
     ac97="ac97/analog_devices_ad1981a/ac97_ad1981a_powerup2", am230x="am230x/am2302/tests/am2302_1mhz_3samples",
     pdi="avr_pdi/atxmega128a1/atxmega128a1-pdi-flash-verify-blinky", caliper="caliper/caliper55.55mm",
