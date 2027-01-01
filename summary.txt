@@ -1,0 +1,78 @@
+== i5: tt_um_quartet, clock 16.6 ns; flow finished
+area um2: core 1,208,170, macros 318,695, cells after synthesis 442,050, final cells without fill 581,945
+utilisation: 65.4% of the core left by the macros, 74.6% with macros; hold buffers 1
+  macro                                 318,695 um2        4 cells
+  fill_cell                             263,689 um2   37,034 cells
+  sequential_cell                       231,439 um2    6,014 cells
+  multi_input_combinational_cell        202,737 um2   19,175 cells
+  timing_repair_buffer                  123,477 um2    9,758 cells
+  clock_buffer                           13,412 um2      508 cells
+  inverter                                8,310 um2    1,525 cells
+  buffer                                  1,814 um2      134 cells
+  antenna_cell                              659 um2      121 cells
+  clock_inverter                             96 um2       15 cells
+timing (after routing, extracted wires), ns
+  corner                      setup     hold  set.vio hold.vio   slew   cap  fanout
+  nom_fast_1p32V_m40C         9.955    0.184        0        0      0     0       9
+  nom_slow_1p08V_125C         0.980    0.808        0        0      0     0       9
+  nom_typ_1p20V_25C           6.697    0.410        0        0      0     0       9
+configuration latches, which that STA does not time
+  LATCH CHECK PASSED
+  latch paths: through 466 latches, transparent, without CFG
+  slow setup    2.929 ns, 0 endpoints below 0   u_core.g_cluster[0].cluster_req[1] -> u_core.u_pins.g_pin[3].p_en_q
+  slow hold     0.474 ns, 0 endpoints below 0   u_core.g_cluster[1].u_cluster.g_lu[1].u_lu.cfg_data[6] -> u_core.g_cluster[1].u_cluster.g_lu[1].u_lu.crc[6]
+  typ  setup    7.950 ns, 0 endpoints below 0   u_core.g_cluster[0].cluster_req[1] -> u_core.u_pins.g_pin[3].p_en_q
+  typ  hold     0.194 ns, 0 endpoints below 0   u_core.g_cluster[1].u_cluster.g_lu[1].u_lu.cfg_data[6] -> u_core.g_cluster[1].u_cluster.g_lu[1].u_lu.crc[6]
+  fast setup   10.904 ns, 0 endpoints below 0   u_core.g_cluster[0].cluster_req[1] -> u_core.u_pins.g_pin[3].p_en_q
+  fast hold     0.038 ns, 0 endpoints below 0   u_core.g_cluster[1].u_cluster.g_lu[1].u_lu.cfg_data[6] -> u_core.g_cluster[1].u_cluster.g_lu[1].u_lu.crc[6]
+  slow setup CFG    2436 bits    1.559 ns, 0 endpoints below 0   u_core.g_cluster[0].u_cluster.g_lu[1].u_lu.cfg_data[6] -> u_core.u_pins.g_pin[3].p_en_q
+  slow setup IRQEN    18 bits    9.539 ns, 0 endpoints below 0   u_core.g_cluster[0].cluster_req[6] -> host_irq
+  slow setup MEMGRP   32 bits    7.593 ns, 0 endpoints below 0   u_core.g_cluster[0].cluster_req[10] -> u_core.g_cluster[0].u_cluster.u_regs.err_q[14]
+  slow setup PIN     128 bits    2.929 ns, 0 endpoints below 0   u_core.g_cluster[0].cluster_req[1] -> u_core.u_pins.g_pin[3].p_en_q
+  slow setup POLY    128 bits   11.535 ns, 0 endpoints below 0   u_core.g_cluster[1].u_cluster.g_lu[1].u_lu.u_regs.u_polyh.we_i -> u_core.g_cluster[1].u_cluster.g_lu[1].u_lu.u_tx.tsh_q[4]
+  slow setup SEED    128 bits   12.546 ns, 0 endpoints below 0   u_core.g_cluster[1].u_cluster.g_lu[1].u_lu.u_regs.u_seedl.we_i -> u_core.g_cluster[1].u_cluster.g_lu[1].u_lu.u_tx.tsh_q[4]
+  slow setup SYNC     32 bits   11.383 ns, 0 endpoints below 0   u_core.g_cluster[0].u_cluster.g_lu[0].u_lu.cfg_data[7] -> u_core.g_cluster[0].u_cluster.g_lu[0].u_lu.cnt_rx_bit[2]
+  LATCH PATHS PASSED
+checks
+  routing DRC                             0  
+  antenna nets                            0  OpenROAD, after routing
+  LVS errors                              0  Netgen; SRAM macros are black boxes; it says: Circuits match uniquely.
+  disconnected pins                       0  critical ones
+  Magic DRC                         NOT RUN  off in the TT SRAM example
+  illegal overlaps                       94  WAIVED in config.json; 94 x Illegal overlap between obsm4 and metal4 (types do not connect)
+  Yosys checks, before opt.               0  
+  Yosys checks, final netlist             0  
+  lint errors                             0  
+  Tiny Tapeout precheck              passed
+    KLayout pin label overlapping drawing    pass  (11 s)
+    KLayout SG13CMOS5L DRC                   pass  (327 s)
+    KLayout zero area                        pass  (3 s)
+    KLayout Checks                           pass  (0 s)
+    Pin check                                pass  (0 s)
+    Boundary check                           pass  (0 s)
+    Layer check                              pass  (0 s)
+    Cell name check                          pass  (0 s)
+    Analog pin check                         pass  (0 s)
+    Verilog syntax check                     pass  (4 s)
+wires: 1,882,183 um, 282,441 vias; routing DRC by iteration [37503, 23863, 22048, 1931, 191, 68, 20, 20, 0]
+  Metal1       0.00% used, overflow H 0 V 0 total 0
+  Metal2      57.46% used, overflow H 0 V 0 total 0
+  Metal3      57.26% used, overflow H 0 V 0 total 0
+  Metal4       3.50% used, overflow H 0 V 0 total 0
+  Total       41.95% used, overflow H 0 V 0 total 0
+IR drop VPWR: worst 0.279 mV, power 15.9 mW, all shapes connected
+IR drop VGND: worst 0.184 mV, power 15.9 mW, all shapes connected
+time: hardening 3,243 s, precheck 347 s; peak memory 3,810 MiB
+  slowest steps                              s  MiB all  MiB 1 proc
+  48 openroad-detailedrouting           1894.3    3,653       3,072
+  49 openroad-repairantennaspostdrt      648.0    3,810       3,072
+  38 openroad-resizertimingpostcts       123.5      590         573
+  29 openroad-globalplacement            103.1    1,453       1,024
+  46 openroad-resizertimingpostgrt        80.7      832         815
+  06 yosys-synthesis                      51.9      700         297
+  65 magic-writelef                       51.4    2,658       2,048
+  62 magic-streamout                      36.3      754         644
+  61 project-sramirdropreport             33.1    1,108       1,024
+  43 openroad-repairdesignpostgrt         30.4      804         786
+  32 openroad-stamidpnr                   26.0    1,115       1,024
+  67 magic-spiceextraction                25.0      765         660
