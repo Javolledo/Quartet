@@ -31,12 +31,12 @@ bit:    waitt  r0          ; wait, then deadline += r0
 
 ```sh
 cd sw
-python -m quartet.asm uart_tx.s          # listing, errors, warnings
+python -m quartet.asm uart_tx.s          # listing, errors
 python -m quartet.asm uart_tx.s -D BIT=6250 --pin TX=uio0 -o tx.hex --json tx.json
 python -m quartet.disasm tx.hex
 ```
 
-Send a byte. Supply `transfer(data)`: select low, exchange bytes, select high, return reply. SPI mode 0, chip clock/6 at most.
+Send a byte. Supply `transfer(data)`: select low, exchange bytes, select high, return reply. Mode 0, clock/6 at most.
 Demo board: [over USB](demo_board/README.md#from-the-computer-over-usb).
 
 <!-- run -->
@@ -99,7 +99,7 @@ signal mask   signalx mask (other cluster)   notify mask (1, 2)
   SEEDH MID`.
 - `SYS.`: `RUN FLAGS HEV ERR ERR2 TIMEL TIMEH PINS PORT PORTZ`. For the host: `GROUP MEMGRP IRQEN MAIL PC0`-`PC3`.
 - `waite` flags, joined with `|`: `MAIL0 MAIL1`, or `LU.TXE LU.RXF LU.EV0 LU.EV1` and `LUX.` ones. No mixing. `get`: found flags go to `r7`.
-- `signal`: `SELF0 SELF1 PAIR0 PAIR1 FAR0 FAR1 FARPAIR0 FARPAIR1` (threads t, t XOR 1, 2, 3), joined with `|`, or the number 1 to 255: bits 0 and 1 are `SELF0` and `SELF1`, and so on in this order.
+- `signal`: `SELF0 SELF1 PAIR0 PAIR1 FAR0 FAR1 FARPAIR0 FARPAIR1` (threads t, t XOR 1, 2, 3), joined with `|`: bits 0 to 7.
 
 ## Board
 
@@ -107,7 +107,7 @@ signal mask   signalx mask (other cluster)   notify mask (1, 2)
 `memory(address, words, group=)`, `pin(name, line=(unit,n), enable=, invert=, idle=0|1|"z")`,
 `interrupts(events, errors)` adds up. `page(t)`: its data.
 
-Change one protocol while others run: `new = board.copy()`, `new.drop_thread(0)`, `new.thread(...)`,
+While others run: `new = board.copy()`, `new.drop_thread(0)`, `new.thread(...)`,
 `new.plan(previous=board).apply(link, longest=16)`: 16-word writes let other tasks use `link`.
 
 On a MicroPython host copy `quartet/__init__.py isa.py link.py board.py`; give `thread()` the loaded `--json`
