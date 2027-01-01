@@ -23,7 +23,7 @@ Every property is drawn independently:
 
 ## Public beacon
 
-We use **drand quicknet** (`52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971`, 3 s period, genesis `1692803367`). Before hardware freeze, a future round `ROUND = floor((utc - 1692803367)/3) + 1` is committed. Once published, anyone repeats the draw:
+We use **drand quicknet** (`52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971`, 3 s period, genesis `1692803367`). The number of a future round, `ROUND = floor((utc - 1692803367)/3) + 1`, is published first. When the round comes, anyone can repeat the draw:
 
 ```sh
 SEED=$(curl -s https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/$ROUND | python3 -c "import json,sys; print(json.load(sys.stdin)['randomness'])")
@@ -46,3 +46,23 @@ Redrawn only when physically impossible or non-constant-CLK: shortest level <75 
 
 What counts as a success is fixed too: the decoder of sigrok reads exactly the bytes that were sent, and the chip reads what a device written by another author sends. Who writes the program has not worked on the chip. A protocol that does not fit, or
 fits only in part, stays in the table with the reason. Four of the list have a line code in `sw/fabric` since the study of the eFPGA, and the table says which: `dali rgb_led_ws281x tdm_audio usb_power_delivery`.
+
+### The rules of the draw
+
+Published before the number exists. Nothing here changes afterwards.
+
+- **Number:** round **35337112** of drand quicknet, due on 1 January 2027 at 14:45:00 UTC. `named.py` with its `randomness` gives the eight names. There is one draw. The table below has all eight, also those that fail or do not fit.
+- **The chip** is the one of the layout, and `src/` does not change. `sw/` only changes if somebody finds a fault in it, and then the table says so.
+- **Who writes the program:** for each name a new session of an AI model that knows nothing of this project. It gets a clean copy of the public repository, the name and the web, one try of at most two hours, and no help.
+- **Who writes the device** at the other end: a session of another model, from the standard, without seeing the program or its tests.
+- **The judge** is sigrok: it has to read exactly the bytes that the chip sent, in order and nothing else. The bytes come from the SHA-256 of the `randomness` and the name. If the protocol has an answer or another role, the chip also has to read what the device sends. One planted error in each has to be noticed.
+- **First try and last try.** The table gives the result when the two parts meet for the first time, and after at most two corrections by the same author, who then sees what failed.
+- **Done** means both directions, if the protocol has them, at a rate that its standard allows. Anything less is **in part**, and the table says what is missing.
+
+```sh
+ROUND=35337112
+SEED=$(curl -s https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/$ROUND | python3 -c "import json,sys; print(json.load(sys.stdin)['randomness'])")
+python3 verif/draw/named.py "$SEED"
+```
+
+Result: not drawn yet.

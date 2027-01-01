@@ -77,7 +77,7 @@ Kernel time limits observed:
 
 - `usb_full_cdc`: flips 1 bit in the host echo loop -> `/dev/ttyACM0` verification fails.
 - `usb_keyboard`: replaces `'h'` with `'x'` -> `/dev/input/event0` catches keycode `45 != 35`.
-- `eth10_linux`: injects a wire FCS error (`fault="FCS"`) -> chip drops both frames (`damaged=2`), checker flags `FCS`, `arping` fails with 0 replies.
+- `eth10_linux`: injects a wire FCS error (`fault="FCS"`) -> the chip drops the frame and counts it (`damaged=1`), checker flags `FCS`, and `arping` gets no answer.
 
 ## Not checked
 
