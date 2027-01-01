@@ -32,6 +32,8 @@ jobs:
         run: python verif/recovery/recovery.py && python verif/recovery/recovery.py --broken
       - name: RTL against the model, one minute
         run: verif/lockstep/run.sh 1
+      - name: The same jobs with and without the logic of the eFPGA
+        run: .venv/bin/python -B verif/bench/run.py verif/without
 
   selftest:
     name: The self-test notices every planted error of the eFPGA

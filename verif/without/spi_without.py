@@ -3,6 +3,7 @@
 A word of the table holds two registers: the even one in the high half, and the odd one in the low half with its bits in the
 opposite order. So `out ..., msb` sends the one and `out` the other, from the same word. The thread loads it with A1, and A0
 only chooses the instruction: the first data bit leaves three instructions after the look that saw the edge of A0.
+SCK may not stop for more than 0.5 us inside a transfer: the thread looks at the select then, and can lose an edge.
 Every bit is written out, with the work of a byte (the next address, the store of the byte before) between the looks.
 """
 TABLE, SCRATCH = 32, 32                 # place in the page, and the index of a word that nobody reads
@@ -125,3 +126,62 @@ def program(mode):
                       f"bnz {name}_store_up")
                 write_byte(c, f"{name}_store", order, [*commit, "mov r4, r1"], f"{name}_store", order, f"end_{name}")
     return "\n".join(c.lines)
+
+
+def known(mode):
+    """For SCK from 3.5 to 3.7 MHz only, with equal halves. The program above waits for both edges of each bit. This one waits for the
+    rising edge, and MISO changes two instructions later: by then SCK is low, but not yet high again. So a bit costs four
+    instructions, which are the 16 clocks of a bit, and A0 is read without a wait, four instructions after A1. Nor is there time to
+    wait for the select: the thread looks at it after the first edge of SCK. Inside a transfer SCK may stop for 1.3 us.
+
+    The names, the order of the bits and the store of the byte before are those of `program`."""
+    order, other, step = {"odd": "", "even": ", msb"}, {"odd": "even", "even": "odd"}, ["addi r1, 1", "andi r1, 31"]
+    # SCK rests high in mode 3, so there the end of a transfer is where it does not fall.
+    fall, idle, over = ("waitp SCK, 0, to", "waitp SCK, 0", "bdue") if mode == 3 else ("nop", "nop", "bz")
+    lines = [".pin CS, ui5", ".pin SCK, ui3", ".pin MOSI, ui4", ".pin MISO, uio0", "ldi r0, 120", "waitp CS, 1", "jmp done"]
+
+    def bit(*work, label=""):
+        """A bit of the command."""
+        lines.extend([f"{label}waitp SCK, 1", "in MOSI, msb", *work, *["nop"] * (2 - len(work))])
+
+    def byte(label, before, first, each, work, last, end):
+        """Eight rising edges, with `work` where there is None. At the first one the transfer may be over."""
+        slots = [*first, *each * 6]
+        late = work.index("sync r0")
+        work = [*work[:late], *["nop"] * (slots.count(None) - len(work)), *work[late:]]
+        lines.extend([f"{label}:", *before, f"low_{label}: {fall}", *(part or work.pop(0) for part in slots), *last,
+                      f"quiet_{label}: tstp CS, 1", f"bnz {end}", "sync r0", f"jmp low_{label}"])
+
+    def read(name, up):
+        label, look = f"read_{name}{up}", f"out MISO{order[name]}"
+        byte(label, [look], ["waitp SCK, 1, to", f"{over} quiet_{label}", look, None], ["waitp SCK, 1", None, look, None],
+             [*step * (up + name == "_upodd"), f"ld r2, [r1+{TABLE}]", "sync r0", "mov osr, r2"],
+             ["waitp SCK, 1", f"jmp read_{other[name] if up else name}{up}"], "done")
+
+    def write(name, up):
+        label, look = f"write_{name}{up}", f"in MOSI{order[name]}"
+        follow = other[name] if up else name                # also the byte before this one
+        byte(label, [], ["waitp SCK, 1, to", look, f"{over} quiet_{label}", None], ["waitp SCK, 1", look, None, None],
+             [*(COMMIT_ODD if follow == "odd" else COMMIT_EVEN), "mov r4, r1", *step * (up + name == "_upodd"), "sync r0"],
+             [look, "mov r3, isr", f"jmp write_{follow}{up}"], f"end_{follow}")
+
+    def transfer(way, byte_of):
+        """From A4 on. Bit 2 of isr says there if the address goes up. A0 chooses between the two bytes that follow."""
+        bit("tsti isr, 4", f"bnz {way}_all", label=f"{way}: ")
+        for up in ("", "_up"):
+            bit(label=f"{way}_all: " * (up != ""))
+            bit("andi isr, 15", "sync r0")
+            bit("mov r1, isr", f"ld osr, [r1+{TABLE}]")
+            lines.extend(["tstp MOSI, 1            ; A0", f"bz {way}_even{up}"])
+            byte_of("odd", up)
+            byte_of("even", up)
+
+    transfer("write", write)
+    lines.extend(["end_even: z MISO", *COMMIT_EVEN, "jmp done", "end_odd: z MISO", *COMMIT_ODD,
+                  f"done: ldi r4, {SCRATCH}", "z MISO", f"ld r2, [{TABLE + WHO_PAIR}]", "swap r2, r2", f"ldih r2, {reverse(WHO)}", "swap r2, r2",
+                  f"st r2, [{TABLE + WHO_PAIR}]", f"idle: {idle}"])
+    bit("tstp CS, 0", "bz idle")
+    bit()
+    bit("tsti isr, 4             ; the first bit", "bz write")
+    transfer("read", read)
+    return "\n".join(lines)

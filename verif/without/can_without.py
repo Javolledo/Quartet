@@ -1,18 +1,21 @@
-"""CAN without the eFPGA: what a thread can do of it. It receives frames of both kinds, checks the CRC and acknowledges them, and it
-sends frames, which the host stuffs, looks at every bit that it sends, and stops if it loses the arbitration or nobody answers.
+"""CAN without the logic of the eFPGA: what a thread can do of it. It receives frames of both kinds, checks the CRC and acknowledges
+them. It answers a frame with a fault with an error flag of six bits. It sends frames, which the host stuffs, looks at every bit that
+it sends, and stops if it loses the arbitration or nobody answers.
 
-Not here: error and overload flags, error counters, and the frame that won the arbitration against ours, which is lost.
+Not here: an error flag for a fault in its own frame, error counters, overload flags, and the frame that won the arbitration
+against ours, which is lost.
 
 The place in the program says how many equal bits came last, so stuff bits cost nothing. An edge to dominant puts the time
-of the next samples right. With `unit` the CRC comes from the line unit, with its eFPGA as wires (can_wires.v): the thread
-gives it the bits in pieces.
+of the next samples right. The CRC register r1 is at the left of its word, without a mask: what leaves the 15 bits goes to bit 15,
+where a shift puts it in the flag `n` and the next shift drops it. With `unit` the CRC comes from the line unit, with its eFPGA as
+wires (can_wires.v): the thread gives it the bits in pieces.
 """
 from quartet import isa
 
-PHASE, HEAD, REQUEST, SENT = 0, 1, 2, 3         # words of the page
+PHASE, HEAD, REQUEST, SENT, FLAGS = range(5)    # words of the page
 TAB, LIST, SLOTS, SLOT = 16, 96, 128, 16        # a slot: 16 first bits, 16 more if extended, control, 8 bytes at the right
-POLY = 0x4CD1                                   # of CAN, with its bits in the opposite order
-NAMES = f".pin BUS, uio0\n.equ PHASE, {PHASE}\n.equ HEAD, {HEAD}\n.equ REQUEST, {REQUEST}\n.equ SENT, {SENT}"
+POLY = 0x8000 | 0x4599                          # of CAN, and bit 15 to clear the bit that leaves
+NAMES = ".pin BUS, uio0\n" + "\n".join(f".equ {name}, {globals()[name]}" for name in ("PHASE", "HEAD", "REQUEST", "SENT", "FLAGS"))
 
 
 def program(clocks, sample=None, unit=False):
@@ -20,65 +23,74 @@ def program(clocks, sample=None, unit=False):
     sample = sample or clocks // 2
     lines = []
     add = lambda *more: lines.extend(more)                                                  # noqa: E731
+    # Where the program goes at the end of this field: in osr, which has the polynomial if the thread makes the CRC.
+    then = (lambda name: [f"ldi osr, {name}"]) if unit else (lambda name: [f"ldi r4, {name}", "st r4, [PHASE]"])
+    go = ["jr osr"] if unit else ["ld r4, [PHASE]", "jr r4"]
 
     def phase(name, count, *before):
         """The end of a field: the next one has `count` bits and ends at `name`."""
-        return [*before, f"ldi r4, {name}", "st r4, [PHASE]", f"ldi r4, {count}", "jr r0"]
+        return [*before, *then(name), f"ldi r4, {count}", "jr r0"]
 
     def piece(bits):
         return [f"ldi r4, {bits - 1}", "st r4, LU.TXC", "st isr, LU.TXD"] if unit else []
 
+    def rest(bits, name):
+        """Dominant until so many bits after this moment. The deadline is two instructions before."""
+        return [f"{name}: li r0, {bits * clocks - 16}", "sync r0"]
+
     add(NAMES, f"ldi r2, {SLOTS}", f"ldi r3, {clocks}", "jmp bad")
     # The ends of the fields. They come from `jal r0, field`, and may only use r4.
-    add("field: ld r4, [PHASE]", "jr r4")
     add("first: st isr, [r2]", "tsti isr, 8             ; IDE", "bnz extended", *phase("control2", 2, *piece(16)))
     add("extended:", *phase("second", 16, *piece(16)))
     add("second: st isr, [r2+1]", *phase("control6", 6, *piece(16)))
     add("control2:", *phase("length", 4, *piece(2), "st isr, [r2+2]"))
     add("control6:", *phase("length", 4, *piece(6), "st isr, [r2+2]"))
-    add("length: ld r4, [r2+2]", "andi r4, 0x4F           ; remote, and the number of bytes", f"ld r4, [r4+{TAB}]", "st r4, [PHASE]",
-        "ldi r4, 4", "jr r0")
+    add("length: ld r4, [r2+2]", "andi r4, 0x4F           ; remote, and the number of bytes", f"ld r4, [r4+{TAB}]",
+        "mov osr, r4" if unit else "st r4, [PHASE]", "ldi r4, 4", "jr r0")
     for k in range(8):
         add(f"byte{k}:", *phase(f"byte{k + 1}", 8, *piece(8), f"st isr, [r2+{3 + k}]"))
     add("byte8:", *phase("crc", 7, *piece(8)))
-    if unit:
-        add("crc:", *piece(7), "nop", "nop", "ld r4, LU.CRCH", "or r4, r4")
-    else:
-        add("crc: or r1, r1")
-    add("bnz wrong", *phase("answer", 1), "wrong:", *phase("bad", 1))
-    add("answer: lo BUS", "waitt r3                ; the middle of the slot", *["nop"] * ((clocks - sample) // 4), "z BUS",
-        "ld r4, [HEAD]", "addi r4, 1", "st r4, [HEAD]", f"addi r2, {SLOT}", "andi r2, 127", f"ldi r4, {SLOTS}", "or r2, r4")
-    add("rest: li r4, " + str(8 * clocks), "sync r4", "waitt r3")
+    add("crc:", *(piece(7) + ["nop", "nop", "ld r4, LU.CRCH", "or r4, r4"] if unit else ["shl r1, r1"]))
+    add("bnz wrong", *phase("answer", 1), "wrong:", *phase("crc_error", 1))
+    # After the delimiter of the CRC. Seven bits have to be recessive after the answer, and then the frame is good.
+    add("answer: lo BUS", "waitt r3                ; the middle of the slot", *["nop"] * ((clocks - sample) // 4), "tsti isr, 1", "bz extend",
+        "z BUS", "ldi r0, 7", "tail: waitt r3", "tstp BUS, 1", "bz tail_error", "djnz r0, tail",
+        "ld r4, [HEAD]", "addi r4, 1", "st r4, [HEAD]", f"addi r2, {SLOT}", "andi r2, 127", f"ldi r4, {SLOTS}", "or r2, r4", "jmp idle")
+    # The error flag: six bits from the next one on, or the answer and five more. After a wrong CRC it comes after the answer of the others.
+    add("crc_error: waitt r3", "waitt r3", "nop", "tail_error: nop", "nop", "mark:", *["nop"] * max(0, (clocks - sample) // 4 - 6), "lo BUS",
+        *rest(6, "flag"), "jmp hold", *rest(5, "extend"),
+        "hold: waitt r3", "z BUS", "ld r0, [FLAGS]", "addi r0, 1", "st r0, [FLAGS]", "jmp bad")
     # Nothing on the bus. It looks at the bus in two of six instructions, and for a request of the host in the others.
     add("idle:", f"li r5, {clocks + sample - 12}", *([] if unit else [f"li osr, {POLY}"]))
     add("look: tstp BUS, 0", "bnz start", "ld r0, [REQUEST]", "tstp BUS, 0", "bnz start", "djnz r0, look", "jmp send")
-    add("start: sync r5", "ldi r1, 0", *(["st r1, LU.CRCL"] if unit else []), "ldi r4, first", "st r4, [PHASE]", "ldi r4, 16", "jmp D1")
+    add("start: sync r5", "ldi r1, 0", *(["st r1, LU.CRCL"] if unit else []), *then("first"), "ldi r4, 16", "jmp D1")
     add("bad: li r4, " + str(11 * clocks), "quiet: sync r4", "waitp BUS, 0, to", "bz idle", "waitp BUS, 1", "jmp quiet")
 
     late = clocks * 6 // 10 // 4 * 4                        # where it looks at a bit of its own
+    more = ["ld r4, [r5]", "ld osr, [r5+1]", "addi r5, 2"]
     add("send: li r4, " + str(4 * clocks), "sync r4", "waitp BUS, 0, to", "bz free", "jmp start", f"free: ldi r5, {LIST}", f"ldi r1, {late}",
-        f"ldi r0, {clocks - late}", "ld r4, [r5]", "ld osr, [r5+1]", "addi r5, 2", "sync r1", "jmp bit",
+        f"ldi r0, {clocks - late}", *more, "sync r1", "jmp bit",
         "bit: or osr, osr", "waitt r1", "bn one",
-        "lo BUS", "shl osr, osr", "djnz r4, zero", "ld r4, [r5]", "ld osr, [r5+1]", "addi r5, 2", "zero: waitt r0", "jmp bit",
-        "one: z BUS", "shl osr, osr", "djnz r4, look_back", "ld r4, [r5]", "ld osr, [r5+1]", "addi r5, 2", "or r4, r4", "bz last",
-        "look_back: waitt r0", "tstp BUS, 1", "bnz bit", "jmp bad",
-        "last: waitt r0", "waitt r1", "waitt r0", "tstp BUS, 0            ; the answer", "bz none", "ld r4, [SENT]", "addi r4, 1", "st r4, [SENT]", "ldi r4, 0", "st r4, [REQUEST]",
+        "lo BUS", "shl osr, osr", "djnz r4, zero", *more, "zero: waitt r0", "jmp bit",
+        "one: z BUS", "djnz r4, shift", *more, "or r4, r4", "bz last", "look_back: waitt r0", "tstp BUS, 1", "bnz bit", "jmp bad",
+        "shift: shl osr, osr", "jmp look_back",
+        "last: waitt r0", "waitt r1", "waitt r0", "tstp BUS, 0            ; the answer", "bz none", "ld r4, [SENT]", "addi r4, 1",
+        "st r4, [SENT]", "ldi r4, 0", "st r4, [REQUEST]",
         "none: li r4, " + str(11 * clocks), "sync r4", "waitt r3", "jmp idle")
 
     def count(bit, after):
         """One more bit of the frame: the CRC and the end of the field. Then to the state `after`."""
-        near = "field" if run < 2 else "field2"
         late = after + "L" if after[0] == "R" else after    # after a field the edge may have passed already
-        end = [f"djnz r4, {after}", f"jal r0, {near}", f"jmp {late}"]
+        end = [f"djnz r4, {after}", f"jal r0, field", f"jmp {late}"]
         if unit:
             return end
         name = f"c{len(lines)}"
-        plain, turned = ["shr r1, r1", *end], ["shr r1, r1", "xor r1, osr", *end]
-        return ["tsti r1, 1", f"bz {name}", *(plain if bit else turned), f"{name}:", *(turned if bit else plain)]
+        turned = ["xor r1, osr", *end]
+        return ["shl r1, r1", f"bnn {name}", *(end if bit else turned), f"{name}:", *(turned if bit else end)]
 
     for run in range(1, 6):
-        if run == 3:
-            add("field2: ld r4, [PHASE]", "jr r4", "bad2: jmp bad")
+        if run == 2:                                        # in the middle, because a jump reaches 256 words
+            add("field:", *go, "fault: jmp mark")
         if run < 5:
             add(f"D{run}: waitt r3", "in BUS, msb", "tsti isr, 1", f"bnz D{run}_one")
             add(*count(0, f"D{run + 1}"))
@@ -90,8 +102,8 @@ def program(clocks, sample=None, unit=False):
             add(f"R{run}_one: waitt r3", "in BUS, msb")
             add(*count(1, f"R{run + 1}"))
         else:                                               # a stuff bit has to come
-            add("D5: waitt r3", "tstp BUS, 1", "bnz R1", "jmp bad2")
-            add("R5L: tstp BUS, 0", "bz R5", "waitt r3", "jmp D1", "R5: waitp BUS, 0, to", "bz R5_bad", "sync r5", "jmp D1", "R5_bad: jmp bad2")
+            add("D5: waitt r3", "tstp BUS, 1", "bnz R1", "jmp fault")
+            add("R5L: tstp BUS, 0", "bz R5", "waitt r3", "jmp D1", "R5: waitp BUS, 0, to", "bz R5_bad", "sync r5", "jmp D1", "R5_bad: nop", "jmp fault")
     return "\n".join(lines)
 
 

@@ -1,12 +1,9 @@
 """What all the cases share: busy neighbours, the time that a thread has left, and the verdict of a rate."""
 import importlib.util
-import os
 import sys
 from pathlib import Path
 
 from cocotb.triggers import Timer
-from common import delay
-from quartet import isa
 from quartet.asm import assemble
 
 HERE = Path(__file__).resolve().parent

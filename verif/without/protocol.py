@@ -1,8 +1,9 @@
-"""Six protocols with a thread alone, with a line unit whose eFPGA has only wires, and as in examples/."""
+"""Six protocols with a thread alone, with a line unit whose eFPGA has only wires, with logic for one job, and as in examples/."""
 from binascii import crc32
 from types import SimpleNamespace
 
 import cocotb
+from cocotb.simtime import get_sim_time
 from cocotb.triggers import with_timeout
 from bench import Chip
 from common import Timebase, delay
@@ -28,17 +29,22 @@ ERR, ERR2 = isa.sys_address("ERR"), isa.sys_address("ERR2")
 
 def uart_board(case, clocks):
     board, data = Board(), {word: 0 for word in range(6)}
-    if case == "efpga":
+    if case == "example":
         lib = example("uart", "uart")
         lib.FASTEST_BIT = 4                                 # past what `add` takes
         program = lib.add(board, baud=HZ / clocks)
-    else:
-        program = assemble(uart.receiver(clocks) if case == "thread" else uart.wires(clocks))
-        board.thread(0, program, data=data)
+        busy(board)
+        return board, program
+    program = assemble({"thread": uart.receiver, "wires": uart.wires, "logic": lambda _: uart.logic()}[case](clocks))
+    board.thread(0, program, data=data)
+    pins = 0xFFF0 | isa.READ_PINS.index("ui3")
     if case == "wires":
         div, mid, _ = uart.settings(clocks)
-        ctrl = isa.CTRL_RXEN | isa.CTRL_ALIGN | isa.CTRL_FABEN | 7 << isa.CTRL_RXNB_SHIFT
-        board.line_unit(0, fabric=HERE / "uart_wires.v", ctrl=ctrl, txc=7, div=div, mid=mid, psel=0xFFF0 | isa.READ_PINS.index("ui3"))
+        board.line_unit(0, fabric=HERE / "uart_wires.v", ctrl=isa.CTRL_RXEN | isa.CTRL_ALIGN | isa.CTRL_FABEN | 8 << isa.CTRL_RXNB_SHIFT,
+                        div=div, mid=mid, psel=pins)
+    if case == "logic":
+        board.line_unit(0, fabric=HERE / "uart_logic.v", ctrl=isa.CTRL_RXEN | isa.CTRL_FABEN | 9 << isa.CTRL_RXNB_SHIFT,
+                        div=clocks, mid=clocks // 2 - 1, psel=pins)
     busy(board)
     return board, program
 
@@ -64,13 +70,12 @@ async def uart_receive(dut, case, clocks, peer_ppm=0, chip_ppm=0, count=100):
         head = await chip.read(0, uart.RX_HEAD)
         assert head == count, f"{head} bytes, not {count}"
         words = await chip.read(0, uart.RING, count)
-        got = [w & 0xFF if case != "thread" else w >> 8 for w in words]
+        got = [w >> {"thread": 8, "logic": 1}.get(case, 0) & 0xFF for w in words]
         wrong = [i for i in range(count) if got[i] != sent[i]]
         assert not wrong, f"{len(wrong)} wrong bytes, the first is number {wrong[0]}"
-        if case == "efpga":
-            assert all(w & 0x100 for w in words), "stop bit"
-        else:
-            assert await chip.read(0, uart.GOOD) & (0x8000 if case == "thread" else 1), "stop bit"
+        stop = {"example": 0x100, "logic": 0x200}.get(case)
+        good = all(w & stop for w in words) if stop else await chip.read(0, uart.GOOD) & (0x8000 if case == "thread" else 0x100)
+        assert good, "stop bit"
         assert not await chip.read(0, ERR)
         return share.percent()
 
@@ -86,7 +91,7 @@ async def uart_send(dut, case, clocks, peer_ppm=0, chip_ppm=0, count=60):
     """Bytes without a gap between them."""
     sent = [(i * 91 + (i >> 3)) & 0xFF for i in range(count - 4)] + [0, 255, 0x55, 0xAA]
     frames, board = [byte << 1 | 0x200 for byte in sent], Board()
-    if case == "efpga":
+    if case == "example":
         lib = example("uart", "uart")
         lib.FASTEST_BIT = 1
         program = lib.add(board, baud=HZ / clocks)
@@ -129,19 +134,83 @@ async def uart_send_rate(dut, case, clocks):
             return f"peer {peer_ppm} ppm: {why}"
 
 
+async def uart_rough(dut, case, clocks, peer_ppm):
+    """What the sweep does not have: bytes alone, with pauses around 65,536 clocks, then more bytes than the ring has, and a break."""
+    board, _ = uart_board(case, clocks)
+    shift, cfg = {"thread": 8, "wires": 0, "logic": 1}[case], uart_device.UartConfig(baud=HZ / clocks)
+    async with Chip(dut, {"uio0": 0, "ui3": 1}) as chip:
+        chip.pull("uio0")
+        chip.pull("ui3")
+        peer = uart_device.UartTransmitter(chip.wire("ui3", 0), cfg, Timebase(ppm=peer_ppm))
+        peer.idle()
+        await chip.load(board)
+        await delay(3_000)
+
+        async def arrived(first, sent):
+            await delay(2_000)
+            head = await chip.read(0, uart.RX_HEAD)
+            words = [await chip.read(0, uart.RING + k % 128) for k in range(first, first + len(sent))]
+            assert head == first + len(sent) and [word >> shift & 0xFF for word in words] == sent, f"{head} bytes, from {first} on"
+            return words
+
+        async def stops(words):
+            if case == "logic":
+                return all(word & 0x200 for word in words)
+            return bool(await chip.read(0, uart.GOOD) & (0x8000 if case == "thread" else 0x100))
+
+        sent = [k * 91 & 0xFF | (k & 1) << 7 for k in range(32)]
+        for k, byte in enumerate(sent):
+            await peer.send_frame(byte)
+            await delay((65_536 - 20 * clocks - 60 + 7.7 * k if k % 2 else 3.3 * k) * 1e9 / HZ)
+        words = await arrived(0, sent)
+        await chip.write(0, uart.RX_TAIL, 32)
+        sent = [(k * 37 + 11) & 0xFF for k in range(150)]
+        await peer.send_bytes(sent)
+        words += await arrived(32, sent[:128])
+        assert await chip.read(0, uart.LOST), "nothing was counted as lost"
+        await chip.write(0, uart.RX_TAIL, 160)
+        await peer.send_bytes(sent[:16])
+        words += await arrived(160, sent[:16])
+        assert await stops(words), "stop bit"
+        await peer.send_bytes([0x5A])
+        await peer.send_break(15)
+        await peer.send_bytes([0x5A])
+        await delay(2_000)
+        head = await chip.read(0, uart.RX_HEAD)
+        assert not await stops([await chip.read(0, uart.RING + k % 128) for k in range(176, head)]), "the break was not seen"
+
+
 # ---------------------------------------------------------------- SPI target
 
 SPI_TURN = 4_000                        # ns that the select stays high for the thread alone. The example needs 35
 
 
-async def spi_sweep(dut, case, period, mode=0, ppm=0, rounds=12, seed=1, check=True):
-    """Bursts of writes and reads at random registers, as test_limits of the example."""
+def spi_stops(bus, shortest, longest):
+    """From now on SCK stops between two bytes, at its level of rest."""
+    wait, transfer, count = bus.time.wait, bus.controller.transfer, 0
+
+    def later(ns):
+        nonlocal count
+        count += 1                                          # one for the select, one for the lead, and two for each bit
+        between = count > 2 and (count - 2) % 16 == 0
+        return wait(ns + between * bus.random.uniform(shortest, longest))
+
+    async def again(*what):
+        nonlocal count
+        count = 0
+        return await transfer(*what)
+    bus.time.wait, bus.controller.transfer = later, again
+
+
+async def spi_sweep(dut, case, period, mode=0, ppm=0, rounds=12, seed=1, check=True, lead=None, lag=None, stops=None):
+    """Bursts of writes and reads at random registers, as test_limits of the example. `lead` and `lag`: ns from the select to SCK
+    and back. `stops`: the shortest and the longest stop of SCK between two bytes."""
     tests, lib = example("spi_target", "protocol"), example("spi_target", "spi_target")
     board = Board()
-    if case == "efpga":
+    if case == "example":
         program = lib.add(board, threads=(0, 1), mode=mode)[0]
     else:
-        program = assemble(spi.program(mode))
+        program = assemble({"thread": spi.program, "known": spi.known}[case](mode))
         regs = [0] * 64
         regs[15], regs[32] = 0x33, 0x07
         board.thread(0, program, data={spi.TABLE + k: spi.pair(regs[2 * k], regs[2 * k + 1]) for k in range(32)} | {64: 0})
@@ -150,10 +219,13 @@ async def spi_sweep(dut, case, period, mode=0, ppm=0, rounds=12, seed=1, check=T
         await chip.load(board)
         bus = tests.Bus(chip, mode, period, ppm=-ppm, high=tests.TURN, seed=seed)
         timing = None
-        if case != "efpga":
+        if case != "example":
             bus.high = SPI_TURN
             timing = tests.replace(tests.LIS3DH, output=period / 2 - tests.AROUND, disable=3_000)
-        if check:
+        bus.controller.lead, bus.controller.lag = lead or bus.controller.lead, lag or bus.controller.lag
+        if stops:
+            spi_stops(bus, *stops)
+        elif check:
             bus.check(timing)
         await delay(tests.GAP)
         share = Share(chip, program)
@@ -166,13 +238,13 @@ async def spi_sweep(dut, case, period, mode=0, ppm=0, rounds=12, seed=1, check=T
         await bus.write(15, [0xAA])
         await bus.read(15, 1)
         watch.cancel()
-        if case == "efpga":
+        if case == "example":
             await bus.finish(lib.SpiSensor(None, threads=(0, 1)))
         else:
             await delay(tests.GAP)
             words = await chip.read(0, spi.TABLE, 32)
             got = [value for word in words for value in (word >> 8, spi.reverse(word & 0xFF))]
-            assert got == bus.registers, "registers"
+            assert got == bus.registers, f"registers {[(k, a, b) for k, (a, b) in enumerate(zip(got, bus.registers)) if a != b][:4]}"
             assert not await chip.read(0, ERR) & 0xF
         chip.report.clean()
         return share.percent()
@@ -214,42 +286,63 @@ async def i2s_duplex(dut, clocks, duty=.5, ppm=0, phase=0, frames=12):
         return share.percent()
 
 
-async def i2s_receive(dut, case, clocks, duty=.5, ppm=0, phase=0, frames=28):
-    """24 bits in slots of 32 clocks of SCK, which is the controller's. `clocks` of the chip for one of SCK."""
-    if case == "efpga":
+class Late:
+    """A wire of a device that reaches the chip some ns later."""
+
+    def __init__(self, chip, wire, ns):
+        self.chip, self.wire, self.ns = chip, wire, ns
+
+    async def _later(self, level):
+        await delay(self.ns)
+        self.wire.drive(level)
+
+    def drive(self, level):
+        self.chip.spawn(self._later(level))
+
+    def release(self):
+        self.wire.release()
+
+
+async def i2s_receive(dut, case, clocks, duty=.5, ppm=0, phase=0, frames=28, late=0, odd=None):
+    """24 bits in slots of 32 clocks of SCK, which is the controller's. `clocks` of the chip for one of SCK. WS and SD change
+    `late` ns after SCK falls. `odd`: half frames of another length, among the first ones. Then only the last ten frames count."""
+    if case == "example":
         return await i2s_duplex(dut, clocks, duty, ppm, phase)
     tests, lib = example("i2s", "protocol"), example("i2s", "i2s")
-    board = Board()
-    ctrl = isa.CTRL_RXEN | isa.CTRL_MSB | isa.CTRL_FABEN | 15 << isa.CTRL_RXNB_SHIFT
-    program = assemble({"thread": i2s.one_rate, "any": lambda _: i2s.any_rate(), "wires": lambda c: i2s.wires(c, ctrl)}[case](clocks))
+    board, unit = Board(), case in ("wires", "logic")
+    program = assemble(i2s.one_rate(clocks) if case == "thread" else {"any": i2s.any_rate, "wires": i2s.wires, "logic": i2s.logic}[case]())
     board.thread(0, program, data={word: 0 for word in range(6)})
-    if case == "wires":
-        pins = [isa.READ_PINS.index(name) for name in ("ui5", "ui3")]
-        board.line_unit(0, fabric=HERE / "i2s_wires.v", ctrl=ctrl & ~isa.CTRL_RXEN, div=0, mid=1, psel=0xFF00 | pins[1] << 4 | pins[0])
+    if unit:
+        i2s.line_unit(board, case, HERE)
     busy(board)
-    lead = 2
     async with Chip(dut, tests.PIN_MAP, ppm=-ppm / 20) as chip:
         await chip.load(board)
         pins = [chip.wire(lib.DEFAULT_PINS[name], None if name == "sd_out" else 0) for name in tests.ORDER]
         chip.pull("uio0")
         sent = tests.make_samples(frames, 24, seed=29)
-        device = tests.I2sControllerDevice(pins, Timebase(ppm=ppm, jitter_ns=0.3), sck_hz=HZ / clocks, slot=32, bits=24, duty=duty)
+        if late:
+            pins[1:3] = [Late(chip, pin, late) for pin in pins[1:3]]
+        device = tests.I2sControllerDevice(pins, Timebase(ppm=ppm, jitter_ns=0.3), sck_hz=HZ / clocks, slot=32, bits=24, duty=duty,
+                                           odd_slots=odd)
         share = Share(chip, program)
         watch = chip.spawn(share.run())
         await delay(20 + phase)
-        await device.exchange(sent, lead_frames=lead)
+        await device.exchange(sent, lead_frames=2)
         watch.cancel()
         await delay(2_000)
         head = await chip.read(0, uart.RX_HEAD)
+        if odd:
+            sent, frames = sent[-10:], 10
         assert head % 4 == 0 and head // 4 >= frames, f"{head} words"
         words = await chip.read(0, uart.RING, 128)
         words = [words[k % 128] for k in range(head - 4 * frames, head)]
-        if case != "wires":
+        if not unit:
             words = [word if k % 2 == 0 else (word & 0xFF) << 8 for k, word in enumerate(words)]
         got = lib.unpack_frames(words)
         wrong = [k for k in range(frames) if got[k] != sent[k]]
         assert not wrong, f"{len(wrong)} wrong frames"
-        assert not await chip.read(0, ERR) and not await chip.read(0, ERR2)
+        errors = await chip.read(0, ERR), await chip.read(0, ERR2)
+        assert errors == (0, 0), f"errors {errors}"
         return share.percent()
 
 
@@ -272,13 +365,13 @@ def with_end(words, size):
 
 async def eth_receive(dut, case, clocks, ppm=0, chip_ppm=0, sizes=(64, 65, 300), seed=1):
     """Frames from the station of verif/devices/eth10, with edges 8 ns early or late. The host reads while they come."""
-    if case == "efpga":
+    if case == "example":
         return await eth_example(dut, ppm, chip_ppm, sizes, seed)
     tests = example("eth10", "protocol")
     board = Board()
     program = assemble(eth10.thread(clocks) if case == "thread" else eth10.wires())
     if case == "wires":
-        eth10.wires_board(board, program)
+        eth10.wires_board(board, program, HERE)
     else:
         board.thread(0, program, data={word: 0 for word in range(8)})
     busy(board)
@@ -346,8 +439,8 @@ async def eth_rate(dut, case, clocks, seeds=3, **how):
 
 async def can_talk(dut, case, clocks, sample=None, node_ppm=0, chip_ppm=0, seed=1, frames=None, send=True):
     """Frames in both directions with a node of verif/devices/can, at 1 Mbit/s and with `clocks` of the chip for each bit."""
-    if case == "efpga":
-        return await can_example(dut, clocks, node_ppm, chip_ppm)
+    if case == "example":
+        return await can_today(dut, clocks, node_ppm, chip_ppm)
     tests = example("can", "protocol")
     frames = frames or [*tests.SAMPLES, tests.STUFFED]
     board = Board()
@@ -390,7 +483,51 @@ async def can_talk(dut, case, clocks, sample=None, node_ppm=0, chip_ppm=0, seed=
         return share.percent()
 
 
-async def can_example(dut, clocks, node_ppm, chip_ppm):
+async def can_faults(dut, case, clocks, sample, node_ppm=0, chip_ppm=0):
+    """Frames of the node with a fault of each kind: six dominant bits of the chip for each, no frame kept, and the next good one is."""
+    tests = example("can", "protocol")
+    board = Board()
+    program = assemble(can.program(clocks, sample, case == "wires"))
+    board.thread(0, program, data={word: 0 for word in range(16)} | can.table(program))
+    if case == "wires":
+        can.line_unit(board, HERE)
+    busy(board)
+    async with Chip(dut, {"uio0": 0}, hz=clocks * 1_000_000, ppm=chip_ppm) as chip:
+        chip.pull("uio0", rise_ns=20)
+        timing, used, flags = can_device.Timing(rate=1_000_000), chip.wire("uio0").used, []
+        node = can_device.Node(chip.wire("uio0", 0), Timebase(node_ppm), timing)
+        chip.spawn(can_device.Checker(chip.wire("uio0"), Timebase(), chip.report, timing, 0).run())
+        await chip.load(board)
+        await delay(20_000)
+
+        async def watch():
+            """How long the chip drives the bus each time."""
+            start = None
+            while True:
+                await used.value_change
+                driven = int(used.value) >> 4 != 0
+                if driven and start is None:
+                    start = get_sim_time("ns")
+                elif not driven and start is not None:
+                    flags.append(get_sim_time("ns") - start)
+                    start = None
+        chip.spawn(watch())
+        for n, (fault, frame) in enumerate((fault, frame) for fault in tests.FAULTS for frame in (tests.SAMPLES[1], tests.SAMPLES[5])):
+            flags.clear()
+            result = await with_timeout(node.attempt(frame, fault=fault), 300, "us")
+            await delay(30_000)
+            assert result not in ("sent", "received") and any(5_500 < length < 6_500 for length in flags), f"{fault}: {result} {flags}"
+            assert [await chip.read(0, can.FLAGS), await chip.read(0, can.HEAD)] == [n + 1, 0], fault
+            chip.report.expect(fault)
+            chip.report.violations.clear()
+        assert await node.attempt(tests.SAMPLES[0]) == "sent"
+        await delay(20_000)
+        assert await chip.read(0, can.HEAD) == 1
+        assert not await chip.read(0, ERR) and not await chip.read(0, ERR2)
+        chip.report.clean()
+
+
+async def can_today(dut, clocks, node_ppm, chip_ppm):
     """The controller of today, as `talk` of its tests, with its two busy neighbours."""
     tests = example("can", "protocol")
     lib = tests.can
@@ -425,17 +562,20 @@ async def can_rate(dut, case, clocks, sample=None):
             why = await verdict(can_talk(dut, case, clocks, sample, node_ppm, chip_ppm, seed))
             if why:
                 return f"node {node_ppm} ppm, seed {seed}: {why}"
+        why = case != "example" and await verdict(can_faults(dut, case, clocks, sample, node_ppm, chip_ppm))
+        if why:
+            return f"node {node_ppm} ppm, faults: {why}"
 
 
 # ---------------------------------------------------------------- USB low speed
 
-async def usb_talk(dut, case, clocks=40, ppm=0, host_ppm=0, **how):
+async def usb_talk(dut, case, clocks=40, ppm=0, host_ppm=0):
     """Enumeration, reports, NAK, the lights and a refused request, with the USB host and the checker of verif/devices/usb.
     The line has 1.5 Mbit/s. `clocks` of the chip for each bit."""
     tests, lib = example("usb", "protocol"), example("usb", "usb")
     dev, hz = tests.dev, clocks * 1_500_000
     DEVICE, CONFIG, REPORT = tests.DEVICE, tests.CONFIG, tests.REPORT
-    if case == "efpga":
+    if case == "example":
         tests.HARDWARE = False
         lib.HZ_MIN = tests.usb.HZ_MIN = 0
         async with tests.Bus(dut, ppm=ppm, host_ppm=host_ppm, jitter=0.3, skew=0.099, hz=hz, neighbours=True) as bus:
@@ -452,7 +592,7 @@ async def usb_talk(dut, case, clocks=40, ppm=0, host_ppm=0, **how):
             assert bus.turns()[1] <= 6.5, f"an answer after {bus.turns()[1]:.1f} bits"
             return share.percent()
     board, unit = Board(), case == "wires"
-    program = assemble(usb.program(clocks, unit=unit, **how))
+    program = assemble(usb.program(clocks, unit))
     usb.place(board, program, lib.token, unit, HERE)
     busy(board)
     async with Chip(dut, {"uio0": 0, "uio1": 1}, hz=hz, ppm=ppm) as chip:
@@ -501,9 +641,9 @@ async def usb_talk(dut, case, clocks=40, ppm=0, host_ppm=0, **how):
         return share.percent()
 
 
-async def usb_rate(dut, case, clocks=40, **how):
+async def usb_rate(dut, case, clocks=40):
     for ppm, host_ppm in ((0, 0), (14900, -500), (-14900, 500)):
-        why = await verdict(usb_talk(dut, case, clocks, ppm, host_ppm, **how))
+        why = await verdict(with_timeout(usb_talk(dut, case, clocks, ppm, host_ppm), 60, "ms"))
         if why:
             return f"chip {ppm} ppm: {why}"
 
@@ -511,16 +651,17 @@ async def usb_rate(dut, case, clocks=40, **how):
 # ---------------------------------------------------------------- the table
 
 # protocol: the sweep over clocks and phases, one plain transfer for the free share, and for each case the highest rate and the
-# next step, which has to fail. All in clocks of the chip for one bit, but SPI in ns for one clock of SCK.
+# next step, which has to fail. All in clocks of the chip for one bit, but SPI in ns for one clock of SCK. `example` is the one of
+# examples/, pushed past what its driver promises.
 TABLE = {
-    "uart_receive": (uart_rate, uart_receive, {"thread": ((12,), (11,)), "wires": ((10,), (9,)), "efpga": ((7,), (6,))}),
-    "uart_send": (uart_send_rate, uart_send, {"thread": ((8,), (7,)), "wires": ((5,), (4,)), "efpga": ((7,), (6,))}),
-    "spi_target": (spi_rate, spi_sweep, {"thread": ((376,), (374,)), "efpga": ((193,), (192,))}),
-    "i2s_receive": (i2s_rate, i2s_receive, {"thread": ((8.05,), (8,)), "any": ((16.5,), (16,)), "wires": ((6,), (5.9,)),
-                                            "efpga": ((9.5,), (9.4,))}),
-    "can": (can_rate, can_talk, {"thread": ((60, 20), (56, 20)), "wires": ((60, 24), (56, 24)), "efpga": ((60,), (56,))}),
-    "eth10_receive": (eth_rate, eth_receive, {"thread": ((20.32,), (20.1,)), "wires": ((6,), (5.9,)), "efpga": ((6,), None)}),
-    "usb_low_speed": (usb_rate, usb_talk, {"thread": ((40,), (39,)), "wires": ((40,), (39,)), "efpga": ((34,), (33,))}),
+    "uart_receive": (uart_rate, uart_receive, {"thread": ((10.01,), (10,)), "wires": ((8,), (7,)), "logic": ((3,), (2,)), "example": ((7,), (6,))}),
+    "uart_send": (uart_send_rate, uart_send, {"thread": ((8,), (7,)), "wires": ((2,), (1,)), "example": ((7,), (6,))}),
+    "spi_target": (spi_rate, spi_sweep, {"thread": ((376,), (374,)), "known": ((270,), (266,)), "example": ((193,), (192,))}),
+    "i2s_receive": (i2s_rate, i2s_receive, {"thread": ((7.87,), (7.8,)), "any": ((14.9,), (14.8,)), "wires": ((2.95,), (2.92,)),
+                                            "logic": ((2.95,), (2.92,)), "example": ((9.5,), (9.4,))}),
+    "can": (can_rate, can_talk, {"thread": ((56, 16), (52, 16)), "wires": ((52, 16), (48, 16)), "example": ((60,), (56,))}),
+    "eth10_receive": (eth_rate, eth_receive, {"thread": ((18.79,), (18.54,)), "wires": ((6,), (5.9,)), "example": ((6,), None)}),
+    "usb_low_speed": (usb_rate, usb_talk, {"thread": ((36,), (32,)), "wires": ((36,), (32,)), "example": ((34,), (33,))}),
 }
 
 
@@ -545,6 +686,38 @@ def limit(protocol, case):
 for protocol_ in TABLE:
     for case_ in TABLE[protocol_][2]:
         globals()[f"{protocol_}_{case_}"] = cocotb.test()(limit(protocol_, case_))
+
+
+@cocotb.test()
+async def uart_receive_rough(dut):
+    """The new receivers at their highest rate."""
+    for case in ("thread", "wires", "logic"):
+        for peer_ppm in (0, 23_000, -25_000):
+            why = await verdict(uart_rough(dut, case, TABLE["uart_receive"][2][case][0][0], peer_ppm))
+            assert not why, f"{case}, peer {peer_ppm} ppm: {why}"
+
+
+@cocotb.test()
+async def spi_target_stops(dut):
+    """Another distance from the select to SCK does no harm. A stop of SCK in a transfer: the thread alone loses an edge while it looks
+    at the select, if the stop is long. The example takes any."""
+    for case, period, short in (("thread", 376, 500), ("known", 270, 1_300), ("example", 200, 30_000)):
+        for mode in (0, 3):
+            for how in ({"lead": 20 if case != "example" else 50}, {"lead": 900, "lag": 700}, {"stops": (0, short)}):
+                why = await verdict(spi_sweep(dut, case, period, mode, 100, rounds=6, seed=3, check=False, **how))
+                assert not why, f"{case}, mode {mode}, {how}: {why}"
+        if case != "example":
+            why = await verdict(spi_sweep(dut, case, period, 0, 100, rounds=6, seed=3, stops=(900, 9_000)))
+            assert why, f"{case}: no stop does harm"
+
+
+@cocotb.test()
+async def i2s_receive_late(dut):
+    """What the logic gives: at 6 clocks for a bit SD and WS may come 30 ns after the falling edge of SCK, and a half frame of another length costs a frame or two."""
+    for how, wires in (({"late": 15}, True), ({"late": 30}, False), ({"odd": {9: 31}}, False), ({"odd": {8: 40}}, False)):
+        for case, good in (("logic", True), ("wires", wires)):
+            why = await verdict(i2s_receive(dut, case, 6, ppm=2000, **how))
+            assert bool(why) != good, f"{case} {how}: {why}"
 
 
 @cocotb.test()

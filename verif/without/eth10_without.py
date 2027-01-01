@@ -3,6 +3,7 @@ of the frame with its CRC. A bit changes in its middle: its second half has its 
 """
 from math import ceil
 
+from quartet import isa
 from uart_without import RING, RX_HEAD, weave
 
 FRAMES, END = 6, 7                      # words of the page: how many frames, and RX_HEAD at the end of the last one
@@ -47,14 +48,19 @@ def thread(clocks):
         "end: in RX", "st isr, [r2]", *PUBLISH, *CLOSE, "jmp hunt"])
 
 
-# Case 2 at 10 Mbit/s: six clocks for a bit, and both line units of the cluster with the eFPGA as wires (uart_wires.v).
+# Case 2 at 10 Mbit/s: six clocks for a bit, and one line unit with the eFPGA as wires (eth10_wires.v). So it has no CRC: the CRC
+# register takes a sample of the wire in every clock. With the polynomial x^16 its high half gets each sample XOR the one of 16
+# clocks before. The thread reads it twice, 16 clocks apart, and the XOR of both is the last 16 samples, the newest in bit 0.
 #
-# The other unit takes a sample in every clock, and its last 16 are in LUX.RXD. The thread runs in turns of 48 or 96 clocks, so
-# in every turn it finds the samples in the same place against the bit timer of its own unit, which never stops. There is an
-# edge in the middle of every bit. State j: the last one was between the samples j and j + 1. If it is one place later or
-# earlier in this turn, the thread moves MID with it. So the unit samples each bit 1 to 2 clocks after the edge.
-DIV, TABLE, WAITING, FRAME = 6, 64, 12, 24
-STATES = range(1, 7)
+# The thread runs in turns of 48 or 96 clocks, so in every turn it finds the samples in the same place against the bit timer, which
+# never stops. There is an edge in the middle of every bit. State j: the last one is between the samples j and j + 1. If it is one
+# place later or earlier in this turn, the thread moves MID with it. So the unit samples each bit 1 to 2 clocks after the edge.
+DIV, TABLE, WAITING, FRAME = 6, 16, 12, 24
+STATES = range(1, DIV + 1)
+READS = "ld r1, LU.CRCH", "ld r4, LU.CRCH"                  # 6 and 2 instructions before a turn
+EDGES = ["xor r1, r4", "shr r4, r1", "xor r4, r1              ; a one for each edge"]
+LEAD = 9                                                    # instructions from the write of DIV to the first turn
+OFF_ON = [isa.CTRL_FABEN | isa.CTRL_HUNT | 15 << isa.CTRL_RXNB_SHIFT | on for on in (0, isa.CTRL_RXEN)]
 
 
 class Turn:
@@ -81,57 +87,42 @@ def good_moment(slot, old, new, first):
 
 
 def wires():
-    """The program, its table of places and the first values of the registers come from `wires_board`."""
-    setup = [NAMES, f"ldi r3, {RING}", "ld r5, [RX_HEAD]", "own r2, r5", "or r2, r3", "ld osr, [8]             ; CTRL with the receiver off",
-             "ld isr, [9]             ; and on", "ld r0, [10]", "ldi r1, 6"]
-    go = ["st r1, LU.DIV            ; the bit timer starts here", "st isr, LU.CTRL", "st r0, LUX.CTRL          ; and the samples here"]
-    lead = 9                                                # instructions from the write of DIV to the first turn
-    start = 4 * lead
-    words = (start - 4 * 2 - 2) // 16 - 1                   # the sample 0 of the word that the first turn finds
-    sample = 4 * 2 + 2 + 16 * words
-    timer = lambda clock: (clock - 1) % DIV                 # noqa: E731
-    first = timer(start)
-    mid = {j: timer(sample + j + 2) for j in STATES}
+    """The program. Its table of places and the first values of the registers come from `wires_board`."""
+    first = (4 * LEAD - 1) % DIV
+    mid = {j: (first - 8 - j) % DIV for j in STATES}        # in slot 0 the sample j is 9 + j clocks old
     near = lambda j, step: (j - 1 + step) % DIV + 1         # noqa: E731
-    c = Turn()
-    c.lines += [*setup, *go, *["nop"] * (lead - 3 - 1), "jmp idle"]
-    look = ["ld r1, LUX.RXD", "shr r4, r1", "xor r4, r1              ; a one for each edge"]
-    bit = lambda j, step: 1 << j + step                     # noqa: E731
     store = ["ld r0, LU.RXD", "st r0, [r2]", *PUBLISH]
+    c = Turn()
+    c.lines += [NAMES, f"ldi r3, {RING}", "ld r5, [RX_HEAD]", "own r2, r5", "or r2, r3", "ld osr, [8]             ; CTRL with the receiver off",
+                "ld isr, [9]             ; and on", f"ldi r1, {DIV}", "st r1, LU.DIV            ; the bit timer starts here", "st isr, LU.CTRL",
+                "nop", READS[0], *["nop"] * 3, READS[1], "jmp idle"]
     for j in STATES:
-        moment = next(slot for slot in (16, 17, 18)
-                      if all(good_moment(slot, mid[near(j, -step)], mid[j], first) for step in (1, -1)))
-        c.piece(f"frame{j}", 0, *look, f"tsti r4, {bit(j, 0)}", f"bnz frame{j}_same", f"tsti r4, {bit(j, 1)}",
-                f"bnz frame{near(j, 1)}_7", f"tsti r4, {bit(j, -1)}", f"bnz frame{near(j, -1)}_9", "jmp end")
+        moment = next(slot for slot in (16, 17) if all(good_moment(slot, mid[near(j, step)], mid[j], first) for step in (1, -1)))
+        c.piece(f"frame{j}", 0, *EDGES, f"tsti r4, {1 << j}", f"bnz frame{j}_same", f"tsti r4, {1 << j + 1}", f"bnz frame{near(j, 1)}_7",
+                f"tsti r4, {1 << j - 1}", f"bnz frame{near(j, -1)}_9", "jmp end")
         c.piece(f"frame{j}_same", 5, "nop", "nop")
         c.piece(f"frame{j}_7", 7, "nop", "nop")
-        c.piece(f"frame{j}_9", 9, f"ldi r1, {mid[j]}", *store, *["nop"] * (moment - 16), "st r1, LU.MID", until=FRAME - 1,
-                jump=f"frame{j}")
+        c.piece(f"frame{j}_9", 9, f"ldi r1, {mid[j]}", *store, *["nop"] * (moment - 16), "st r1, LU.MID", *["nop"] * (17 - moment),
+                READS[0], *["nop"] * 3, READS[1], until=FRAME - 1, jump=f"frame{j}")
     c.piece("end", 10, *store, "ldi r1, 4", "pause: djnz r1, pause", *["nop"] * 13)          # up to slot 34 of two turns
-    c.piece("last", 34, *store, *CLOSE, "st osr, LU.CTRL", "st isr, LU.CTRL", until=2 * FRAME - 1, jump="idle")
-    c.piece("idle", 0, *look, "bz quiet", "andi r4, 63", f"addi r4, {TABLE}", "ld r0, [r4]", "jr r0")
-    c.piece("quiet", 4, until=WAITING - 1, jump="idle")
-    c.piece("none", 8, until=WAITING - 1, jump="idle")
+    c.piece("last", 34, *store, *CLOSE, "st osr, LU.CTRL", "st isr, LU.CTRL", until=2 * FRAME - 1, jump="again")
+    c.piece("idle", 0, *EDGES, "bz quiet", "andi r4, 63", f"ld r0, [r4+{TABLE}]", READS[0], "jr r0")
+    c.piece("quiet", 4, "nop", "nop", READS[0], "nop")
+    c.piece("none", 8, "nop", "nop", READS[1], until=WAITING - 1, jump="idle")
+    c.piece("again", 0, *["nop"] * 6, READS[0], "jmp none")
     for j in STATES:                                        # 80 bits drift 0.1 clocks, so nobody follows the edges here
         c.piece(f"wait{j}", 0, "bdue lost", *["nop"] * 4, "teste LU.RXF", f"bnz frame{j}_7", until=WAITING - 1, jump=f"wait{j}")
-    c.piece("lost", 1, "st osr, LU.CTRL", "st isr, LU.CTRL", until=WAITING - 1, jump="idle")
-    for j in STATES:
         c.piece(f"found{j}", 8, f"ldi r1, {mid[j]}", "st r1, LU.MID", "st osr, LU.CTRL         ; the bits of before are not in order",
                 "teste LU.RXF            ; an old word does not count",
-                "st isr, LU.CTRL", "ldi r1, 0xBC", "ldih r1, 2              ; 700 clocks", "sync r1", until=2 * WAITING - 1, jump=f"wait{j}")
+                "st isr, LU.CTRL", "ldi r1, 700 & 255", "ldih r1, 700 >> 8", "sync r1", until=2 * WAITING - 1, jump=f"wait{j}")
+    c.piece("lost", 1, "st osr, LU.CTRL", "st isr, LU.CTRL", until=WAITING - 1, jump="again")
     return "\n".join(c.lines)
 
 
-def wires_board(board, program):
-    """Both line units, and the table: from the edges between the first samples to the place of the program."""
-    from quartet import isa
-    from rivals import HERE
-    state = lambda mask: next((j for j in STATES if (mask | (mask & 1) << 6) >> j & 1), 0)    # noqa: E731
+def wires_board(board, program, folder):
+    """The line unit, and the table: from the edges between the newest samples to the place of the program."""
+    state = lambda mask: next((j for j in STATES if (mask | (mask & 1) << DIV) >> j & 1), 0)    # noqa: E731
     table = [program.names[f"found{state(mask)}" if mask else "none"]["value"] for mask in range(64)]
-    off = isa.CTRL_FABEN | isa.CTRL_HUNT | 15 << isa.CTRL_RXNB_SHIFT
-    on = off | isa.CTRL_RXEN
-    board.thread(0, program, data={word: 0 for word in range(8)} | {8: off, 9: on, 10: on & ~isa.CTRL_HUNT}
-                 | {TABLE + k: place for k, place in enumerate(table)})
-    pins = 0xFFF0 | isa.READ_PINS.index("ui3")
-    board.line_unit(0, fabric=HERE / "uart_wires.v", ctrl=off, div=DIV, mid=0, sync=0xD5, psel=pins)
-    board.line_unit(1, fabric=HERE / "uart_wires.v", ctrl=off & ~isa.CTRL_HUNT, div=1, mid=0, psel=pins)
+    board.thread(0, program, data={word: 0 for word in range(8)} | {8: OFF_ON[0], 9: OFF_ON[1]} | {TABLE + k: place for k, place in enumerate(table)})
+    board.line_unit(0, fabric=folder / "eth10_wires.v", ctrl=OFF_ON[0], div=DIV, mid=0, sync=0xD5, poly=0x10000, seed=0,
+                    psel=0xFFF0 | isa.READ_PINS.index("ui3"))

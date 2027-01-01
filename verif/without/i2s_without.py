@@ -1,10 +1,11 @@
-"""I2S receivers (24 bits in slots of 32 clocks) without the eFPGA. A frame is four words of the ring, as in examples/i2s.
+"""I2S receivers (24 bits in slots of 32 clocks) without the logic of the eFPGA, and one with it. A frame is four words of the ring, as in examples/i2s.
 
 WS and SD change when SCK falls, and WS one clock of SCK before the first bit. So bit i is on the wire from i + 1 to i + 2
 clocks of SCK after the edge of WS, and that edge starts each half of a frame.
 """
 from math import ceil, floor
 
+from quartet import isa
 from uart_without import LOST, RING, RX_HEAD, weave
 
 OFF = 2200e-6                           # both clocks: 2000 ppm of SCK, 100 of the chip, and a little
@@ -53,41 +54,54 @@ def one_rate(clocks):
 
 
 def any_rate():
-    """Case 1 for any clock of SCK below the highest one: it waits for both edges of each bit."""
+    """Case 1 for any clock of SCK below the highest one: it waits for both edges of each bit. It stores a word only after it has
+    seen SCK high, where there is time: behind that edge it has until SCK falls, and the next look is for the falling edge."""
     lines = []
     for half in (0, 1):
         lines += [f"waitp WS, {half}"]
         for bit in range(BITS):
-            lines += ["waitp SCK, 1", "waitp SCK, 0", "in SD, msb"]
-            if bit in (15, 23):
-                lines += [f"st isr, [r2+{2 * half + bit // 16}]"]
+            store = [f"st isr, [r2+{2 * half}]"] if bit == 16 else []
+            lines += ["waitp SCK, 1", *store, "waitp SCK, 0", "in SD, msb"]
+        lines += [f"st isr, [r2+{2 * half + 1}]"]
     return "\n".join([NAMES, f"ldi r3, {RING}", "ld r5, [RX_HEAD]", "own r2, r5", "or r2, r3", "waitp WS, 1", "loop:", *lines,
                       "addi r5, 4", *PUBLISH, "jmp loop",
                       *FULL, "waitp WS, 0", "waitp WS, 1", "jmp again", "again: ld r1, [RX_TAIL]", "add r1, r3", "cmp r5, r1",
                       "bz full", "jmp loop"])
 
 
-def start(clocks):
-    """For `wires`: the instruction after the edge of WS that starts the receiver, and how many bits have passed by then.
-
-    From the clock that samples WS to that of the last rising edge of SCK that does not count there are 4 * slot clocks at most,
-    and to the first one that counts 4 * slot + 4 at least. SCK is high from 35 % to 65 % of the time."""
-    for slot in range(1, 60):
-        for passed in range(1, 15):
-            if 4 * slot >= (passed - .35) * clocks + MARGIN and 4 * slot + 4 <= (passed + .35) * clocks - MARGIN:
-                return slot, passed - 1
-    return 2, 1
+CTRL = isa.CTRL_RXEN | isa.CTRL_MSB | isa.CTRL_FABEN | 15 << isa.CTRL_RXNB_SHIFT
+SCK, WS, SD = (isa.READ_PINS.index(name) for name in ("ui3", "ui4", "ui5"))
 
 
-def wires(clocks, rxen):
-    """Case 2, with the eFPGA as wires: see i2s_wires.v. The line unit takes a bit at each rising edge of SCK, and the thread
-    only starts it at the right bit and moves the words. `rxen`: CTRL for words of 16 bits."""
-    slot, passed = start(clocks)
-    first = rxen & ~0xF00 | (15 - passed) << 8
-    return "\n".join([NAMES, f"ldi r3, {RING}", "ld r5, [RX_HEAD]", "own r2, r5", "or r2, r3", f"li r0, {first}", f"li r4, {rxen}",
-                      "waitp WS, 1", "waitp WS, 0", *["nop"] * (slot - 1), "st r0, LU.CTRL",
-                      *["nop"] * ceil(1.5 * clocks / 4), "st r4, LU.CTRL",
-                      *["waite LU.RXF", "ld r1, LU.RXD           ; the first frame is not complete"] * 4,
-                      "loop:", *(line for k in range(4) for line in ("waite LU.RXF", "ld r1, LU.RXD", f"st r1, [r2+{k}]")),
+def words(start, third=(), fourth=()):
+    """The line unit has the bits, and the thread moves the words: four for a frame, the first one after `start`. `third` and
+    `fourth`: what to do after those words."""
+    def frame(keep):
+        return [line for k in range(4) for line in ("waite LU.RXF", "ld r1, LU.RXD", *[f"st r1, [r2+{k}]"] * keep,
+                                                    *{2: third, 3: fourth}.get(k, ()))]
+    return "\n".join([NAMES, f"ldi r3, {RING}", "ld r5, [RX_HEAD]", "own r2, r5", "or r2, r3", *start, "loop:", *frame(True),
                       "addi r5, 4", *PUBLISH, "jmp loop",
-                      *FULL, *["waite LU.RXF", "ld r1, LU.RXD"] * 4, "ld r1, [RX_TAIL]", "add r1, r3", "cmp r5, r1", "bz full", "jmp loop"])
+                      *FULL, *frame(False), "ld r1, [RX_TAIL]", "add r1, r3", "cmp r5, r1", "bz full", "jmp loop"])
+
+
+def wires():
+    """Case 2, with the eFPGA as wires (i2s_wires.v), for any clock of SCK. The unit looks for its start pattern, seven ones and a
+    zero, and the bits that it gets are first those of WS. So its words start right after the edge of WS. In the first frame the
+    thread gives it SD instead of WS, and drops that frame. Nobody looks at WS again."""
+    return words([f"li r0, {0xFF00 | SCK << 4 | SD}", "waite LU.RXF", "ld r1, LU.RXD", "st r0, LU.PSEL", *["waite LU.RXF", "ld r1, LU.RXD"] * 3])
+
+
+def logic():
+    """Case 3, with logic (i2s_logic.v), for any clock of SCK. EV0 says that a left half begins: right after the fourth word, and
+    not before. If not, the thread does not keep the frame and waits for the next one."""
+    return words(["start: waite LU.RXF | LU.EV0, get", "ld r1, LU.RXD            ; what came before", "tsti r7, 4              ; EV0",
+                  "bz start"],
+                 ["teste LU.EV0", "bnz start"], ["teste LU.EV0", "bz start"])
+
+
+def line_unit(board, case, folder):
+    """Case 2 starts with WS in the place of SD."""
+    if case == "wires":
+        board.line_unit(0, fabric=folder / "i2s_wires.v", ctrl=CTRL | isa.CTRL_HUNT, div=0, mid=1, sync=0xFE, psel=0xFF00 | SCK << 4 | WS)
+    else:
+        board.line_unit(0, fabric=folder / "i2s_logic.v", ctrl=CTRL, psel=0xF000 | SD << 8 | WS << 4 | SCK)
