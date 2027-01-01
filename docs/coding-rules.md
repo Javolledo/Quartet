@@ -4,7 +4,8 @@ These rules apply to everything under `src/`. The goal is code that a reader who
 file by file, and that the open tools (Yosys, Verilator, Icarus) read the same way.
 
 - **Language:** SystemVerilog, the synthesizable subset listed in section 2.
-- **Checked by:** `V` = Verilator `-Wall`, `Y` = Yosys `check -assert`, `P` = `verif/rules.py`, `R` = review.
+- **Checked by:** `V` = Verilator `-Wall`, `Y` = Yosys `check -assert`, `P` = a script, `verif/rules.py` or
+  `verif/structure.py`, `F` = formal proof, `verif/recovery`, `R` = review.
 - **Exceptions:** write `// waive <ID>: <reason>` on the line that breaks the rule. No reason, no exception.
 - The code in `prototype/` is older than these rules and does not follow them. It is there to back up numbers, and none of
   it goes to silicon.
@@ -16,10 +17,10 @@ file by file, and that the open tools (Yosys, Verilator, Icarus) read the same w
 | S-01 | One module or package per file, and the file has its name. | V, P |
 | S-02 | One job per module. If its purpose needs an "and", split it. | R |
 | S-03 | The `tt_um_*` wrapper holds only pins, the reset synchroniser, the input synchronisers and one instance of the core. | R |
-| S-04 | Every asynchronous input goes through two flip-flops before any logic. | R |
-| S-05 | Every pin output and every output enable comes straight from a flip-flop. | R |
+| S-04 | Every asynchronous input goes through two flip-flops before any logic. | P |
+| S-05 | Every pin output and every output enable comes straight from a flip-flop. | P |
 | S-06 | Control and data path are separate blocks inside a module. | R |
-| S-07 | Every flip-flop is driven and used, and every branch can be reached. | V, R |
+| S-07 | Every flip-flop is driven and used, and every branch can be reached. | V, P, R |
 | S-08 | A module used by a single parent starts with the parent's name: `lu_fabric` lives in `lu`. | R |
 
 ## 2. Language
@@ -61,15 +62,16 @@ Lint covers N-06, and `verif/rules.py` the suffixes of N-04, N-05 and N-07. The 
 
 | ID | Rule | Check |
 |---|---|---|
-| C-01 | One clock, `clk`, rising edge. An external clock is a data signal: sample it and look for its edges. | R |
-| C-02 | No gated or divided clocks. Use an enable. | R |
-| C-03 | One reset, `rst_n`. It asserts at once and releases in step with the clock, in a single synchroniser module. | R |
-| C-04 | Every flip-flop has a reset value in its `always_ff`. A value in the declaration is forbidden: it does nothing in silicon. | V, R |
-| C-05 | Reset only drives reset pins. It never enters the logic. | V, R |
-| C-06 | No latches. The only exception is the configuration bit, a library cell kept in `src/tech/`. | V, Y |
+| C-01 | One clock, `clk`, rising edge. An external clock is a data signal: sample it and look for its edges. | P |
+| C-02 | No gated or divided clocks. Use an enable. | P |
+| C-03 | One reset, `rst_n`. It asserts at once and releases in step with the clock, in a single synchroniser module. | P |
+| C-04 | Every flip-flop has a reset value in its `always_ff`. A value in the declaration is forbidden: it does nothing in silicon. | V, P |
+| C-05 | Reset only drives reset pins. It never enters the logic. | V, P |
+| C-06 | No latches. The only exception is the configuration bit, a library cell kept in `src/tech/`. | V, Y, P |
 | C-07 | A state machine has an `enum`, one block for the next state and one for the registers. `default` returns to the reset state. | R |
-| C-08 | Every counter returns to a known value from any value it can hold. | R |
+| C-08 | Every counter returns to a known value from any value it can hold. | F, R |
 | C-09 | Configuration made only of zeros does nothing: no pin driven, no event raised, no thread running. | test |
+| C-10 | No state is a trap. Whatever a block holds, also what it can never reach, the normal way to stop it makes it forget it. | F |
 
 ## 5. Combinational logic and instances
 
@@ -90,7 +92,7 @@ Lint covers N-06, and `verif/rules.py` the suffixes of N-04, N-05 and N-07. The 
 | ID | Rule | Check |
 |---|---|---|
 | F-01 | Three spaces per level, no tabs, 120 columns at most, one statement per line. | P |
-| F-02 | `begin` and `end` always, also for a single statement. | P |
+| F-02 | `begin` and `end` always, also for a single statement. Only a case item that gives a value to one signal may stay on its line. | P |
 | F-03 | Every module has the header of section 8: purpose, interface, latency. | P |
 | F-04 | Comment every register that is not obvious from its name, and every decision that a reader could question. | R |
 | F-05 | A comment gives the reason. It does not repeat the line in words. | R |

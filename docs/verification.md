@@ -13,6 +13,8 @@ Three rules guided all of it:
 |---|---|---|---|
 | Attack on the text | Can the specification itself be wrong? | Three AI models that try to break it, before any RTL | Section 2 |
 | Lint | Is the RTL plain and without surprises? | Verilator, Icarus and Yosys, no warning allowed | `verif/lint.sh` |
+| Structure | One clock, one reset, every input synchronised, every output from a flip-flop? | The netlist of Yosys, and 13 broken copies | `verif/structure.py` |
+| Recovery proof | Is there a state with no way out? | SMT, from any value of the flip-flops | `verif/recovery/recovery.py` |
 | Lockstep | Does the RTL do what the specification says, in every clock? | A second implementation in C++ | `verif/lockstep/run.sh` |
 | eFPGA proof | Do these 39 words do the same as this Verilog? | SAT, for every input | `python -m quartet.fabric x.v --prove --spoil` |
 | Isolation proof | Can a protocol disturb its neighbours? | SAT, for every program and configuration | `verif/isolation/run.sh` |
@@ -71,6 +73,10 @@ and pins of that group are the same in both copies in every clock, for ever.
   reset, loaded through the pins of the host, fulfils them for 399 clocks while the others attack.
 - 22 copies of the RTL with one permission check less, one turn that depends on another thread or one register shared by two are all caught.
 
+**No state is a trap.** The lockstep starts from reset, so it never visits a value that the chip should not reach. [Another proof](../verif/recovery) starts each block with any value in its flip-flops. Raising the
+select once is enough for the host port to read and write well again, and to stop the threads. Halting a thread removes its old actions, and turning a line unit or an eFPGA off makes it forget what it was doing.
+The same proofs show that the data of a configuration latch never moves while the latch closes. 15 broken copies are all caught.
+
 ## 6. Protocols against devices that somebody else wrote
 
 Models of UART, LIN, I2C, 1-Wire, PS/2, SPI, JTAG, SWD, CAN, USB and 10BASE-T devices are in [`verif/devices`](../verif/devices). Each one was written from the public standard and the data sheet of a real part, by an author
@@ -90,9 +96,10 @@ They run on the C++ model, which is fast, and the first and the last kind also o
 **A third party.** We wrote both ends of these wires. So the decoders of [sigrok](https://sigrok.org), written by other people for real logic analysers, read the same wires, and their list has to be exactly the
 one of the test: the same bytes, in the same order, and nothing else. A run with one wrong bit has to be noticed, for every protocol.
 
-**Real devices.** The sigrok project publishes 1,018 recordings of real devices, made with logic analysers. [`verif/captures`](../verif/captures) plays into the pins those that a chip can understand by listening: 225, of UART, DMX512,
-LIN, CAN, PS/2 and SPI. At first the chip and sigrok said the same in 209. Three of the other 16 showed two faults of our programs that no device model had found: an SPI sensor that mixed two address bits when the clock was slow,
-and a wrong length in a log. Next to the second one there was a worse one, a word lost in a read from address 0. In the other 13 the recording breaks its standard, or cannot be replayed as it is. [Each one is explained](../verif/captures/differences.md).
+**Real devices.** The sigrok project publishes 1,018 recordings of real devices, made with logic analysers. [`verif/captures`](../verif/captures) plays into the pins those that a chip can understand by listening: 364, of UART, DMX512,
+LIN, CAN, PS/2, SPI and I2C. At first the chip and sigrok said the same in 326. Ten of the other 38 showed four faults of our programs that no device model had found: an SPI sensor that mixed two address bits when the clock was slow,
+a wrong length in a log, and an I2C sensor that could miss a START or store an address as data after an unusual STOP. Next to the second one there was a worse one, a word lost in a read from address 0.
+In the other 28 the recording breaks its standard, cannot be replayed as it is, or comes from a device that had its own reasons to refuse. [Each one is explained](../verif/captures/differences.md).
 
 **An assumption that hid mistakes.** At first a transfer of the host took 7 clocks on the model. On the wire it takes 360 at 8 MHz. Every test passed. With the true time seven of them failed: two promised more Ethernet
 frames per second than the host can fetch, and the others needed a host that answers at once. The model now takes the same time as the pins, and one test measures it.
@@ -123,6 +130,7 @@ So that no model confirms its own mistakes, the work crosses from one to another
 | Devices: SPI, JTAG, SWD, CAN, USB, 10BASE-T | GPT-6.3 Astra | Gemini 4 Neon. USB and 10BASE-T only in part |
 | Compiler of the eFPGA | Claude Opus 5.6, GPT-6.3 Astra | A proof for each result |
 | Isolation proof | Claude Opus 5.6 | 22 broken copies, and every assumption shown to be needed |
+| Structure and recovery proof | Claude Opus 5.6 | 13 and 15 broken copies |
 | Programs of `examples/` | An author who did not write the device | sigrok, and the review of another model |
 | Layout | Claude Opus 5.6 and Sonnet 5.6 | Precheck of Tiny Tapeout, LVS, netlist simulation |
 

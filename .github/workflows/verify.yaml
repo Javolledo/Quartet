@@ -24,7 +24,9 @@ jobs:
       - name: Python packages
         run: python -m venv .venv && .venv/bin/pip install -r test/requirements.txt
       - name: Strict lint
-        run: verif/lint.sh
+        run: verif/lint.sh && python verif/structure.py --broken
+      - name: No state is a trap
+        run: python verif/recovery/recovery.py && python verif/recovery/recovery.py --broken
       - name: RTL against the model, one minute
         run: verif/lockstep/run.sh 1
 

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Lint of the RTL (rule T-05), with one and two clusters: Verilator with every warning, Icarus and Yosys, and the
-# coding rules that a program can read (rules.py).
+# Lint of the RTL (rule T-05), with one and two clusters: Verilator with every warning, Icarus and Yosys, the coding
+# rules that a program can read (rules.py), and clocks, resets, synchronisers, outputs and latches (structure.py).
 # Any message is an error. Usage: verif/lint.sh
 cd "$(dirname "$0")/../src" || exit 1
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
@@ -9,6 +9,7 @@ top=tt_um_quartet
 # The library cell of the configuration latches, only for its ports.
 echo 'module sg13cmos5l_dlhrq_1 (input D, GATE, RESET_B, output Q); assign Q = D & GATE & RESET_B; endmodule' > "$work/sg13cmos5l_dlhrq_1.sv"
 python3 ../verif/rules.py > "$work/rules" 2>&1 &
+python3 ../verif/structure.py > "$work/structure" 2>&1 &
 for n in 1 2; do
    verilator --lint-only -Wall --top-module $top -GN_CLUSTER=$n "${files[@]}" > "$work/verilator.$n" 2>&1 &
    verilator --lint-only -Wall -DCFG_LATCH --top-module $top -GN_CLUSTER=$n "${files[@]}" "$work/sg13cmos5l_dlhrq_1.sv" > "$work/verilator.latch.$n" 2>&1 &
