@@ -197,6 +197,7 @@ async def responder_limits(dut, baud, peer_ppm, chip_ppm):
 async def fastest(dut):
     """Above the 20 kbit/s of the standard: raises the rate until a publish and a request fail."""
     best = 0
+    limits, lib.SHORTEST_BIT = lib.SHORTEST_BIT, dict.fromkeys(lib.SHORTEST_BIT, 50)        # past what add() takes
     for baud in (100_000, 200_000, 300_000, 400_000, 500_000, 750_000, 1_000_000):
         async with Chip(dut, {BUS: 0}) as chip:
             chip.pull(BUS)
@@ -219,12 +220,14 @@ async def fastest(dut):
                 print(f"fails at {baud} baud: {type(error).__name__}: {error}"[:90], flush=True)
                 break
             best = baud
+    lib.SHORTEST_BIT = limits
     for role in ("commander", "responder"):
         words, data = sizes(role)
         rate = f", fastest tried that passes {best} baud" if role == "commander" else ""
         print(f"resources {role}: 1 thread, 0 line units, 0 LUTs, {words} program words, {data} data words{rate}",
               flush=True)
-    assert best == 400_000 and "up to %d kbit/s as commander" % (best // 1000) in readme_text(), best
+    assert best == 400_000 == 60_000_000 // limits["commander"], best
+    assert "up to %d kbit/s as commander" % (best // 1000) in readme_text()
 
 
 def sizes(role):
@@ -642,13 +645,16 @@ async def responder_passes(dut, baud):
 @cocotb.test(skip=model_only)
 async def fastest_responder(dut):
     best = 0
+    limits, lib.SHORTEST_BIT = lib.SHORTEST_BIT, dict.fromkeys(lib.SHORTEST_BIT, 50)        # past what add() takes
     for baud in (20_000, 100_000, 125_000, 150_000, 200_000, 250_000):
         if not await responder_passes(dut, baud):
             print(f"fails at {baud} baud", flush=True)
             break
         best = baud
+    lib.SHORTEST_BIT = limits
     print(f"fastest as responder {best} baud", flush=True)
-    assert best == 200_000 and "%d as responder" % (best // 1000) in readme_text(), best
+    assert best == 200_000 == 60_000_000 // limits["responder"], best
+    assert "%d as responder" % (best // 1000) in readme_text()
 
 
 async def rest_of_header(master, frame_id, bit_ns):
@@ -775,3 +781,24 @@ async def diagnostic_checksum(dut):
         await bench.silence()
         assert [(f.frame_id, f.checksum_ok) for f in node.received] == [(0x3C, True), (0x3D, True)]
         chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def refused(dut):
+    """What add() does not take, and what its ValueError says."""
+    for wrong, says in ((dict(baud=0), "1000 to 400000"), (dict(baud=-19200), "1000 to 400000"),
+                        (dict(baud=999), "1000 to 400000"), (dict(baud=400_001), "1000 to 400000"),
+                        (dict(baud=13_000_000), "1000 to 400000"), (dict(role="responder", baud=0), "1000 to 200000"),
+                        (dict(role="responder", baud=250_000), "1000 to 200000"),
+                        (dict(baud=397_000), "394737 and 400000"), (dict(role="master"), "commander or responder"),
+                        (dict(threads=(0, 1)), "0 to 3"), (dict(threads=(4,)), "0 to 3"),
+                        (dict(pins=("uo0",)), "uio0 to uio7"), (dict(pins=("uio0", "uio1")), "uio0 to uio7")):
+        try:
+            lib.add(Board(), **wrong)
+        except ValueError as error:
+            assert says in str(error), (wrong, str(error))
+        else:
+            raise AssertionError(f"accepted: {wrong}")
+    for role in ("commander", "responder"):
+        for baud in (1_000, 20_000, 200_000):
+            lib.add(Board(), role=role, baud=baud)

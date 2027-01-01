@@ -1126,3 +1126,43 @@ async def readme(dut):
         assert bytes(f.data for f in await listener) == with_crc(b"\x01\x03\x00\x00\x00\x01")
         assert reply in printed, printed
         chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def rates(dut):
+    """add() and configure() refuse what the line unit cannot do, and a change of rate that they take works."""
+    for wrong, says in ((dict(baud=0), "7327 to 5000000"), (dict(baud=-9600), "7327 to 5000000"),
+                        (dict(baud=7_000), "7327 to 5000000"), (dict(baud=6_000_000), "7327 to 5000000"),
+                        (dict(baud=4_800_000), "4615385 and 5000000"), (dict(data_bits=6), "7 or 8"),
+                        (dict(parity="mark"), "none, even or odd"), (dict(stop_bits=1.5), "1 or 2"),
+                        (dict(threads=(0, 1)), "0 to 3"), (dict(threads=(4,)), "0 to 3"), (dict(unit=2), "0 or 1"),
+                        (dict(pins=("uio0",)), "(tx, rx)"), (dict(pins=("uio0", "uo1")), "(tx, rx)")):
+        try:
+            lib.add(Board(), **wrong)
+        except ValueError as error:
+            assert says in str(error), (wrong, str(error))
+        else:
+            raise AssertionError(f"accepted: {wrong}")
+    async with Chip(dut, routes()) as chip:
+        rules = dict(end=b"\n")
+        bench = Bench(chip, baud=115_200, **rules)
+        await bench.load()
+        for baud in (0, 4_800_000, 6_000_000):
+            try:
+                await bench.host("configure", baud=baud, **rules)
+            except ValueError as error:
+                print(f"noticed: {error}", flush=True)
+            else:
+                raise AssertionError(f"configure accepted {baud}")
+        # the first one: nothing has been harmed. 9,600 has DIV in half bits. The others are within what the rule allows
+        for baud in (115_200, 9_600, 1_000_000, 460_800):
+            bench.settings = dict(rules, baud=baud)
+            await bench.host("configure", **bench.settings)
+            bench.use(bench.settings)
+            await delay(20 * bench.bit_ns)
+            await bench.compare(plain(b"hello\n"))
+            wire = chip.spawn(device.UartReceiver(chip.wire(TX), bench.cfg).receive_n(3, timeout_ns=1e7))
+            await bench.host("send", b"ok\n")
+            assert bytes(f.data for f in await wire) == b"ok\n"
+            await bench.host("flush")
+        chip.report.clean()

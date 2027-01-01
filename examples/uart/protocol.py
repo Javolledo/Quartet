@@ -20,7 +20,8 @@ MODEL = os.environ.get("CHIP", "model") == "model"
 model_only = not MODEL
 TX, RX = "uio0", "ui3"
 HZ = 60_000_000
-FORMATS = {"8N1": (8, "none", 1), "7E1": (7, "even", 1), "8O1": (8, "odd", 1), "8N2": (8, "none", 2)}
+FORMATS = {"8N1": (8, "none", 1), "7E1": (7, "even", 1), "8O1": (8, "odd", 1), "8N2": (8, "none", 2),
+           "7N1": (7, "none", 1)}
 
 
 class Bench:
@@ -98,6 +99,81 @@ async def use(dut, fmt):
 
 
 @cocotb.test(skip=model_only)
+@cocotb.parametrize(baud=[1_843_200, 3_686_400])
+async def usb_adapter_rates(dut, baud):
+    """Rates of USB serial adapters. The divider misses them by -1.4 % and +1.7 %, and the peer has them exactly."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=baud, fmt="8O1")
+        await bench.load()
+        await bench.exchange(pattern(40, 2), pattern(40, 9))
+        chip.report.clean()
+
+
+@cocotb.test()
+async def shortest_frames(dut):
+    """5 Mbaud with frames of 9 bits, both ways without a gap: the thread has 108 clocks for a byte each way."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=5_000_000, fmt="7N1")
+        await bench.load()
+        await bench.exchange(pattern(32, 1), pattern(32, 7))
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(fmt=["7N1", "8N1"])
+async def full_ring_at_5mbaud(dut, fmt):
+    """More bytes than the receive ring holds, read while they come: the thread also has to look for room."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=5_000_000, fmt=fmt)
+        await bench.load()
+        to_chip = pattern(240, 5)
+        await bench.host("send", pattern(60, 3))
+        sender = chip.spawn(bench.peer.send_bytes(to_chip))
+        got = await bench.host("receive", len(to_chip))
+        await sender
+        assert await bench.host("lost") == (0, False)
+        assert [r.data for r in got] == [b & bench.mask for b in to_chip]
+        chip.report.clean()
+
+
+@cocotb.test()
+async def restart(dut):
+    """RUN 0 and 1 in the middle of a session: nothing is sent or given twice, and what follows works."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=1_000_000)
+        await bench.load()
+        await bench.exchange(pattern(6, 1), pattern(6, 3))
+        await chip.stop(0)
+        await delay(1_000)
+        talks = chip.spawn(bench.wire_tx.falling())
+        await chip.start(0)
+        await delay(8 * bench.frame_ns())
+        assert not talks.done(), "the thread sends old bytes again"
+        talks.cancel()
+        assert await bench.host("waiting") == 0
+        await bench.exchange(pattern(6, 5), pattern(6, 7))
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def refused(dut):
+    """What add() does not take, and what its ValueError says."""
+    for wrong, says in ((dict(baud=0), "7327 to 5000000"), (dict(baud=-9600), "7327 to 5000000"),
+                        (dict(baud=7_000), "7327 to 5000000"), (dict(baud=6_000_000), "7327 to 5000000"),
+                        (dict(baud=4_800_000), "4615385 and 5000000"),
+                        (dict(data_bits=6), "7 or 8"), (dict(parity="mark"), "none, even or odd"),
+                        (dict(stop_bits=1.5), "1 or 2"), (dict(threads=(0, 1)), "0 to 3"), (dict(threads=(4,)), "0 to 3"),
+                        (dict(unit=2), "0 or 1"), (dict(pins=("uio0",)), "(tx, rx)"),
+                        (dict(pins=("uio0", "uo1")), "(tx, rx)")):
+        try:
+            lib.add(Board(), **wrong)
+        except ValueError as error:
+            assert says in str(error), (wrong, str(error))
+        else:
+            raise AssertionError(f"accepted: {wrong}")
+
+
+@cocotb.test(skip=model_only)
 async def long_stream(dut):
     """More bytes than the rings hold, at 1 Mbaud: both rings wrap."""
     async with Chip(dut, routes()) as chip:
@@ -128,6 +204,9 @@ async def long_stream(dut):
         (1_000_000, "7E1", 23_000, -100), (1_000_000, "8N2", -25_000, 100),
         (3_000_000, "8N1", 23_000, -100), (3_000_000, "8N1", -25_000, 100),
         (3_000_000, "8O1", 23_000, 100), (3_000_000, "7E1", -25_000, -100),
+        # the divider misses these two by 0.9 % and -1.0 %, which comes on top of the error of the peer
+        (4_955_000, "8O1", 23_000, 100), (4_955_000, "8O1", -25_000, -100),
+        (4_660_000, "8O1", 23_000, -100), (4_660_000, "8O1", -25_000, 100),
     ]))
 async def limits(dut, baud, fmt, peer_ppm, chip_ppm):
     """Case 2: slowest and fastest rate, the clock error of the peer that V.14 allows, the chip at 100 ppm."""
@@ -154,14 +233,19 @@ async def works_at(dut, baud, fmt):
 async def fastest(dut):
     """Raises the rate until full duplex without gaps fails, to say what stops it."""
     best, why = 0, "the divider"
-    for div in (20, 16, 14, 13, 12, 11, 10, 9, 8, 7, 6):
-        why = await works_at(dut, HZ / div, "8N1")
-        if why:
-            break
-        best = HZ / div
+    limit, lib.FASTEST_BIT = lib.FASTEST_BIT, 4                 # past what add() takes
+    try:
+        for div in (20, 16, 14, 13, 12, 11, 10, 9, 8, 7, 6):
+            why = await works_at(dut, HZ / div, "7N1")          # the shortest frame
+            if why:
+                break
+            best = HZ / div
+    finally:
+        lib.FASTEST_BIT = limit
     resources(best)
     print(f"fails at {HZ / div:.0f} baud: {why}", flush=True)
-    assert best == 5_000_000 and "to %d Mbaud" % (best // 1_000_000) in readme_text(), best
+    promised = HZ // lib.FASTEST_BIT
+    assert best >= promised and "to %d Mbaud" % (promised // 1_000_000) in readme_text(), best
 
 
 def sizes():

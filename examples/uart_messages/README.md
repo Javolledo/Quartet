@@ -53,6 +53,10 @@ Highest rate, 30 short messages without pause, other end 2.3 % fast, in Mbaud:
 
 Sending too: 1.66 with all. Lowest: 7,330 baud.
 
+`add` and `configure` refuse a rate under 7,330 baud or over 5 Mbaud, and one that the divider misses by over 2 %; a
+smaller miss takes its part of the other end's tolerance. Up to where the thread keeps up is in the table, not in this
+check.
+
 Longest: 512 bytes received, 256 sent. 32 messages wait; the host takes a short one in 23 µs.
 Losses: `missed()`, `lost`.
 

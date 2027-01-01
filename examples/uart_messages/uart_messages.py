@@ -15,6 +15,7 @@ message, which ends with the first that happens:
 and crc (the last two bytes are the CRC of Modbus) and gap (bit times of silence after a message that is sent).
 """
 import math
+import sys
 from collections import namedtuple
 from pathlib import Path
 
@@ -23,6 +24,8 @@ from quartet.asm import assemble
 
 HERE = Path(__file__).parent
 FABRIC = HERE.parent / "uart" / "uart.v"
+sys.path.append(str(HERE.parent / "uart"))
+from uart import divider                    # the same line unit, so the same rates
 
 LINE = dict(baud=115_200, data_bits=8, parity="none", stop_bits=1)
 RULES = dict(start=b"", end=b"", length=None, timeout=None, pause=None, maximum=256, crc=False, gap=0)
@@ -46,7 +49,6 @@ FRAMED = dict(start=b"\xAA\x55", length=dict(at=2, size=1, order="big", add=5), 
 PARITIES = ("none", "even", "odd")
 TXEN, RXEN, FABEN = 1, 2, 0x80
 RXNB_SHIFT, TAG_SHIFT = 8, 4
-DIV_MAX = 4095
 NO_PIN = 15                     # PSEL: constant 0
 
 # Words of the page of the thread and of a bank, as in uart_messages.s
@@ -123,11 +125,7 @@ class Line:
     """The registers of the line unit for the settings of the line, and the frames of it."""
 
     def __init__(self, s, hz):
-        clocks = hz / s["baud"]
-        self.slow = clocks > DIV_MAX                        # then DIV is half a bit, see uart.v
-        self.div = round(clocks / 2 if self.slow else clocks)
-        if not 4 <= self.div <= DIV_MAX:
-            raise ValueError("%d baud does not fit the divider at %d Hz" % (s["baud"], hz))
+        self.div, self.slow = divider(s["baud"], hz)        # slow: DIV is half a bit, see uart.v
         self.bit = self.div << self.slow                    # clocks
         self.mid = max(self.div // 2 - 1, 1)                # seeing the start edge takes one clock
         self.data_bits, self.parity = s["data_bits"], s["parity"]
@@ -207,8 +205,14 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui
     """Puts the UART on one thread and one line unit. pins: (tx, rx). settings: see the top of this file.
     rx: (address, words) of the ring of received bytes, words a power of two. tx: the same for the message to send.
     Without them the ring takes the two pages of the other two threads, and tx the page of the partner."""
+    if len(threads) != 1 or threads[0] not in range(4):
+        raise ValueError("threads is one thread, 0 to 3")
     thread, = threads
     unit = thread // 2 if unit is None else unit
+    if unit not in (0, 1):
+        raise ValueError("unit is 0 or 1")
+    if len(pins) != 2 or pins[1] not in isa.READ_PINS:
+        raise ValueError("pins is (tx, rx), and rx one of %s" % " ".join(isa.READ_PINS))
     rx = rx or (0x200 if thread < 2 else 0, 512)
     tx = tx or ((thread ^ 1) * isa.PAGE_WORDS, 256)
     s = complete(settings)

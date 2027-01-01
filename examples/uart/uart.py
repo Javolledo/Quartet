@@ -15,6 +15,8 @@ TXEN, RXEN, FABEN = 1, 2, 0x80
 RXNB_SHIFT, TAG_SHIFT = 8, 4
 DIV_MAX = 4095
 NO_PIN = 15                     # PSEL: constant 0
+FASTEST_BIT = 12                # clocks of the shortest bit: 5 Mbaud at 60 MHz, which the thread keeps up with
+MAX_MISS = 0.02                 # of the rate. It takes its part of the tolerance of the other end
 
 AFTER_LOSS = 0x8000
 PARITIES = ("none", "even", "odd")
@@ -52,19 +54,37 @@ class Frame:
         return Received(word & self.mask, not word & self.stop, wrong, bool(word & AFTER_LOSS))
 
 
+def divider(baud, hz):
+    """(DIV, slow) of the line unit for a rate, slow meaning that DIV is half a bit. ValueError if it cannot do it."""
+    lowest, highest = -(-hz // (2 * DIV_MAX)), hz // FASTEST_BIT
+    if not lowest <= baud <= highest:
+        raise ValueError("baud is %d to %d at a clock of %d Hz, not %s" % (lowest, highest, hz, baud))
+    clocks = hz / baud
+    slow = clocks > DIV_MAX
+    step = 2 if slow else 1                     # the clocks of a bit that one step of DIV adds
+    div = round(clocks / step)
+    if abs(clocks / (div * step) - 1) > MAX_MISS:
+        raise ValueError("%d baud: the divider misses it by %+.1f %%. The nearest rates that it has are %.0f and %.0f"
+                         % (baud, 100 * (clocks / (div * step) - 1),
+                            hz / (step * -(-clocks // step)), hz / (step * (clocks // step))))
+    return div, slow
+
+
 def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui3"), baud=115200, data_bits=8,
         parity="none", stop_bits=1, hz=60_000_000):
     """Puts a UART on one thread and one line unit. pins: (tx, rx). parity: "none", "even" or "odd".
     hz is the clock of the chip."""
+    if len(threads) != 1 or threads[0] not in range(4):
+        raise ValueError("threads is one thread, 0 to 3")
     thread, = threads
     unit = thread // 2 if unit is None else unit
+    if unit not in (0, 1):
+        raise ValueError("unit is 0 or 1")
+    if len(pins) != 2 or pins[1] not in isa.READ_PINS:
+        raise ValueError("pins is (tx, rx), and rx one of %s" % " ".join(isa.READ_PINS))
     tx, rx = pins
     frame = Frame(data_bits, parity, stop_bits)
-    clocks = hz / baud
-    slow = clocks > DIV_MAX
-    div = round(clocks / 2 if slow else clocks)
-    if not 4 <= div <= DIV_MAX:
-        raise ValueError("%d baud does not fit the divider at %d Hz" % (baud, hz))
+    div, slow = divider(baud, hz)
 
     source = (HERE / "uart.s").read_text()
     if unit != thread // 2:

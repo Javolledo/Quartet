@@ -18,6 +18,10 @@ BUFFER_WORDS = 9
 
 DIAGNOSTIC_IDS = (0x3C, 0x3D)               # their checksum is always the classic one
 SLOT_BITS = 200                             # what a commander waits for a response: 8 bytes take 90, and may take 126
+LOWEST_BAUD = 1_000                         # of the standard, which goes to 20,000
+# clocks of the shortest bit of each program, above the standard: 400 and 200 kbit/s at 60 MHz
+SHORTEST_BIT = {"commander": 150, "responder": 300}
+MAX_MISS = 0.005                            # of the rate: what LIN 2.2A allows a commander
 
 
 class LinError(Exception):
@@ -68,14 +72,25 @@ def word(byte):
 def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0",), role="commander", baud=19_200,
         hz=60_000_000):
     """Puts a LIN node on one thread. No line unit, unit is not used. pins: (bus,), one of uio0 to uio7, which goes to
-    a LIN transceiver or to a wire with a pull-up. role: "commander" or "responder". 1,000 to 20,000 baud."""
+    a LIN transceiver or to a wire with a pull-up. role: "commander" or "responder". LIN is 1,000 to 20,000 baud."""
+    if role not in SHORTEST_BIT:
+        raise ValueError("role is commander or responder")
+    if len(threads) != 1 or threads[0] not in range(4):
+        raise ValueError("threads is one thread, 0 to 3")
+    if len(pins) != 1 or pins[0] not in ["uio%d" % i for i in range(8)]:
+        raise ValueError("pins is (bus,), one of uio0 to uio7")
     thread, = threads
     bus, = pins
-    if role not in ("commander", "responder"):
-        raise ValueError("role is commander or responder")
+    # half a bit is a number of clocks in 15 bits
+    lowest, highest = max(LOWEST_BAUD, -(-hz // (2 * 32767))), hz // SHORTEST_BIT[role]
+    if not lowest <= baud <= highest:
+        raise ValueError("baud is %d to %d for a %s at a clock of %d Hz, not %s" % (lowest, highest, role, hz, baud))
     half = round(hz / baud / 2)
-    if not 1 <= half <= 32767:
-        raise ValueError("%d baud does not fit at %d Hz" % (baud, hz))
+    miss = hz / (2 * half * baud) - 1
+    if abs(miss) > MAX_MISS:
+        exact = hz / baud / 2
+        raise ValueError("%d baud: the clock misses it by %+.1f %%. The nearest rates that it has are %.0f and %.0f"
+                         % (baud, 100 * miss, hz / (2 * -int(-exact // 1)), hz / (2 * int(exact))))
     program = assemble_file(str(HERE / (role + ".s")), pins={"BUS": bus})
     if role == "commander":
         data = {index: 0 for index in (GO, DONE, PID, NSEND, NRECV, WINDOW, STATUS, GOT)}
