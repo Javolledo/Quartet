@@ -227,6 +227,19 @@ Weak points, all measured:
   and this path does not exist.
 - It carries Metal2 and Metal3 inside, and the router cannot get the block clean above 55 % utilisation.
 
+### Second look at `qf_cfgbit`
+
+Another model reviewed the cell from the extracted netlist and wrote [`timing/char_cfgbit.py`](timing/char_cfgbit.py), which makes the
+Liberty files of the three corners. With the same method, the library latch `dlhq_1` comes out 4 to 6 % faster than in the file of the
+PDK, because that netlist has no wires. Its verdict: fit for the chip. What it adds to the numbers above:
+
+- **The write is slower in a real row.** With a `buf_1`, 200 um of wire, 16 bits and a late `WLB`, a 1 takes 0.71 ns and a 0 0.29 ns
+  (1.08 V, ss, -40 C), not 0.40 and 0.27. The shortest pulse is 0.33 ns, and the chip gives 16.6.
+- **One supply for the driver of the bit line and the cell.** A 1 is not written if the cell is 0.30 V above its driver. Up to 0.15 V is safe.
+- The bit line alone moves the storage node 53 mV, not 44: the test above had 1 fF more on it.
+- `X`, the storage node, is a port in the netlist and in the GDS, and is not in the LEF. It has to go before a standard LVS.
+- Not modelled: the rounded corner of the 0.15 um neck, and the resistance of the wires inside the cell.
+
 ## Integration plan
 
 Recommended: **`hyb`, the bit only.**
