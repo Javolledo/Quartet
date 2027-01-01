@@ -150,20 +150,19 @@ def fst_to_vcd(
 
 def run_sigrok(vcd_path: Path, decoders: list[str], annotations: list[str], jsontrace: bool = True) -> str:
     """Run sigrok-cli inside the quartet-sigrok Docker container."""
-    cmd = [
-        "docker", "run", "--rm", "--name", CONTAINER,
-        "-v", f"{vcd_path.parent.resolve()}:/work:ro",
-        IMAGE,
-        "-i", f"/work/{vcd_path.name}",
-        "-I", "vcd",
-    ]
+    vcd, read = f"/work/{vcd_path.name}", []
     if decoders:
-        cmd += ["-P", ",".join(decoders)]
+        read += ["-P", ",".join(decoders)]
     if annotations:
-        cmd += ["-A", ",".join(annotations)]
+        read += ["-A", ",".join(annotations)]
     if jsontrace:
-        cmd += ["--protocol-decoder-jsontrace"]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+        read += ["--protocol-decoder-jsontrace"]
+    docker = ["docker", "run", "--rm", "--name", CONTAINER, "-v", f"{vcd_path.parent.resolve()}:/work:ro"]
+    proc = subprocess.run([*docker, IMAGE, "-i", vcd, "-I", "vcd", *read], capture_output=True, text=True)
+    if "no attribute 'samplerate'" in proc.stderr:
+        # This decoder (swim) asks for the sample rate before sigrok-cli has read it in a VCD. In a file of sigrok it is first.
+        script = 'vcd=$1; shift; sigrok-cli -i "$vcd" -I vcd -o /tmp/wires.sr && sigrok-cli -i /tmp/wires.sr "$@"'
+        proc = subprocess.run([*docker, "--entrypoint", "sh", IMAGE, "-c", script, "sh", vcd, *read], capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"sigrok-cli failed ({proc.returncode}): {proc.stderr.strip()}")
     return proc.stdout

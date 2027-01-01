@@ -1,0 +1,806 @@
+"""One test for each role, with two busy neighbours, the chip off by 100 ppm and the other end off by what its standard
+allows. The other ends are in samples.py and here, written from the standards. On the model the wires of the sending
+roles are the ones that sigrok_cases.py gives to the decoders. On the RTL (CHIP=rtl CLUSTERS=2) the same tests run with
+less data and, for the slow protocols, a slower clock."""
+import os
+
+import cocotb
+from cocotb.simtime import get_sim_time
+from cocotb.triggers import with_timeout
+
+import coded_family as lib
+import samples as s
+from bench import Chip
+from common import Timebase, delay
+from quartet import isa
+from quartet.asm import assemble
+from quartet.board import Board
+
+RTL = os.getenv("CHIP") == "rtl"
+# never stops: every turn an instruction, most of them on the bus of the data memory
+NEIGHBOUR = """
+loop:   hi OUT
+        ldi r2, 200
+up:     ld r0, SYS.TIMEL
+        djnz r2, up
+        lo OUT
+        ldi r2, 200
+down:   ld r0, SYS.TIMEL
+        djnz r2, down
+        jmp loop
+"""
+# uo4: a transmitter that rests low from the first moment. uo5: a neighbour, which gives a recording its length
+ROUTES = {"uio0": 0, "uio1": 1, "uio2": 2, "uo5": 3, "uo4": 4}
+
+
+def chip_for(dut, hz):
+    return Chip(dut, ROUTES, ppm=100, hz=hz, host_hz=min(8_000_000, hz // 8))
+
+
+class Bench:
+    """The chip with its neighbours, wires that somebody can play on, and a record of every edge."""
+
+    def __init__(self, chip, pulls):
+        self.chip, self.board, self.pulls = chip, Board(1), pulls
+        for pin, level in pulls.items():
+            chip.pull(pin, level)
+        self.wires = {pin: chip.wire(pin, 0) for pin in pulls}
+        self.edges = {pin: [] for pin in pulls}
+        for thread, pin in ((2, "uo5"), (3, "uo6")):
+            self.board.thread(thread, assemble(NEIGHBOUR, pins={"OUT": pin}))
+
+    async def load(self, make_host):
+        await self.chip.load(self.board)
+        for pin in self.edges:
+            self.chip.spawn(self._record(pin))
+        self.side = await self.chip.host(make_host)
+        await delay(50_000)
+
+    async def _record(self, pin):
+        wire = self.chip.wire(pin)
+        self.edges[pin].append((get_sim_time("ns"), wire.read()))
+        while True:
+            await wire.change()
+            self.edges[pin].append((get_sim_time("ns"), wire.read()))
+
+    async def run(self, function):
+        return await self.chip.host(lambda _: function(self.side))
+
+    async def take(self, got):
+        """What has arrived, added to `got`. The ring of a receiver holds 7 messages: read it as they come."""
+        got += await self.run(lambda receiver: receiver.read())
+
+    async def play(self, pin, wave, ppm=0, jitter_ns=0, seed=1, open_source=False):
+        base, wire = Timebase(ppm=ppm, jitter_ns=jitter_ns, seed=seed), self.wires[pin]
+        for level, us in s.merged(wave):
+            if open_source and not level:
+                wire.release()
+            else:
+                wire.drive(level)
+            await base.wait(us * 1000)
+
+    def runs(self, pin):
+        """[(level, us)] between the edges seen so far."""
+        edges = self.edges[pin]
+        return [(level, (t1 - t0) / 1000) for (t0, level), (t1, _) in zip(edges, edges[1:])]
+
+    def heard(self, pin, waves, tolerance_us):
+        """The wire has exactly these waves, in order, every level of them within the tolerance."""
+        seen = self.runs(pin)[1:]                               # without the rest before the first edge
+        at = 0
+        for number, wave in enumerate(waves):
+            steps = s.merged(wave)
+            rest = steps[-1][0]
+            if steps[0][0] == rest:
+                steps = steps[1:]                               # goes on from the pause before
+            steps = steps[:-1] if steps[-1][0] == rest else steps
+            got = seen[at:at + len(steps)]
+            assert len(got) == len(steps), (number, len(got), len(steps))
+            for place, ((level, us), (want, length)) in enumerate(zip(got, steps)):
+                assert level == want and abs(us - length) <= tolerance_us, (number, place, level, us, want, length)
+            at += len(steps) + 1                                # and the pause after it
+        assert at >= len(seen), "%d edges too many" % (len(seen) - at)
+
+    async def end(self):
+        errors = await self.chip.read(0, isa.sys_address("ERR"), 2)
+        assert errors == [0, 0], errors
+        self.chip.report.clean()
+
+
+# -- DSI -------------------------------------------------------------------------------------------------------------
+DSI = cocotb.parametrize(rate=[600] if RTL else s.DSI_RATES)
+
+
+@DSI
+async def dsi_controller(dut, rate):
+    hz = 2_000_000 if RTL else 60_000_000
+    levels = s.DSI_LEVELS[:1] if RTL else s.DSI_LEVELS
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uio0": 0})
+        port = lib.add_dsi_controller(bench.board, rate=rate, hz=hz)
+        await bench.load(lambda link: lib.DsiController(link, port))
+        await delay(0 if RTL else 4_000_000)                    # the decoder of sigrok wants 3 ms of rest first
+        for level in levels:
+            await bench.run(lambda lamp: (lamp.set_level(level), lamp.wait()))
+        await delay(3_000_000)
+        bench.heard("uio0", [s.dsi(level, 5e5 / rate) for level in levels], 5)
+        await bench.end()
+
+
+@DSI
+async def dsi_lamp(dut, rate):
+    hz = 2_000_000 if RTL else 60_000_000
+    levels = s.DSI_LEVELS[2:3] if RTL else s.DSI_LEVELS
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uio1": 0})
+        port = lib.add_dsi_lamp(bench.board, rate=rate, hz=hz)
+        await bench.load(lambda link: lib.DsiLamp(link, port))
+        got = []
+        for number, level in enumerate(levels):                 # a controller 10 % fast or slow
+            await bench.play("uio1", s.dsi(level, 5e5 / rate), ppm=(-1) ** number * 100_000, jitter_ns=20_000)
+            await bench.take(got)
+        bad = 0
+        if not RTL:
+            half = 5e5 / rate
+            await bench.play("uio1", s.dsi(0x42, half)[:11] + [(0, 5_000)])         # cut off
+            await bench.play("uio1", [(1, 200), (0, 5_000)])                        # a spike
+            wrong = s.dsi(0x42, half)
+            wrong[6:8] = [(1, half), (1, half)]                                     # not Manchester
+            await bench.play("uio1", wrong)
+            await bench.play("uio1", s.dsi(0x42, half))
+            levels, bad = [*levels, 0x42], 3
+        await delay(3_000_000)
+        await bench.take(got)
+        refused = await bench.run(lambda lamp: lamp.bad)
+        assert got == levels and refused == bad, (got, refused)
+        await bench.end()
+
+
+# -- Qi --------------------------------------------------------------------------------------------------------------
+def qi_read(runs):
+    """The packets that a charger reads from the runs of a wire: lists of bytes, checksum included."""
+    packets, halves = [], ""
+    for level, us in runs + [(0, 9_000)]:
+        if us < 400:
+            halves += str(level)
+        elif us < 650:
+            halves += str(level) * 2
+        elif halves:
+            # the run that ends a packet is longer than a bit: the last half before it is the stop bit
+            start = next(i for i in range(len(halves) - 1) if halves[i] == halves[i + 1])
+            halves += str(level) * ((len(halves) - start) % 2)
+            bits = [int(halves[i] != halves[i + 1]) for i in range(start, len(halves), 2)]
+            data = []
+            for at in range(0, len(bits), 11):
+                byte = bits[at:at + 11]
+                assert len(byte) == 11 and byte[0] == 0 and byte[10] == 1 and sum(byte[1:10]) % 2, byte
+                data.append(sum(bit << i for i, bit in enumerate(byte[1:9])))
+            packets.append(data)
+            halves = ""
+    return packets
+
+
+@cocotb.test()
+async def qi_phone(dut):
+    hz = 2_000_000 if RTL else 60_000_000
+    packets = s.QI_PACKETS[:1] if RTL else s.QI_PACKETS
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uio0": 0})
+        port = lib.add_qi_phone(bench.board, hz=hz)
+        await bench.load(lambda link: lib.QiPhone(link, port))
+        for header, message in packets:
+            await bench.run(lambda phone: (phone.send(header, message), phone.wait()))
+            await delay(2_000_000)
+        runs = bench.runs("uio0")[1:]
+        assert all(abs(us - 250) < 2 or abs(us - 500) < 2 or us > 900 for _, us in runs), runs
+        got = qi_read(runs)
+        assert got == [s.qi_packet(*packet) for packet in packets], got
+        await bench.end()
+
+
+@cocotb.test()
+async def qi_charger(dut):
+    hz = 2_000_000 if RTL else 60_000_000
+    packets = s.QI_PACKETS[:1] if RTL else s.QI_PACKETS
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uio1": 0})
+        port = lib.add_qi_charger(bench.board, hz=hz)
+        await bench.load(lambda link: lib.QiCharger(link, port))
+        level, got = 0, []
+
+        async def send(data, **kw):
+            nonlocal level
+            wave = s.qi(data, level=level, **kw)
+            await bench.play("uio1", wave, ppm=kw_ppm, jitter_ns=5_000)
+            level = wave[-1][0]
+            await bench.take(got)
+        for number, packet in enumerate(packets):               # 2 kbit/s, 4 % fast or slow
+            kw_ppm = (-1) ** number * 40_000
+            await send(s.qi_packet(*packet))
+        bad = 0
+        if not RTL:
+            await send(s.qi_packet(1, b"\x80", checksum=0))
+            await send(s.qi_packet(1, b"\x80"), parity_wrong=1)
+            await send(s.qi_packet(1, b"\x80\x81"))                                 # longer than its header says
+            await send(s.qi_packet(*packets[0]), preamble=25)
+            packets, bad = [*packets, packets[0]], 3
+        refused = await bench.run(lambda charger: charger.bad)
+        assert got == [lib.QiPacket(*packet) for packet in packets] and refused == bad, (got, refused)
+        await bench.end()
+
+
+# -- SAE J1850 VPW ---------------------------------------------------------------------------------------------------
+def vpw_read(runs):
+    """The frames, with their CRC, in the runs of a bus, with the windows of the standard."""
+    frames, bits = [], None
+    for level, us in runs + [(0, 9_000)]:
+        if level and 163 <= us < 240:
+            bits = ""
+        elif bits is None:
+            continue
+        elif not level and us >= 163:
+            assert len(bits) % 8 == 0, bits
+            frames.append(bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8)))
+            bits = None
+        else:
+            assert 34 <= us < 163, (level, us)
+            bits += str(int((us >= 96) != level))
+    return frames
+
+
+@cocotb.test()
+async def j1850_node(dut):
+    """Sends, receives, and loses an arbitration: then sends again."""
+    hz = 6_000_000 if RTL else 60_000_000
+    mine, theirs = s.J1850_FRAMES[:1] if RTL else s.J1850_FRAMES[:2], s.J1850_FRAMES[2:3] if RTL else s.J1850_FRAMES[2:]
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uio0": 0})
+        port = lib.add_j1850(bench.board, hz=hz)
+        await bench.load(lambda link: lib.J1850(link, port))
+        for frame in mine:
+            assert await bench.run(lambda node: node.send(frame)) == 0
+        await delay(400_000)
+        for number, frame in enumerate(theirs):                 # another node, its clock 2 % off
+            await bench.play("uio0", s.vpw_symbols(frame) + [(0, 400)], ppm=(-1) ** number * 20_000,
+                             open_source=True)
+        bench.wires["uio0"].release()
+
+        async def other():
+            wire = bench.chip.wire("uio0")
+            await wire.rising()                                 # both start at once
+            await delay(2_000)
+            await bench.play("uio0", s.vpw_symbols(s.J1850_WINNER) + [(0, 50)], ppm=10_000, open_source=True)
+            bench.wires["uio0"].release()
+
+        task = cocotb.start_soon(other())
+        lost = await bench.run(lambda node: node.send(mine[0]))
+        await task
+        await delay(600_000)
+        assert lost == 1, lost
+        order = [*mine, *theirs, s.J1850_WINNER, mine[0]]
+        wire = vpw_read(bench.runs("uio0"))
+        assert wire == [frame + bytes((s.crc_j1850(frame),)) for frame in order], wire
+        got, refused = await bench.run(lambda node: (node.read(), node.bad))
+        assert got == order and refused == 0, (got, refused)
+        await bench.end()
+
+
+@cocotb.test(skip=RTL)
+async def j1850_refuses(dut):
+    """A wrong CRC, a frame cut inside a byte and a wrong start of frame are counted, not delivered."""
+    async with chip_for(dut, 60_000_000) as chip:
+        bench = Bench(chip, {"uio0": 0})
+        port = lib.add_j1850(bench.board)
+        await bench.load(lambda link: lib.J1850(link, port))
+        frame = s.J1850_FRAMES[2]
+        for wave in (s.vpw_symbols(frame, crc=0), s.vpw_symbols(frame)[:12], s.vpw_symbols(frame, sof=100),
+                     s.vpw_symbols(frame)):
+            await bench.play("uio0", wave + [(0, 400)], open_source=True)
+        bench.wires["uio0"].release()
+        got, refused = await bench.run(lambda node: (node.read(), node.bad))
+        assert got == [frame] and refused == 3, (got, refused)
+        await bench.end()
+
+
+# -- T55xx -----------------------------------------------------------------------------------------------------------
+@cocotb.test()
+async def t55xx_writer(dut):
+    hz = 3_000_000 if RTL else 60_000_000
+    writes = s.T55_WRITES[:1] if RTL else s.T55_WRITES
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uio0": 0, "uio2": 0})
+        port = lib.add_t55xx_writer(bench.board, hz=hz)
+        await bench.load(lambda link: lib.T55xxWriter(link, port))
+        await delay(1_500_000)
+        for page, block, data, lock, password in writes:
+            await bench.run(lambda w: (w.write(block, data, page=page, lock=lock, password=password), w.wait()))
+        if not RTL:
+            await bench.run(lambda w: (w.reset(), w.wait()))
+        await delay(2_000_000)
+        # the field of the coil: every pause longer than a period of the field is a gap
+        on, gaps, since, last = [], [], None, None
+        for t, level in bench.edges["uio2"][1:]:
+            if last is not None and t - last > 12_000:
+                on.append((last - since) / 8_000)
+                gaps.append((t - last) / 8_000)
+                since = t
+            since, last = t if since is None else since, t
+        commands = [s.t55_bits(*write) for write in writes] + ([] if RTL else ["00"])
+        bits, frames = "", []
+        for number, (field, gap) in enumerate(zip(on, gaps)):
+            if 16 <= field <= 31 or 48 <= field <= 63:
+                bits += "1" if field > 40 else "0"
+                assert 8 <= gap <= 20, (number, gap)            # write gap
+            else:
+                assert field > 64 and 8 <= gap <= 50, (number, field, gap)      # start gap
+                frames.append(bits)
+                bits = ""
+        assert frames[1:] + [bits] == commands, (frames, bits)
+        await bench.end()
+
+
+def t55_carrier(field, khz=125.0):
+    """The wave of the coil, as a logic signal, for [(on, us)]."""
+    half = 500 / khz
+    wave = []
+    for on, us in field:
+        wave += [(1, half), (0, half)] * round(us / (2 * half) * khz / 125) if on else [(0, us)]
+    return wave
+
+
+@cocotb.test()
+async def t55xx_tag(dut):
+    hz = 3_000_000 if RTL else 60_000_000
+    writes = s.T55_WRITES[:1] if RTL else s.T55_WRITES
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uio1": 0})
+        port = lib.add_t55xx_tag(bench.board, hz=hz)
+        await bench.load(lambda link: lib.T55xxTag(link, port))
+        got = []
+        for number, write in enumerate(writes):                 # the ends of each time, and the field 2 % off
+            zero, one, gap = [(24, 56, 15), (18, 50, 9), (30, 62, 19), (24, 56, 10)][number % 4]
+            field = s.t55_field(s.t55_bits(*write), zero, one, gap)
+            await bench.play("uio1", t55_carrier(field), ppm=(-1) ** number * 20_000)
+        want = [lib.T55Command(*write) for write in writes]
+        bad = 0
+        if not RTL:
+            await bench.play("uio1", t55_carrier(s.t55_field("00")))
+            await bench.play("uio1", t55_carrier(s.t55_field("10" + "1" * 20)))             # cut off
+            await bench.play("uio1", t55_carrier(s.t55_field(s.t55_bits(*writes[0]), one=40)))
+            want, bad = [*want, lib.T55Command(0, None, None, 0, None)], 2
+        await delay(1_000_000)
+        await bench.take(got)
+        refused = await bench.run(lambda tag: tag.bad)
+        assert got == want and refused == bad, (got, refused)
+        await bench.end()
+
+
+# -- SWIM ------------------------------------------------------------------------------------------------------------
+SWIM_FASTER = 20
+
+
+class SwimEnd:
+    """What both models do with the wire. clock: ns of the SWIM clock, 125 at 8 MHz."""
+
+    def __init__(self, bench, pin, clock=125.0):
+        self.wire, self.out, self.report = bench.chip.wire(pin), bench.wires[pin], bench.chip.report
+        self.clock = clock
+        self.rose = 0
+
+    async def low(self, check=True):
+        """Waits for the next low and returns its length in SWIM clocks."""
+        await self.wire.falling()
+        fell = get_sim_time("ns")
+        await self.wire.rising()
+        self.rose = get_sim_time("ns")
+        return (self.rose - fell) / self.clock
+
+    async def pulse(self, ns):
+        self.out.drive(0)
+        await delay(round(ns))
+        self.out.release()
+
+    async def bit(self, one):
+        await self.pulse((2 if one else 20) * self.clock)
+        await delay(round((20 if one else 2) * self.clock))
+
+    async def send(self, value, header):
+        """A byte, with its header and parity."""
+        for place in [header] + [value >> i & 1 for i in range(7, -1, -1)] + [bin(value).count("1") % 2]:
+            await self.bit(place)
+
+    async def receive(self):
+        """One bit of the other end, and its low time within what UM0470 gives it (table 3)."""
+        clocks = await self.low()
+        ns = clocks * self.clock
+        one = clocks <= 8
+        if not (150 <= ns <= 270 if one else 1_600 <= ns <= 2_400):
+            self.report.add("SWIM-LOW", "a %d low for %d ns" % (one, ns))
+        return int(one)
+
+
+async def stm8(end, memory, log):
+    """The target: synchronization frame after the entry sequence, then SRST, ROTF and WOTF."""
+    rises = []
+    await end.wire.falling()
+    while len(rises) < 9:                                       # from rise to rise: four of 1 ms, four of 0.5 ms
+        await end.wire.rising()
+        rises.append(get_sim_time("ns"))
+        periods = [b - a for a, b in zip(rises, rises[1:])]
+    ms = 1e6 / (SWIM_FASTER if RTL else 1)
+    assert all(abs(p - ms) < 0.1 * ms for p in periods[:4]) and all(abs(p - ms / 2) < 0.05 * ms for p in periods[4:])
+    await delay(20_000)
+    await end.pulse(128 * end.clock)
+    while True:
+        clocks = await end.low()
+        if clocks > 64:                                         # communication reset
+            await delay(2_000)
+            await end.pulse(128 * end.clock)
+            continue
+        assert clocks >= 9, "the header of the host is a 0"
+        bits = [await end.receive() for _ in range(4)]
+        command = bits[0] << 2 | bits[1] << 1 | bits[2]
+        await delay(3_000)
+        await end.bit(sum(bits) % 2 == 0)
+        log.append(command)
+        if command == 0:
+            continue
+
+        async def byte():
+            assert await end.receive() == 0
+            bits = [await end.receive() for _ in range(9)]
+            await delay(3_000)
+            await end.bit(sum(bits) % 2 == 0)
+            return sum(bit << (7 - i) for i, bit in enumerate(bits[:8]))
+        count = await byte()
+        address = await byte() << 16 | await byte() << 8 | await byte()
+        for at in range(address, address + count):
+            if command == 2:
+                memory[at] = await byte()
+            else:
+                await delay(4_000)
+                await end.send(memory.get(at, 0), 1)
+                assert await end.receive() == 1, "acknowledge of the host"
+
+
+@cocotb.test()
+async def swim_programmer(dut):
+    data = s.SWIM_DATA[:1] if RTL else s.SWIM_DATA
+    async with chip_for(dut, 60_000_000) as chip:
+        bench = Bench(chip, {"uio0": 1})
+        port = lib.add_swim(bench.board)
+        await bench.load(lambda link: lib.Swim(link, port))
+        if RTL:                                                 # the entry sequence takes 6 ms: 20 times faster
+            await chip.write(0, isa.data_address(0, 15), 30_000 // SWIM_FASTER)
+        memory, log = {}, []
+        cocotb.start_soon(stm8(SwimEnd(bench, "uio0", 125 * 1.04), memory, log))     # HSI 4 % slow
+        sync = await bench.run(lambda swim: swim.enter())
+        assert abs(sync - 16.6) < 0.4, sync
+
+        def use(swim):
+            swim.system_reset()
+            swim.write(s.SWIM_ADDRESS, data)
+            return swim.read(s.SWIM_ADDRESS, len(data)), swim.communication_reset()
+        got, sync = await bench.run(use)
+        assert got == data and log == [0, 2, 1] and abs(sync - 16.6) < 0.4, (got.hex(), log, sync)
+        if not RTL:
+            def long(swim):
+                swim.write(0x0050C0, s.SWIM_LONG)
+                return swim.read(0x0050C0, len(s.SWIM_LONG))
+            assert await bench.run(long) == s.SWIM_LONG
+        await bench.end()
+
+
+@cocotb.test(skip=RTL)
+async def swim_refused(dut):
+    """The programmer says so when nobody answers, and when the device does not acknowledge."""
+    async with chip_for(dut, 60_000_000) as chip:
+        bench = Bench(chip, {"uio0": 1})
+        port = lib.add_swim(bench.board)
+        await bench.load(lambda link: lib.Swim(link, port))
+        end = SwimEnd(bench, "uio0", 125)
+
+        def refusal(swim):
+            try:
+                swim.system_reset()
+            except lib.SwimError as error:
+                return str(error)
+        assert await bench.run(refusal) == "no answer"
+
+        async def nack():
+            for _ in range(5):                                  # header, command, parity
+                await end.receive()
+            await delay(3_000)
+            await end.bit(0)
+        task = cocotb.start_soon(nack())
+        assert await bench.run(refusal) == "not acknowledged"
+        await task
+        await bench.end()
+
+
+@cocotb.test()
+async def swim_device(dut):
+    data = s.SWIM_DATA[:1] if RTL else s.SWIM_DATA
+    async with chip_for(dut, 60_000_000) as chip:
+        bench = Bench(chip, {"uio0": 1})
+        port = lib.add_swim_device(bench.board)
+        await bench.load(lambda link: lib.SwimDevice(link, port))
+        end = SwimEnd(bench, "uio0", 125 * 0.96)                # a programmer 4 % fast
+
+        async def synchronized():
+            clocks = await end.low()
+            assert 120 < clocks < 136, clocks
+
+        async def frame(value, bits):
+            """Header 0, the bits, parity; returns the acknowledge of the chip."""
+            await delay(3_000)
+            for bit in [0] + [value >> i & 1 for i in range(bits - 1, -1, -1)] + [bin(value).count("1") % 2]:
+                await end.bit(bit)
+            return await with_timeout(end.receive(), 100, "us")
+
+        async def byte_from_chip():
+            assert await with_timeout(end.receive(), 100, "us") == 1
+            bits = [await end.receive() for _ in range(9)]
+            assert sum(bits) % 2 == 0, bits
+            await delay(3_000)
+            await end.bit(1)
+            return sum(bit << (7 - i) for i, bit in enumerate(bits[:8]))
+
+        async def command(code, count, address):
+            for value, bits in [(code, 3), (count, 8), *((b, 8) for b in address.to_bytes(3, "big"))]:
+                assert await frame(value, bits) == 1
+
+        faster = SWIM_FASTER if RTL else 1                      # the times of the entry sequence, on the RTL
+        if RTL:
+            await chip.write(0, isa.data_address(1, 17), [t // faster for t in (48_000, 24_000, 16_200)])
+        await end.pulse(40_000)                                 # the activation, as UM0470 draws it
+        for half in [500_000] * 4 + [250_000] * 4:
+            await delay(half // faster)
+            await end.pulse(half // faster)
+        await synchronized()
+        await delay(5_000)
+        assert await frame(0, 3) == 1                           # SRST
+        await command(2, len(data), s.SWIM_ADDRESS)
+        for value in data:
+            assert await frame(value, 8) == 1
+        await command(1, len(data), s.SWIM_ADDRESS)
+        got = bytes([await byte_from_chip() for _ in data])
+        assert got == data, got.hex()
+        if not RTL:
+            await end.pulse(128 * end.clock)                    # communication reset
+            await synchronized()
+            await delay(5_000)                                  # a command with a wrong parity: not acknowledged
+            for bit in (0, 0, 0, 1, 0):
+                await end.bit(bit)
+            assert await with_timeout(end.receive(), 100, "us") == 0
+        stored = await bench.run(lambda device: device.dump(len(data), s.SWIM_ADDRESS))
+        assert stored == data, stored.hex()
+        await bench.end()
+
+
+# -- SDQ -------------------------------------------------------------------------------------------------------------
+async def bq_battery(bench, pin, memory, log):
+    """A battery with the times at the slow end of the data sheet."""
+    wire, out = bench.chip.wire(pin), bench.wires[pin]
+    bits, address = None, 0
+    while True:
+        await wire.falling()
+        fell = get_sim_time("ns")
+        if bits is not None and len(bits) >= 32:                # the host reads
+            place = len(bits) - 32
+            if not memory[address + place // 8] >> (place % 8) & 1:
+                out.drive(0)
+                await delay(45_000)
+                out.release()
+                if (get_sim_time("ns") - fell) > 100_000:
+                    bits = None
+            else:
+                await delay(20_000)
+            bits.append(1)
+            if wire.read():
+                continue
+        await wire.rising()
+        low = get_sim_time("ns") - fell
+        if low >= 480_000:
+            await delay(60_000)
+            out.drive(0)
+            await delay(120_000)
+            out.release()
+            await wire.wait_level(1, timeout_ns=10_000)
+            bits = []
+        elif bits is not None and len(bits) < 32:
+            bits.append(int(low < 30_000))
+            if not (1_000 <= low <= 13_000 or 60_000 <= low <= 120_000):
+                bench.chip.report.add("SDQ-LOW", "%d ns" % low)
+            if len(bits) == 32:
+                command = [sum(bit << i for i, bit in enumerate(bits[at:at + 8])) for at in range(0, 32, 8)]
+                log.append(bytes(command))
+                address = command[2]
+
+
+@cocotb.test()
+async def sdq_host(dut):
+    hz = 6_000_000 if RTL else 60_000_000
+    reads = [(0, 2)] if RTL else s.SDQ_READS
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uio0": 1})
+        lib.add_sdq_host(bench.board, hz=hz)
+        await bench.load(lambda link: lib.SdqHost(link, hz=hz))
+        log = []
+        cocotb.start_soon(bq_battery(bench, "uio0", s.SDQ_MEMORY, log))
+        for address, count in reads:
+            got = await bench.run(lambda host: host.read_memory(address, count))
+            assert got == s.SDQ_MEMORY[address:address + count], got.hex()
+        assert log == [bytes((0xCC, 0xF0, address, 0)) for address, _ in reads], log
+        await bench.end()
+
+
+@cocotb.test()
+async def sdq_battery(dut):
+    hz = 6_000_000 if RTL else 60_000_000
+    reads = [(0, 2)] if RTL else s.SDQ_READS
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uio0": 1})
+        port = lib.add_sdq_battery(bench.board, hz=hz)
+        await bench.load(lambda link: lib.SdqBattery(link, port))
+        await bench.run(lambda battery: battery.load(s.SDQ_MEMORY))
+        wire, out = bench.chip.wire("uio0"), bench.wires["uio0"]
+
+        async def slot(low_us, sample_us=None, slot_us=70):
+            out.drive(0)
+            start = get_sim_time("ns")
+            await delay(low_us * 1000)
+            out.release()
+            value = None
+            if sample_us:
+                await delay((sample_us - low_us) * 1000)
+                value = wire.read()
+            await delay(round(slot_us * 1000 - (get_sim_time("ns") - start)))
+            return value
+
+        async def reset():
+            out.drive(0)
+            await delay(500_000)
+            out.release()
+            await delay(70_000)
+            assert wire.read() == 0, "no presence pulse"
+            await delay(430_000)
+            assert wire.read() == 1
+
+        for number, (address, count) in enumerate(reads):       # the two ends of the times of a host
+            one, zero, sample, period = [(2, 110, 15, 120), (13, 60, 14, 62)][number]
+            await reset()
+            for byte in (0xCC, 0xF0, address, 0):
+                for place in range(8):
+                    await slot(one if byte >> place & 1 else zero, slot_us=period)
+            got = bytearray(count)
+            for place in range(8 * count):
+                got[place // 8] |= await slot(one if number else 5, sample, period) << (place % 8)
+            assert bytes(got) == s.SDQ_MEMORY[address:address + count], got.hex()
+        asked = await bench.run(lambda battery: battery.asked())
+        assert asked == (len(reads), bytes((0xCC, 0xF0, reads[-1][0], 0))), asked
+        await bench.end()
+
+
+# -- garage doors ----------------------------------------------------------------------------------------------------
+@cocotb.parametrize(code=["ev1527"] if RTL else ["ev1527", "pt2262"])
+async def garage_remote(dut, code):
+    hz = 1_000_000 if RTL else 60_000_000
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uo4": 0})
+        port = lib.add_garage_remote(bench.board, "uo4", hz=hz)
+        await bench.load(lambda link: lib.GarageRemote(link, port))
+        times = 1 if RTL else 2
+        if code == "ev1527":
+            keys = s.EV1527[:1] if RTL else s.EV1527
+            for key in keys:
+                await bench.run(lambda remote: (remote.press(*key, times=times), remote.wait()))
+            frames = [s.rc_frame(s.ev1527_bits(*key)) for key in keys for _ in range(times)]
+        else:
+            await bench.run(lambda remote: (remote.press_pt2262(s.PT2262, times=times), remote.wait()))
+            frames = [s.rc_frame(s.pt2262_bits(s.PT2262))] * times
+        await delay(4_000_000)                                  # the decoder wants 3 ms of rest behind the last one
+        bench.heard("uo4", frames, 5)
+        await bench.end()
+
+
+@cocotb.test()
+async def garage_receiver(dut):
+    hz = 1_000_000 if RTL else 60_000_000
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uio1": 0})
+        port = lib.add_garage_receiver(bench.board, hz=hz)
+        await bench.load(lambda link: lib.GarageReceiver(link, port))
+        keys, got = s.EV1527[:1] if RTL else s.EV1527, []
+        for number, key in enumerate(keys):                     # a remote 25 % fast or slow
+            wave = s.rc_frame(s.ev1527_bits(*key), 350 * (1.25 if number else 0.75))
+            await bench.play("uio1", wave, jitter_ns=20_000)
+        bad = 0
+        if not RTL:
+            await bench.play("uio1", s.rc_frame(s.pt2262_bits(s.PT2262)))
+            await bench.play("uio1", s.rc_frame(s.ev1527_bits(*keys[0])[:20]))      # too short
+            await bench.play("uio1", [(1, 5_000), (0, 5_000)])
+            bad = 2
+        await delay(3_000_000)
+        await bench.take(got)
+        refused = await bench.run(lambda receiver: receiver.bad)
+        want = [tuple(key) for key in keys]
+        assert [(code.address, code.buttons) for code in got[:len(keys)]] == want and refused == bad, (got, refused)
+        assert RTL or got[len(keys):] and got[-1].trits == s.PT2262, got
+        await bench.end()
+
+
+# -- PJDL ------------------------------------------------------------------------------------------------------------
+def pjdl_read(runs, bit=44, pad=110):
+    """Frames from the runs of a wire: a byte after each pad, sampled in the middle of its bits."""
+    times, t = [], 0.0
+    for level, us in runs + [(0, 2_000)]:
+        times.append((t, t + us, level))
+        t += us
+
+    def level_at(when):
+        return next((level for start, end, level in times if start <= when < end), 0)
+    frames, frame, pads, t = [], [], 0, 0.0
+    while t < times[-1][1]:
+        if not level_at(t):
+            t += 1
+            if frame and not any(level_at(t + ahead) for ahead in range(0, 200, 10)):
+                frames.append(bytes(frame))
+                frame, pads = [], 0
+            continue
+        fall = next(end for start, end, _ in times if start <= t < end)
+        assert fall - t >= pad - 6, ("pad", fall - t)
+        assert not level_at(fall + bit / 2)
+        pads += 1
+        if pads > 3:
+            frame.append(sum(level_at(fall + bit * (1.5 + i)) << i for i in range(8)))
+        t = fall + bit * (1 if pads <= 3 else 9)
+    return frames
+
+
+PJDL = cocotb.parametrize(mode=[1] if RTL else list(s.PJDL_MODES))
+
+
+@PJDL
+async def pjdl_sender(dut, mode):
+    hz = 30_000_000 if RTL else 60_000_000
+    bit, pad = s.PJDL_MODES[mode]
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uio0": 0})
+        port = lib.add_pjdl_sender(bench.board, mode=mode, hz=hz)
+        await bench.load(lambda link: lib.PjdlSender(link, port))
+        frames = [s.PJDL_FRAMES[0][:2]] if RTL else s.PJDL_FRAMES
+        for frame in frames:
+            await bench.run(lambda sender: (sender.send(frame), sender.wait()))
+        await delay(2_000_000)
+        bench.heard("uio0", [s.pjdl(frame, bit, pad) for frame in frames], 0.1)
+        assert pjdl_read(bench.runs("uio0")[1:], bit, pad) == frames
+        await bench.end()
+
+
+@PJDL
+async def pjdl_receiver(dut, mode):
+    hz = 30_000_000 if RTL else 60_000_000
+    async with chip_for(dut, hz) as chip:
+        bench = Bench(chip, {"uio1": 0})
+        port = lib.add_pjdl_receiver(bench.board, mode=mode, hz=hz)
+        await bench.load(lambda link: lib.PjdlReceiver(link, port))
+        frames = [s.PJDL_FRAMES[1][:2]] if RTL else s.PJDL_FRAMES
+        bit, pad = s.PJDL_MODES[mode]
+        down, up = s.PJDL_TOLERANCE[mode]                       # us of a pad, and of the nine bits behind it
+        times = [(bit, pad), (bit + up / 10, pad + 0.9 * up), (bit - down / 10, pad - 0.9 * down)]
+        for frame, (a_bit, a_pad) in zip(frames, times):
+            await bench.play("uio1", s.pjdl(frame, a_bit, a_pad), jitter_ns=500)
+        bad = 0
+        if not RTL:
+            wrong = s.pjdl(frames[0], bit, pad)
+            at = next(i for i in range(8, len(wrong)) if wrong[i] == (1, pad))
+            wrong[at + 1] = (1, bit)                            # the low bit of a pad is high
+            await bench.play("uio1", wrong)
+            await bench.play("uio1", [(1, 20), (0, 1_000)])     # a spike
+            await bench.play("uio1", s.pjdl(frames[0], bit, pad)[:5] + [(0, 1_000)])            # only the start
+            await bench.play("uio1", s.pjdl(frames[0], bit, pad))
+            frames, bad = [*frames, frames[0]], 2
+        got, refused = await bench.run(lambda receiver: (receiver.read(), receiver.bad))
+        assert got == frames and refused == bad, (got, refused)
+        await bench.end()
