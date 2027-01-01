@@ -1,7 +1,7 @@
 ; cJTAG controller: sends a list of words, and keeps what the packets of OScan1 bring back.
 ; Data page:
 ;   [0] COUNT: number of pairs. Not 0 while there is a list; the thread clears it at the end.
-;   [1] FLAGS (bit 0: set DIV and MID, bit 1: the TAP is not in Run-Test/Idle after this list)
+;   [1] FLAGS (bit 0: set DIV and MID, bit 1: the TAP is not in Run-Test/Idle after this list, bit 2: this list was cut)
 ;   [2] DIV   [3] MID
 ;   [4..255] pairs of (TXC, DATA); the words of TDI get TDO in DATA.
 .equ COUNT, 0
@@ -12,6 +12,7 @@
 .equ NO_TDO, 0x30           ; tag[1:0]: these words receive nothing
 .equ FLAG_SET_DIV, 1
 .equ FLAG_INSIDE, 2
+.equ FLAG_CUT, 4            ; only the thread writes it
 
 ; The host can stop the thread in the middle of a list and start it again. The line unit does not stop with it.
         ld    r4, [COUNT]
@@ -23,7 +24,7 @@ clean:  ld    r0, LU.STAT           ; let it send what it has: a clock pulse tha
         ld    r0, LU.RXD            ; and this a word that nobody has read
         cmpi  r4, 0
         bz    main
-        ldi   r0, FLAG_INSIDE       ; the host reads it: the list was cut
+        ldi   r0, FLAG_INSIDE + FLAG_CUT
         st    r0, [FLAGS]
 done:   ldi   r0, 0
         st    r0, [COUNT]
