@@ -189,7 +189,7 @@ static void matrix() {
 }
 static void bus() {
     Rig b(2);
-    EQ(b.step(rd(0,7)).data,0x5111); EQ(b.step(rd(1,7)).data,0x102);
+    EQ(b.step(rd(0,7)).data,0x5112); EQ(b.step(rd(1,7)).data,0x102);
     b.step(wr(2,0xffff,7)); b.step(wr(0x800,0xb180));
     EQ(b.step(rd(2,7)).data,0xb17f);
     b.step(wr(0,0xaffe)); EQ(b.step(rd(0)).data,0xaffe);

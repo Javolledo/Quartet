@@ -89,7 +89,7 @@ CHIP_SIZE = 0x001
 CHIP_SUM = 0x002
 CHIP_HERR = 0x003
 CHIP_PIN0 = 0x010
-ID_VALUE = 0x5111                   # the low byte is the version of the specification
+ID_VALUE = 0x5112                   # the low byte is the version of the specification
 
 # ---------------------------------------------------------------------------
 # Fields of configuration words

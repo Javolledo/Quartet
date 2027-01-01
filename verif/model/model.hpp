@@ -41,6 +41,7 @@ struct Model {
     Cluster c[2]{};
     U time{};
     W high[4]{}, pin[14]{}, level{}, enable{}, sum{}, herr{};
+    W pads() const;                     // levels on the wires to the pads
     bool irq{};
     Fabric fabric[2][2]{};
     explicit Model(unsigned clusters=1, unsigned luts=16, unsigned cfg_words=39);

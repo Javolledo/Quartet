@@ -16,7 +16,7 @@ The complete description is in [spec.md](spec.md).
 1. Give the chip a clock of 60 MHz and a reset.
 2. Connect a host to `ui[0]` (select, active low), `ui[1]` (clock), `ui[2]` (data in), `uo[3]` (data out) and `uo[2]` (interrupt). It is SPI mode 0, at most a sixth of the clock of
    the chip. On the demo board the microcontroller is the host.
-3. Read register 0 of cluster 7. The answer is `0x5111`.
+3. Read register 0 of cluster 7. The answer is `0x5112`.
 4. Load an example with the Python tools of the repository, that also run in MicroPython. `sw/README.md` starts with a UART transmitter on `uo[4]`, the pin that the demo board
    connects to its USB port: a terminal at 115,200 baud shows the letter that the host sends.
 

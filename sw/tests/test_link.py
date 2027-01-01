@@ -48,7 +48,7 @@ def test_through_the_fake_chip(chip):
     port = Link(chip)
     port.write(0, 0x3FE, [5, 6])
     assert port.read(0, 0x3FE, 2) == [5, 6]
-    assert port.read_word(7, 0) == 0x5111
+    assert port.read_word(7, 0) == 0x5112
 
 
 def test_two_links_of_one_chip_share_the_count(chip):

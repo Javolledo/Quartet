@@ -10,6 +10,7 @@ package quartet_pkg;
    localparam int unsigned N_LINE   = 4;           // outputs of a line unit to the pins
    localparam int unsigned N_IN     = 13;          // protocol inputs: uio[0..7], ui_in[3..7]
    localparam int unsigned N_OUT    = 14;          // protocol outputs: uio[0..7], uo_out[0,1,4..7]
+   localparam int unsigned N_UIO    = 8;           // the first ones, which can be released
    localparam int unsigned N_BLOCK  = 8;           // blocks of data memory with their own group
    localparam int unsigned WORD_W   = 16;
    localparam int unsigned ADDR_W   = 12;          // address inside a cluster
@@ -135,7 +136,7 @@ package quartet_pkg;
    localparam logic [11:0] CHIP_SUM   = 12'h002;
    localparam logic [11:0] CHIP_HERR  = 12'h003;
    localparam logic [11:0] CHIP_PIN0  = 12'h010;
-   localparam logic [15:0] ID_VALUE   = 16'h5111;
+   localparam logic [15:0] ID_VALUE   = 16'h5112;
 
    // Flags of a line unit, in this order from bit 0
    localparam int unsigned FLAG_TXE = 0;
@@ -211,6 +212,7 @@ package quartet_pkg;
    localparam logic [1:0] EN_ALWAYS = 2'd1;
    localparam logic [1:0] EN_LINE   = 2'd2;        // the neighbour line
    localparam logic [1:0] EN_DRAIN  = 2'd3;        // open drain
+   localparam int unsigned PIN_MODE   = 7;         // lower bit of the field `mode`
    localparam int unsigned PIN_LEVEL  = 10;        // bits of PINn that are not stored
    localparam int unsigned PIN_ENABLE = 11;
 

@@ -506,7 +506,7 @@ q_output Cycle::run() {
         if (in.cluster==7) {
             unsigned a=in.address;
             if (!in.write) switch(a) {
-            case 0: out.data=0x5111; break;
+            case 0: out.data=0x5112; break;
             case 1: out.data=(m.luts<<4)|m.clusters; break;
             case 2: out.data=m.sum; break;
             case 3: out.data=m.herr; break;
@@ -515,7 +515,7 @@ q_output Cycle::run() {
             else if (a>=16 && a<30) {
                 m.pin[a-16]=in.data&1023;
                 put(m.level,a-16,bit(in.data,10));
-                put(m.enable,a-16,bit(in.data,11));
+                put(m.enable,a-16,((in.data>>7)&3)==3 ? !bit(in.data,10) : bit(in.data,11));
             }
         }
     }
@@ -525,11 +525,18 @@ q_output Cycle::run() {
     ++m.time;
     m.irq=irq;
     out.irq=irq;
-    out.level=m.level;
+    out.level=m.pads();
     out.enable=m.enable;
     return out;
 }
 } // namespace
+
+// An open-drain uio pin drives 0 or nothing, whatever its level is.
+W Model::pads() const {
+    W out=level;
+    for (unsigned p=0;p<8;p++) if (((pin[p]>>7)&3)==3) put(out,p,false);
+    return out;
+}
 
 Model::Model(unsigned n, unsigned l, unsigned w): clusters(n), luts(l), cfg_words(w) {
     if (n<1 || n>2 || l>255 || w>192) throw std::invalid_argument("quartet size");

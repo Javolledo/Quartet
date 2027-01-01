@@ -1,6 +1,6 @@
 # Specification
 
-Version 1.1, 1 January 2027. Frozen since 1.0, 31 December 2026: every change gets a new version and a line in section 15.
+Version 1.2, 1 January 2027. Frozen since 1.0, 31 December 2026: every change gets a new version and a line in section 15.
 
 This is the contract between the people and agents who write the hardware, the reference model, the assembler, the protocols
 and the tests. Each one works from this text and from the port lists in [`src/`](../src), without asking the others. If two of
@@ -215,7 +215,7 @@ Registers of the whole chip, at the host address of cluster 7:
 
 | Offset | Name | Host | Content |
 |---|---|---|---|
-| `0x000` | `ID` | R | `0x5111`: the low byte is the version of this text |
+| `0x000` | `ID` | R | `0x5112`: the low byte is the version of this text |
 | `0x001` | `SIZE` | R | 3:0 `N_CLUSTER`. 11:4 `N_LUT` |
 | `0x002` | `SUM` | RW | A write sets it. Every other data word of a write is added to it when it is served, whatever its address. Checks a load, because the configuration cannot be read back |
 | `0x003` | `HERR` | R, W1C | 0: a word of the host was lost, or the data of a read came too late (section 12) |
@@ -438,9 +438,9 @@ Each output has a configuration word `PINn`, with n the number to drive it:
 | 2 | cluster | Cluster of that group, and of the lines |
 | 3 | source | 0 the threads, 1 a line |
 | 6:4 | line | 6 line unit, 5:4 line |
-| 8:7 | enable | 0 decided by the threads. 1 always driven. 2 driven while the neighbour line (`line XOR 1`) is 1. 3 open drain: driven only when low |
+| 8:7 | enable | 0 decided by the threads. 1 always driven. 2 driven while the neighbour line (`line XOR 1`) is 1. 3 open drain: driven only when low, and only ever to 0 |
 | 9 | invert | Inverts the level of the line or of the action |
-| 10, 11 | level, enable | Not stored: level and enable of the pin at the end of the clock of the write. An action on the pin in that clock is lost without an error. The other fields count from the next clock |
+| 10, 11 | level, enable | Not stored: level and enable of the pin at the end of the clock of the write. In mode 3 bit 11 does not count. An action on the pin in that clock is lost without an error. The other fields count from the next clock |
 
 In each clock an output can get several actions: the one of the executing thread (`out`, `in` with clock, `hi`, `lo`, `z`, `PORT`, `PORTZ`) and the
 pending actions that fall in this clock, up to four per cluster. An action of a thread that may not move the pin does not count. **On each pin the instruction
@@ -450,6 +450,8 @@ different pins are performed.
 - Level of the pin at the end of the clock: `invert XOR` the line, if the source is a line. If not, `invert XOR` the level of the action. Without an
   action the pin keeps its level, whatever `invert` says.
 - Enable: mode 0 takes the enable of the action or stays as it was, whatever the source. Mode 3 is the inverse of the new level.
+- In mode 3 the wire `uio_out` of the pin is always 0 and only `uio_oe` moves. So an open-drain pin never drives a 1, not even for the time between two
+  wires that change in the same clock.
 - A line is 0 for a pin of another cluster or group than its line unit (section 6), and in a cluster that does not exist.
 - After reset every level and every enable is 0. The enable of `uo_out` pins does nothing.
 
@@ -518,3 +520,4 @@ and line. Definitions from outside (`-D`, `--pin`) replace those of the source.
 | 0.1 | First draft |
 | 1.0 | After three independent reviews and the first assembler. **Threads:** `stale`, `ror4`, `cmp` without sign, all four `v e` legal, zero extension written down. **Bus:** writes to system registers do not need it, program memory has its own port. **Groups:** a line only reaches pins of its group. **Registers:** the host clears `FLAGS`, `PC0`–`PC3`. **Line unit:** words always in the low bits, `MID`, `TXSYNC`, `MORE`, `CAP`, `rx_cut`, `rx_last`, size of a word taken at its first bit, eight new bits before a start pattern, CRC with the last bit, exact error flags, eFPGA outputs at 0 while it is off. **Pins:** level and enable in the write of `PINn`. **Host:** a new command cancels what waits, timing of clock and select. **Reset:** inputs without reset |
 | 1.1 | **Line unit:** a write to `DIV` starts both bit timers from 0. Before, a timer above the new `DIV` counted to 4096 once, and the unit was deaf for up to 68 µs |
+| 1.2 | **Pins:** an open-drain pin sends 0 to its pad and only moves the enable. Before, level and enable moved together, and the pad could drive a 1 for about 0.1 ns. In its `PINn` bit 11 does not count |

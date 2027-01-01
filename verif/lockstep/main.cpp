@@ -176,7 +176,7 @@ struct Test {
         d.clk=0;d.eval();
         check("TIME",RTL_now,cycle);
         check("high_late",RTL_high_late,m.high[thread]);
-        check("level",d.pin_level_o,m.level);check("enable",d.pin_enable_o,m.enable);
+        check("level",d.pin_level_o,m.pads());check("enable",d.pin_enable_o,m.enable);
         check("irq",d.host_irq_o,m.irq);
         check("SUM",RTL_sum,port.sum);check("HERR",RTL_herr,port.herr);
         check("model.SUM",RTL_sum,m.sum);check("model.HERR",RTL_herr,m.herr);

@@ -46,6 +46,7 @@ module pins #(
    logic [CFG_W-1:0]       cfg_wdata;
    logic                   cfg_lvl_w;
    logic                   cfg_en_w;
+   logic                   cfg_drain_w;      // the mode that is being written is open drain
 
    // Configuration fields stored in cfg_word, kept as separate packed arrays (L-09).
    logic [N_OUT-1:0][1:0]  cfg_group;
@@ -65,7 +66,8 @@ module pins #(
 
    assign cfg_wdata = cfg_data_i[CFG_W-1:0];
    assign cfg_lvl_w = cfg_data_i[quartet_pkg::PIN_LEVEL];
-   assign cfg_en_w  = cfg_data_i[quartet_pkg::PIN_ENABLE];
+   assign cfg_drain_w = (cfg_data_i[quartet_pkg::PIN_MODE +: 2] == quartet_pkg::EN_DRAIN);
+   assign cfg_en_w  = cfg_drain_w ? !cfg_lvl_w : cfg_data_i[quartet_pkg::PIN_ENABLE];
    assign level_o   = level_q;
    assign enable_o  = enable_q;
 
@@ -258,8 +260,10 @@ module pins #(
       logic       act_hit;
       logic       act_lvl;
       logic       act_en;
+      logic       p_lvl_kept;
       logic       p_lvl_next;
       logic       p_en_next;
+      logic       p_drain;
 
       assign p_group   = cfg_group[p];
       assign p_cluster = cfg_cluster[p];
@@ -340,7 +344,7 @@ module pins #(
             end else if (act_hit) begin
                p_lvl_next = p_invert ^ act_lvl;
             end else begin
-               p_lvl_next = p_lvl_q;
+               p_lvl_next = p_lvl_kept;
             end
 
             case (p_mode)
@@ -363,7 +367,17 @@ module pins #(
          end
       end
 
-      assign level_next[p]  = p_lvl_next;
+      // Open drain: the pad gets a 0 and only the enable moves. If both moved, the skew between the two could drive a 1
+      // for an instant. The enable is then the only copy of the level.
+      if (p < quartet_pkg::N_UIO) begin : g_drain
+         assign p_drain    = p_we ? cfg_drain_w : (p_mode == quartet_pkg::EN_DRAIN);
+         assign p_lvl_kept = (p_mode == quartet_pkg::EN_DRAIN) ? !p_en_q : p_lvl_q;
+      end else begin : g_always_driven
+         assign p_drain    = 1'b0;
+         assign p_lvl_kept = p_lvl_q;
+      end
+
+      assign level_next[p]  = p_lvl_next && !p_drain;
       assign enable_next[p] = p_en_next;
    end
 
