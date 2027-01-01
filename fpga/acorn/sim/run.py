@@ -23,7 +23,7 @@ def main():
     sources = chip + [ACORN / (name + ".sv") for name in SOURCES]
     sources += [HERE / "xilinx_sim.sv", HERE / "tb.sv", ROOT / "verif/devices/wires.v"]
     runner = get_runner("icarus")
-    runner.build(sources=sources, hdl_toplevel="tb", build_dir=BUILD, timescale=("1ns", "1ps"), always=True)
+    runner.build(sources=sources, hdl_toplevel="tb", includes=[HERE], build_dir=BUILD, timescale=("1ns", "1ps"), always=True)
     path = [HERE, ACORN, ROOT / "sw", ROOT / "verif", ROOT / "verif/devices", ROOT / "examples/uart", ROOT / "examples/i2c",
             ROOT / "examples/spi", ACORN / "pi", ROOT / "sw/demo_board"]
     sys.path[:0] = map(str, path)                    # the runner builds PYTHONPATH from this

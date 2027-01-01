@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import words  # noqa: E402 - the path above
 
-FOLDERS = ("sw/quartet", "sw/demo_board", "fpga/acorn",
+FOLDERS = ("sw/quartet", "sw/demo_board", "fpga/acorn", "fpga/arty",
            *("examples/" + name for name in words.EXAMPLES))
 TOP = "quartet-acorn"
 
@@ -36,7 +36,7 @@ def main(arguments):
     out = arguments[0] if arguments else "quartet-acorn.tar.gz"
     names = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *FOLDERS).split("\0")
     names = [name for name in names if name and (words.ROOT / name).is_file()
-             and not name.startswith("fpga/acorn/sim/")]
+             and not name.startswith(("fpga/acorn/sim/", "fpga/arty/sim/"))]
     commit = git("rev-parse", "HEAD").strip()
     if git("status", "--porcelain", "--", *FOLDERS).strip():
         commit += ", with changes that are not committed"

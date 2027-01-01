@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 TABLE = Path(__file__).resolve().parent / "words.json"
-EXAMPLES = ("uart", "i2c", "spi", "spi_flash", "linux_board")
+EXAMPLES = ("uart", "i2c", "spi", "spi_flash", "linux_board", "mdio")
 
 
 def key(source):

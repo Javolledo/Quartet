@@ -200,8 +200,9 @@ def header_gpio_chip():
 class OpenOcd:
     """An OpenOCD that stays up, spoken to over its Tcl port: scan() is irscan and drscan."""
 
-    def __init__(self, port=6666, command=("sudo", "openocd"), adapter=None, group=None):
-        """adapter: the lines of OpenOCD that choose another adapter, for the test against the simulation.
+    def __init__(self, port=6666, command=("sudo", "openocd"), adapter=None, group=None,
+                 idcode=IDCODE):
+        """adapter: the lines of OpenOCD that choose another adapter: the simulation, or the Arty with its idcode.
         group=0: its own process group, so that Ctrl-C reaches this program first and it can still release the wires."""
         self.on_pi = adapter is None
         if adapter is None:
@@ -211,7 +212,7 @@ class OpenOcd:
                         for signal, gpio in (("tck", 11), ("tms", 8), ("tdi", 10), ("tdo", 9))]
         setup = ["tcl_port %d" % port, "gdb_port disabled", "telnet_port disabled", *adapter]
         setup += ["transport select jtag",
-                  "jtag newtap xc7 tap -irlen 6 -expected-id 0x%08x -ignore-version" % IDCODE, "init"]
+                  "jtag newtap xc7 tap -irlen 6 -expected-id 0x%08x -ignore-version" % idcode, "init"]
         arguments = list(command)
         for line in setup:
             arguments += ["-c", line]
