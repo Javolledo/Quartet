@@ -722,10 +722,10 @@ class Test:
             self.put(c, "FLAGS", 0xF << flags)
             before = self.time()
             self.pins.drive("ui3", 1)
-            stamp = self.status(c, u, "CAP")
             span = (self.time() - before) & 0xFFFFFFFF
             if span < 0x10000:
                 break
+        stamp = self.status(c, u, "CAP")    # it stays: only another rise of ui3 moves it
         self.equal(self.get(c, "FLAGS") >> flags & 0xC, 0x4, text + "flags EV0 and EV1")
         self.expect((stamp - before) & 0xFFFF <= span < 0x10000, "%sCAP is %d, not in the %d clocks after %d",
                     text, stamp, span, before & 0xFFFF)

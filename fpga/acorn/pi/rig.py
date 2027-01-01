@@ -220,11 +220,11 @@ class Rig:
 
         self.fresh()
         board = Board()
-        card_flash.add(board)
+        card_flash.add(board, hz=self.card.hz)
         self.load(("card-flash",), board)
         self.undo(self.card.flash, False)
         self.card.flash(True)
-        return card_flash.CardFlash(self.card.link)
+        return card_flash.CardFlash(self.card.link, hz=self.card.hz)
 
     # -- the serial port and the overlays --------------------------------------------
     def uart_pins_free(self):

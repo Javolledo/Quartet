@@ -28,6 +28,7 @@ from quartet.board import Board
 from uart import Uart
 from uart import add as add_uart
 
+HZ = int(os.environ["HZ"])                 # clock of the chip: run.py builds top.sv for it
 J2, K2, J5, H5 = range(4)                  # numbers of the wires: GPIO14, GPIO15, GPIO3, GPIO4
 
 
@@ -270,7 +271,7 @@ async def test_replace_one(dut):
     baud = 9600
     old = Board()
     hz = await bridge(lambda: card.hz)()
-    assert hz == 30_000_000
+    assert hz == HZ
     uart_and_sensor(old, baud, hz)
     new = old.copy()
     new.drop_thread(2)
@@ -361,7 +362,7 @@ async def test_openocd(dut):
                 card.link.write(1, isa.data_address(0), words)
                 assert card.link.read(1, isa.data_address(0), 40) == words
                 card.wire("K2", "uo0")
-                assert card.status()["control"] >> acorn.C_ON == 2 and card.hz == 30_000_000
+                assert card.status()["control"] >> acorn.C_ON == 2 and card.hz == HZ
                 seen.append(True)
             finally:
                 ocd.close()
@@ -436,7 +437,7 @@ async def test_cli(dut):
 
         command = str(ACORN / "acorn.py")
         text = await run(command, "id")
-        assert text.startswith("clock 30000000 Hz, chip ID 0x5112, SIZE 0x0102, control "), text     # wires may be left
+        assert text.startswith("clock %d Hz, chip ID 0x5112, SIZE 0x0102, control " % HZ), text     # wires may be left
         assert "ID 0x5112" in await run("-c", LINK, QUARTET_WIRES="K2=uo0,J2=ui3")
         wired = control(await run(command, "id")) >> acorn.C_ON & 15
         assert wired == 0b0011, "QUARTET_WIRES connected %s" % bin(wired)          # J2 is bit 0, K2 bit 1

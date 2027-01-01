@@ -38,6 +38,17 @@ was corrected, all of it outside the chip:
 | Nothing, explained | Why that search fails, 3 times in more than 1,051: `w1-gpio` counts the time of each bit in software, and an interrupt makes a bit longer. With the four cores busy, 4 of 216 searches failed and the others needed 3 to 15 resets. With `modprobe wire disable_irqs=1`, none of 238, with 3 or 4 resets. The error flags of the chip stayed at 0 |
 | T8a, stricter | One loop read the three other drivers in turn, 15 reads in ten swaps. Now each one has its loop, and each swap waits until all three end a read that began before it |
 
+**Changed on 1 January 2027, after run 5 and before any load of a bitstream with another clock** ([`60MHZ.md`](60MHZ.md)). At 30 MHz
+every condition is the one it was:
+
+| Test | Before | Now | Why |
+|---|---|---|---|
+| T0 | the SHA-256 is in this file, and the clock is 30 MHz | both come from [`pi/bitstreams.py`](pi/bitstreams.py), one line for each bitstream. T0 loads nothing that is not there, and nothing that is held there | The clock belongs to the bitstream |
+| T1, negative control | told 60 MHz, `deadline` must fail | told twice the clock of the card | At 60 MHz the old one was no error |
+| T1, stage `efpga` | the time was read again after `CAP` | before it | The window gets shorter than one turn of the 16 bits of `CAP`, which at 60 MHz last 1.1 ms. The condition is the same |
+| T9, T10 | five rates, one moment of the sample | the rates that the clock of the card can give, and for each the first sample that comes at least 28 ns after the edge. The log says which | 33 ns at 30 MHz are 17 ns at 60 |
+| T11 | 15 and 7.5 MHz | 1/2 and 1/4 of the clock of the card | the same |
+
 ## What is loaded
 
 The frozen RTL of `src/`, unchanged, with two clusters, behind [`top.sv`](top.sv). Built by
@@ -87,6 +98,11 @@ documentation). The four wires have the weak pull-up of the FPGA.
 6. Random data is `random.Random(seed)`. The log of every run is kept, with the SHA-256 of the bitstream and the
    commit.
 
+**After a reset of the chip the programs and their data are loaded again.** In the chip the memories keep their content. Here they are
+block RAM, and the registers of their addresses have an asynchronous reset: a reset in the middle of an access can spoil a word,
+with any tool (Vivado reports it, REQP-1840). No test counts on the content after a reset: only `rig.fresh()` resets the chip, and
+every test that runs a program loads it after that. The fake board spoils every word at each reset, so that a test that forgets it fails.
+
 ## Load
 
 Upload the `.bit` and, keeping the layout, `sw/quartet/`, `sw/demo_board/`, `examples/` and `fpga/acorn/acorn.py`. Then,
@@ -122,8 +138,9 @@ script for the Pi. All of them are in [`pi/`](pi): `run.py` runs T0 to T8b in or
 
 ### T0: load and host port
 
-**Pass:** the SHA-256 of the file on the Pi is the one above; the loader ends with `done 1`; `acorn.py id` prints 30000000 Hz, ID `0x5112`, SIZE `0x0102`; `TIMEH:TIMEL`
-read twice, 10 s apart by the Pi's clock, gives 30 MHz within 0.5 %; 1,024 words of seed 100 written to the data memory
+**Pass:** the SHA-256 of the file on the Pi is in [`pi/bitstreams.py`](pi/bitstreams.py), and not held; the loader ends with `done 1`; `acorn.py id` prints the clock
+that this table has for it (30000000 Hz for the one above), ID `0x5112`, SIZE `0x0102`; `TIMEH:TIMEL`
+read twice, 10 s apart by the Pi's clock, gives that clock within 0.5 %; 1,024 words of seed 100 written to the data memory
 of each cluster read back equal, and `HERR` stays 0. The time of that transfer is recorded (it gives the TCK that
 OpenOCD reaches; `top.sv` follows up to 1.5 MHz).
 **Negative control:** `acorn.py id` before the load must fail.
@@ -133,7 +150,7 @@ OpenOCD reaches; `top.sv` follows up to 1.5 MHz).
 `python3 fpga/acorn/acorn.py selftest`: `sw/demo_board/selftest.py` with the pins of the chip driven and read through
 JTAG. It does not touch the four wires.
 **Pass:** all 12 stages ok. No seed: its patterns are fixed.
-**Negative control:** stages `host` and `deadline` with `chip_hz=60_000_000` must fail in `deadline`.
+**Negative control:** stages `host` and `deadline`, told twice the clock of the card, must fail in `deadline`.
 
 ### T2: the four wires
 
@@ -314,7 +331,7 @@ The bench found a mistake in the first version of this change that the rules can
 
 ### Speeds
 
-The chip runs at 30 MHz and its line unit needs 2 clocks per bit: **15 MHz is the limit**. Order `03` goes up to 50 MHz. The rates are
+With this bitstream the chip runs at 30 MHz (at 60: [`60MHZ.md`](60MHZ.md)) and its line unit needs 2 clocks per bit: **15 MHz is the limit**. Order `03` goes up to 50 MHz. The rates are
 1, 3.75, 7.5, 10 and 15 MHz. At 15 MHz a bit lasts 67 ns and its data has 33 ns to come back:
 
 `2.1 (route to STARTUPE2) + 6.0 (DS181, TUSRCCLKO) + 8.0 (tV) + 6.8 (route from MISO) + about 2 (flip-flop, input pad) = 25 ns`
@@ -367,12 +384,12 @@ Order `05`, at 1 MHz. If WIP or WEL is 1, or nobody answers, T9 ends there as fa
 Six blocks of 4,096 bytes, at 0x000000, 0x400000 and four addresses of seed 9001 inside the two images, at each of the five rates,
 twice. The SHA-256 of each read is in the log.
 **Pass:** all 60 reads equal the same bytes of the other tool, which are not blank; the guard is open.
-**Planted error:** with the sample of `examples/spi`, one clock earlier, block 0 at 15 MHz must come wrong. With the sample one
-clock later than ours the result is recorded: with both there is a measure of how long the data takes.
+**Planted error:** with the sample of `examples/spi`, `late = 0`, block 0 at the fastest rate must come wrong. With the other
+late sample, 2 or 1, the result is recorded: with both there is a measure of how long the data takes.
 
 ### T11: the whole first image
 
-2,051,024 bytes at 15 MHz and again at 7.5 MHz. About 5 minutes, nearly all of it JTAG (a guess from run 3).
+2,051,024 bytes at half the clock of the card and again at a quarter: 15 and 7.5 MHz with a chip at 30. About 5 minutes, nearly all of it JTAG (a guess from run 3).
 **Pass:** both SHA-256 equal that of the same bytes of the other tool. Whether that one is the published hash is recorded.
 **Planted error:** with the first 64 KiB read from address 1 the SHA-256 must be another one.
 

@@ -37,7 +37,7 @@ USER1, USER2 = 0x02, 0x03                  # instructions of the Artix-7 TAP
 IDCODE = 0x03636093                        # XC7A200T, without the version nibble
 VCO_HZ = 1_200_000_000                     # of clock_gen.sv; the chip runs at VCO_HZ / CLK_DIV of the bitstream
 # The linuxgpiod driver of OpenOCD has no clock setting: TCK is as fast as the system calls go. top.sv follows up to
-# 1.5 MHz at 30 MHz (TDO needs about 8 clocks after the rise of TCK); PLAN.md, T0, measures what the Pi does.
+# 1.5 MHz at 30 MHz, and twice that at 60 (TDO needs about 8 clocks after the rise of TCK); PLAN.md, T0, measures what the Pi does.
 
 WIRES = ("J2", "K2", "J5", "H5")           # pi_io[0] to [3]
 GPIO = {"J2": 14, "K2": 15, "J5": 3, "H5": 4}
@@ -103,7 +103,11 @@ class Card:
         self._set(C_HOLD, 1, 0)
 
     def reset(self):
-        """Resets the chip. Memories keep their content, everything else is 0, and the wires stay connected."""
+        """Resets the chip. Every register is 0 and the wires stay connected.
+
+        Load the programs and their data again after it. In the chip the memories keep their content, but here they are
+        block RAM whose address comes from registers with an asynchronous reset, and a reset in the middle of an access
+        can spoil a word (Vivado, REQP-1840)."""
         self._set(C_HOLD, 1, 1)
         self._set(C_HOLD, 1, 0)
 

@@ -1,7 +1,9 @@
 // top.sv between a JTAG adapter (tck, tms, tdi, tdo) and the four wires of the Pi, which are wires.v.
 `timescale 1ns/1ps
 
-module tb;
+module tb #(
+   parameter integer CLK_DIV = 40                  // of top.sv: the chip runs at 1200 MHz / CLK_DIV
+);
    reg  tck = 1'b0, tms = 1'b1, tdi = 1'b0;
    reg  tdo = 1'b0;
    reg  clk200 = 1'b0;
@@ -14,7 +16,7 @@ module tb;
    wires #(.WIRES(6), .DEVICES(1)) flash();
    assign flash.pin[1].node = dut.u_startup.cclk;
 
-   top dut (
+   top #(.CLK_DIV(CLK_DIV)) dut (
       .clk200_p_i(clk200),
       .clk200_n_i(~clk200),
       .pi_io({bus.pin[3].node, bus.pin[2].node, bus.pin[1].node, bus.pin[0].node}),

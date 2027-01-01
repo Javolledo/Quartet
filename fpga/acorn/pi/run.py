@@ -225,6 +225,7 @@ def main(arguments=None):
     parser.add_argument("--commit", help="of the sources, if there is neither commit.txt nor git")
     parser.add_argument("--ignore-who", action="store_true", help="a login that is listed is your own")
     parser.add_argument("--dry", action="store_true", help="no board: the fake of fake.py")
+    parser.add_argument("--mhz", type=int, choices=(30, 60), default=30, help="with --dry: the clock of the chip")
     parser.add_argument("--fault", action="append", default=[], help="with --dry: an error on purpose, see fake.FAULTS")
     args = parser.parse_args(arguments)
     unknown = [name for name in args.tests if name not in TESTS]
@@ -235,7 +236,7 @@ def main(arguments=None):
     folder = args.out / time.strftime("%Y%m%d-%H%M%S")
     if args.dry:
         import fake                             # only here: the board does not need it
-        pi = fake.FakePi(faults=args.fault)
+        pi = fake.FakePi(faults=args.fault, hz=args.mhz * 1_000_000)
         rig = common.Rig(pi, common.Log(folder))
         bitstream = args.bit or pi.bitstream(folder)
         rig.reference = pi.reference
