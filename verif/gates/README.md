@@ -68,11 +68,11 @@ At the ports, ns:
 
 | corner | `clk` to `uo`, `uio`, `uio_oe` | SCK falls to MISO: target, flash | MISO to next rise: target, flash |
 |---|---|---|---|
-| slow | 1.66 to 2.50 | 60.0, 51.2 | 39.9, 33.7 |
+| slow | 1.66 to 2.50 | 87.8, 51.2 | 27.1, 33.7 |
 | typical | 1.10 to 1.61 | not run | not run |
-| fast | 0.78 to 1.09 | 58.8, 50.5 | 41.2, 34.7 |
+| fast | 0.78 to 1.09 | 86.6, 50.5 | 28.4, 34.7 |
 
-The README of each SPI example allows 12 ns for the output pad and 4 for the input: 21 with set-up, so both fit. No open-drain pin had level and enable at 1 together.
+The README of each SPI example allows 12 ns for the output pad and 4 for the input: 21 with set-up, so both fit, the target with 6 ns to spare (its figures are from `test_limits` with 70 ns to release). No open-drain pin had level and enable at 1 together.
 
 ## What this does not prove
 
