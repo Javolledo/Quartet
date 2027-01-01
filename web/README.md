@@ -51,7 +51,7 @@ Downloads stay in `web/build.cache`. The browsers of the test are those that pla
 ## Limits
 
 - It is the reference model, compared with the RTL clock by clock in `verif/`. It is not silicon, and it has no gate delays.
-- On a laptop it runs at about 1/20 to 1/30 of the speed of the chip in Chromium and WebKit. In the Firefox of the test it is ten times slower, at about 1/240, and the first wire moves after 5 seconds instead of 1.
+- On a laptop it runs at about 1/20 to 1/30 of the speed of the chip, in Chromium, WebKit and the official Firefox (162). The Firefox of `web/test.sh --all` is ten times slower, because that build has no optimizing compiler for WebAssembly. A visitor does not have that one.
 - The wires are ideal: the pull-up resistors of I2C have no rise time.
 - The host port starts at its words, with the time that they take at 8 MHz. Its four SPI pins are not drawn.
 - The LED strip in `py/ends.py` was written for this page, and is not one of the devices of `verif/devices`. It checks the high and the low part of each bit, its period and the reset, with limits that meet both data sheets of the WS2812B (V1.0 and V5).
