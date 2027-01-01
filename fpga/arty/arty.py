@@ -39,13 +39,28 @@ class Card(acorn.Card):
     def __init__(self, scan, scans=None):
         """scans: several scans in a row with no more delay than needed, [(ir, data, bits)] -> [int]."""
         super().__init__(scan)
+        self.asked = False                          # whether we know that the design is ours
         self.scans = scans or (lambda items: [scan(*item) for item in items])
         self.pins = Pins(self)
 
     def status(self):
         status = super().status()
         status.update({name: status[old] for old, name in STATUS.items()})
+        self.asked = True
         return status
+
+    def _ask(self):
+        """Before anything is written: somebody else may have loaded a design since the last test. status() fails then."""
+        if not self.asked:
+            self.status()
+
+    def transfer(self, data):
+        self._ask()
+        return super().transfer(data)
+
+    def _change(self, at, width, value):
+        self._ask()
+        return super()._change(at, width, value)
 
     def connect_phy(self):
         self.wire(WIRES["MDC"], "uio0")
@@ -76,9 +91,10 @@ class Pins(acorn.Pins):
         answers = self.card.scans([high, both, edge, both])
         (first,), (low, high), (low2, high2) = (
             to_words(acorn.scan_to_spi(answers[i], len(frame)))[2:] for i, frame in ((0, frames[0]), (1, frames[1]), (3, frames[1])))
-        # TIMEH is read after TIMEL. If it has changed between them, the first time is the moment of that change, and the
-        # second one is 65,536 too late: more than is allowed, so the self-test tries again
-        return high << 16 | (low if high == first else 0), high2 << 16 | low2
+        # TIMEH is read right after TIMEL. If it has changed since `first`, TIMEL says when: a small one is from after the change,
+        # a large one from before it. Never the moment of the change itself: a CAP stuck at 0 would then look right too often.
+        # If TIMEH changes inside the second reading, that time is 65,536 too late: the edge does not count
+        return (high - (high != first and low >= 0x8000) & 0xFFFF) << 16 | low, high2 << 16 | low2
 
 
 class Ocd(acorn.OpenOcd):

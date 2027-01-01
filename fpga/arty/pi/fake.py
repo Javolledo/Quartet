@@ -80,7 +80,8 @@ class Phy:
 
 
 class Station:
-    """examples/mdio, with the time that it takes over USB."""
+    """examples/mdio, with the time that it takes over USB. As the real one it speaks over USER1 alone: with a design that is not
+    ours it gets no answer, and it does not know why."""
 
     def __init__(self, world, card):
         self.world, self.card = world, card
@@ -90,8 +91,7 @@ class Station:
 
     def connected(self):
         self.world.step("command", 0.005)
-        status = self.card.status()
-        return status["control"] >> acorn.C_ON & 3 == 3
+        return self.world.design == "ours" and self.world.control >> acorn.C_ON & 3 == 3
 
     def read(self, phy, register):
         if not self.connected() or phy != phy_tests.PHY or self.world.phy.read(register) is None:
@@ -147,7 +147,7 @@ class Ocd:
             return 0
         if ir == arty.CFG_OUT:
             assert self.words[1:4] == [0xAA995566, 0x20000000, 0x2800E001]
-            return arty.reverse(0 if world.design is None or world.fault == "no DONE" and "JPROGRAM" in world.calls else DONE)
+            return arty.reverse(0 if world.design is None or world.fault in ("no DONE", "no design before") and "JPROGRAM" in world.calls else DONE)
         if ir == acorn.USER2 and world.design == "ours":
             answer = world.status()
             if data >> acorn.REG_W - 1:
@@ -185,7 +185,8 @@ class World(run.Board):
         super().__init__()
         self.fault, self.hang, self.event = fault, hang, event
         self.t, self.until, self.steps, self.kinds = 0.0, None, 0, []
-        self.calls, self.design, self.usb_is_open, self.control = [], "another", False, 0
+        self.calls, self.usb_is_open, self.control = [], False, 0
+        self.design = None if fault == "no design before" else "another"
         self.tested = False                     # P4 has ended
         self.phy = Phy(self)
         self.phy.ups, self.phy.changes = (0, 0) if fault in ("never a cable", "first link") else (2, 4)
@@ -303,7 +304,7 @@ class Selftest:
         self.world = world
 
     def run(self, link, pins, chip_hz, stages=tuple("host registers memory sum threads paths deadline pins mail lines efpga groups".split()),
-            log=print):
+            log=print, sure=1, edges=10):
         results = {}
         for name in stages:
             link.ocd.command(2.0)
@@ -322,6 +323,7 @@ class Selftest:
 def station(world):
     """In the place of phy_tests.station: the same, without the program."""
     def start(rig):
+        rig.card.status()
         rig.undo(rig.card.release_phy)
         rig.card.connect_phy()
         rig.card.phy_reset()

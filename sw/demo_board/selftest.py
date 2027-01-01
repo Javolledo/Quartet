@@ -7,8 +7,9 @@ read(name, pull), release(name) and period_us(name, periods), with the names "ui
 all that depends on the board, so the same file runs on the demo board (MicroPython) and against a simulation.
 
 results is {stage: {"ok": bool, "skipped": bool, "checks": int, "errors": [text]}}. The stage efpga also has "spans", the
-clocks between the two times around each edge, and "late", how many of its errors only say that the link is too slow
-for a check: if all of them do, the chip was not measured there, and nothing is wrong with it.
+clocks between the two times around each edge; "chance", with which a wrong CAP would pass in the worst line unit; and
+"late", how many of its errors only say that the link is too slow for a check: if all of them do, the chip was not
+measured there, and nothing is wrong with it.
 """
 import json
 
@@ -18,6 +19,7 @@ STAGES = ("host", "registers", "memory", "sum", "threads", "paths", "deadline", 
           "groups")
 POLLS = 200                         # reads of a flag before giving up; the longest real wait is 16,000 clocks
 RESULT = 64                         # word of the page where the programs leave their results
+EDGES = 10                          # tries to see CAP in time
 UNSET = 0xDEAD                      # what a result has before the program writes it
 UIO = tuple("uio%d" % n for n in range(8))
 IN_PINS = isa.READ_PINS[:13]        # the order of SYS.PINS
@@ -47,7 +49,8 @@ class Test:
         self.link, self.pins, self.quick, self.chip_hz = link, pins, quick, chip_hz
         self.images = load_programs()
         self.n = 1                  # clusters, until the host port stage has asked
-        self.errors, self.checks, self.spans, self.late = [], 0, [], 0
+        self.errors, self.checks, self.spans, self.late, self.chance = [], 0, [], 0, 0
+        self.sure, self.edges = 1, EDGES
 
     # -- access ---------------------------------------------------------------
     def read(self, c, address, count=1):
@@ -728,23 +731,37 @@ class Test:
         for value in (0, 1, 2, 3, 0):
             drive(value)
             self.equal(self.status(c, u, "STAT") >> isa.STAT_EV_SHIFT & 3, value, text + "ev in STAT")
-        for _ in range(10):                 # CAP comes round after 65,536 clocks: a slow link needs another try
+        # CAP comes round after 65,536 clocks, and any value inside the span looks right: a wrong one passes with the
+        # chance span / 65,536. So edges go on until all of them together leave a chance of `sure`; 1 is one edge.
+        # A span of a whole turn says nothing. Each edge waits for one read more than the last one: in a steady rhythm a CAP
+        # that is stuck, or one edge old, would be right again and again.
+        spans, chance, wrong = [], 1, None
+        for edge in range(self.edges):
+            for _ in range(edge):
+                self.get(c, "FLAGS")
             self.pins.drive("ui3", 0)
             self.put(c, "FLAGS", 0xF << flags)
             before, after = self.timed_drive("ui3", 1)
             span = (after - before) & 0xFFFFFFFF
             stamp = self.status(c, u, "CAP")
+            spans.append(span)
             if span < 0x10000:
-                break
+                chance = chance * span / 65536
+                if (stamp - before) & 0xFFFF > span:
+                    wrong = stamp, span, before & 0xFFFF
+                if wrong or chance <= self.sure:
+                    break
         self.equal(self.get(c, "FLAGS") >> flags & 0xC, 0x4, text + "flags EV0 and EV1")
-        self.spans.append(span)
-        if span >= 0x10000:
+        self.spans += spans
+        self.chance = max(self.chance, chance)
+        if wrong:
+            self.expect(False, "%sCAP is %d, not in the %d clocks after %d", text, *wrong)
+        elif min(spans) >= 0x10000 or chance > self.sure:
             self.late += 1
-            self.expect(False, "%sCAP not measured: the link took %d clocks around the edge, and CAP comes round after "
-                        "65536", text, span)
+            self.expect(False, "%sCAP not measured: the link took %d clocks or more around each of %d edges, and CAP "
+                        "comes round after 65536", text, min(spans), len(spans))
         else:
-            self.expect((stamp - before) & 0xFFFF <= span, "%sCAP is %d, not in the %d clocks after %d",
-                        text, stamp, span, before & 0xFFFF)
+            self.expect(True, "")
         self.unit(c, u, "CTRL", 0)
 
         receive = isa.CTRL_RXEN | isa.CTRL_FABEN | 15 << isa.CTRL_RXNB_SHIFT
@@ -1087,18 +1104,20 @@ def crc_bits(crc, poly, bits):
     return crc
 
 
-def run(link, pins, quick=False, stages=STAGES, chip_hz=60000000, log=print):
+def run(link, pins, quick=False, stages=STAGES, chip_hz=60000000, log=print, sure=1, edges=EDGES):
     """Runs the stages in order. quick: a few addresses of each memory and a faster wave, for a simulation.
+    sure, edges: how small the chance has to be that a wrong CAP passes, and how many edges may be made for it.
 
     A chip that does not answer at the host port skips the rest; any other failure lets the next stage run."""
     test = Test(link, pins, quick, chip_hz)
+    test.sure, test.edges = sure, edges
     results, alive = {}, True
     if "host" not in stages:
         test.n = link.read_word(isa.CHIP, isa.CHIP_SIZE) & 0xF
     for name in STAGES:
         if name not in stages:
             continue
-        test.errors, test.checks, test.spans, test.late = [], 0, [], 0
+        test.errors, test.checks, test.spans, test.late, test.chance = [], 0, [], 0, 0
         entry = {"ok": False, "skipped": not alive, "checks": 0, "errors": test.errors}
         results[name] = entry
         if not alive:
@@ -1113,9 +1132,10 @@ def run(link, pins, quick=False, stages=STAGES, chip_hz=60000000, log=print):
         entry["checks"] = test.checks
         entry["ok"] = not test.errors
         if test.spans:
-            entry["spans"], entry["late"] = test.spans, test.late
-            log("     %-9s an edge took %d to %d clocks of the link, and 65535 are allowed"
-                % (name, min(test.spans), max(test.spans)))
+            entry["spans"], entry["late"], entry["chance"] = test.spans, test.late, test.chance
+            log("     %-9s %d edges for CAP: the link took %d to %d clocks around one, %d to %d %% of a turn of CAP; a wrong "
+                "CAP would pass with a chance of %.3f" % (name, len(test.spans), min(test.spans), max(test.spans),
+                min(test.spans) * 100 // 65536, max(test.spans) * 100 // 65536, test.chance))
         if entry["ok"]:
             note = " (%d cluster%s)" % (test.n, "" if test.n == 1 else "s") if name == "host" else ""
             log("PASS %-9s %d checks%s" % (name, test.checks, note))

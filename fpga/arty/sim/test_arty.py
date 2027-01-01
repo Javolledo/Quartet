@@ -195,8 +195,9 @@ async def test_openocd(dut):
         try:
             adapter = ["bindto 0.0.0.0", "adapter driver remote_bitbang", "remote_bitbang host host.docker.internal",
                        "remote_bitbang port %d" % server.getsockname()[1]]
-            ocd = Slow(port=6667, adapter=adapter,
-                       command=("docker", "run", "--rm", "-p", "127.0.0.1:6667:6667", "quartet-openocd:1", "openocd"))
+            port = arty.acorn.free_port()
+            ocd = Slow(port=port, adapter=adapter,
+                       command=("docker", "run", "--rm", "-p", "127.0.0.1:%d:%d" % (port, port), "quartet-openocd:1", "openocd"))
             try:
                 card = arty.Card(ocd.scan, ocd.scans)
                 card.clear()

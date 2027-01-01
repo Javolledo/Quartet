@@ -7,7 +7,8 @@
 the connection any more. Whatever happens, the last step is the same: the PHY released, and, if the design in the FPGA is ours, the FPGA
 loaded again from the flash of the board (JPROGRAM, which writes nothing); then the serial port given back to Linux.
 After a test that fails no later one runs, but for P1: it is about the chip alone. The log is in --out: run.jsonl and run.txt.
-Exit: 0 all passed, 1 a fail, 2 nothing was begun, 3 no fail, but something was not measured.
+Its last line is the exit status: 0 all passed, 1 a fail, 2 nothing was begun, 3 no fail, but something was not measured, which
+has the mark N/M and not PASS.
 
 Every step has a limit, and all of them together take less than LONGEST seconds."""
 import argparse
@@ -36,14 +37,16 @@ from quartet import isa  # noqa: E402
 
 HZ = 25_000_000
 LIMITS = {"P0": 90, "P1": 120, "P2": 30, "P3": 30, "P4": 240}      # seconds. PLAN.md says where they come from
-UNDO = 20                                       # to put the PHY back after a test. Then OpenOCD has to end: Ocd.CLOSE
+UNDO, UNDOS = 10, 2                             # to put the PHY back after a test: for each step, and how many steps a test has at
+                                                # most. Then OpenOCD has to end: Ocd.CLOSE
 TRY = 75                                        # for one of the two tries at the end, and then Ocd.CLOSE
 LOADER, LEAVE = 30, 5                           # for --reset and --detect, and to end the program if it hangs
 CHECK = 20                                      # to compare the routes at the end
-LONGEST = (sum(LIMITS.values()) + len(LIMITS) * (UNDO + arty.Ocd.CLOSE) + 2 * (TRY + arty.Ocd.CLOSE) + 2 * (LOADER + LEAVE)
+LONGEST = (sum(LIMITS.values()) + len(LIMITS) * (UNDOS * UNDO + arty.Ocd.CLOSE) + 2 * (TRY + arty.Ocd.CLOSE) + 2 * (LOADER + LEAVE)
            + 2 + CHECK + LEAVE)
+SURE, EDGES = 1 / 64, 20                        # of P1: see selftest.run() and PLAN.md
 FOREIGN = "is the bitstream loaded"             # what acorn.Card says if another design answers
-PASSED, FAILED, NOT_MEASURED = "passed", "FAILED", "not measured"
+PASSED, FAILED, NOT_MEASURED = "passed", "FAILED", common.NOT_MEASURED
 
 
 class TimeLimit(BaseException):
@@ -73,7 +76,7 @@ class Rig(common.Rig):
 
     def __init__(self, pi, log):
         super().__init__(pi, log)
-        self.ours = None                        # whether the design in the FPGA is ours: the last thing that we know
+        self.done = None                        # whether the FPGA had a design before our load
         self.loaded = False                     # a load of ours has begun
         self.stop = False                       # no later test, not even after P1
 
@@ -95,7 +98,7 @@ def before_load(rig, when):
 
 def load(rig, network, bitstream):
     """P0: the load and the host port. Negative control: before the load the chip does not answer."""
-    part, _ = before_load(rig, "before the load")
+    part, rig.done = before_load(rig, "before the load")
     if not rig.check(part, "the FPGA is an XC7A35T"):
         raise common.Failed("another FPGA: nothing is loaded")
     try:
@@ -108,9 +111,8 @@ def load(rig, network, bitstream):
     digest = hashlib.sha256(bitstream.read_bytes()).hexdigest()
     if not rig.check(digest in planned(), "the SHA-256 of the file on the Pi is the one of PLAN.md", digest):
         raise common.Failed("this is not the bitstream of PLAN.md: nothing is loaded")
-    rig.loaded, rig.ours = True, None
+    rig.loaded = True
     status, text = rig.pi.loader(str(bitstream))        # into the memory of the FPGA. -f, which writes the flash, is never used
-    rig.ours = True if status == 0 else None
     last = (text.strip().splitlines() or [""])[-1]
     rig.check(status == 0, "openFPGALoader ends well", last)
     part, done = before_load(rig, "after the load")
@@ -138,15 +140,19 @@ def selftest(rig, network):
         rig.info(line)
         phy_tests.same_network(rig, network)
 
+    hz = rig.card.hz                            # a question that writes nothing: it fails if the design is not ours
     rig.card.clear()
-    results = stages.run(rig.card.link, rig.card.pins, chip_hz=rig.card.hz, log=log)
+    results = stages.run(rig.card.link, rig.card.pins, chip_hz=hz, log=log, sure=SURE, edges=EDGES)
     late = [name for name, entry in results.items() if entry["errors"] and entry.get("late") == len(entry["errors"])]
     good = sum(entry["ok"] for entry in results.values())
-    rig.check((good + len(late), len(results)) == (12, 12), "no stage of the self-test fails", "%d of %d pass" % (good, len(results)))
+    if late and good + len(late) == 12:
+        rig.log.add("condition", rig.name, "all 12 stages of the self-test pass", NOT_MEASURED, "%d of 12, and not measured: %s" % (good, ", ".join(late)))
+    else:
+        rig.check((good, len(results)) == (12, 12), "all 12 stages of the self-test pass", "%d of %d" % (good, len(results)))
     control = stages.run(rig.card.link, rig.card.pins, chip_hz=60_000_000, stages=("host", "deadline"), log=log)
     rig.control(control["host"]["ok"] and not control["deadline"]["ok"], "chip_hz=60 MHz fails in deadline")
     if late:
-        raise phy_tests.NotMeasured("the link is too slow for %s, in all ten tries: %s" % (", ".join(late), results[late[0]]["errors"][0]))
+        raise phy_tests.NotMeasured("the link is too slow for %s: %s" % (", ".join(late), results[late[0]]["errors"][0]))
 
 
 def alarm(number, frame):
@@ -158,14 +164,15 @@ def interrupt(number, frame):
 
 
 def teardown(rig):
-    """The PHY and the USB after a test, in UNDO + Ocd.CLOSE seconds."""
-    try:
-        rig.pi.alarm(UNDO)
-        rig.unwind()
-    except TimeLimit:
-        rig.check(False, "the time limit for putting back")
-    finally:
-        rig.pi.alarm(0)
+    """The PHY and the USB after a test. If a step to put back takes too long, the others still run: each has UNDO seconds."""
+    while rig.undos:
+        try:
+            rig.pi.alarm(UNDO)
+            rig.unwind()
+        except TimeLimit:
+            rig.check(False, "the time limit for putting back")
+        finally:
+            rig.pi.alarm(0)
     try:
         rig.close_card()
     except Exception as error:                  # noqa: BLE001 - the end has to come
@@ -188,10 +195,8 @@ def run_test(rig, name, function, network, *args):
         rig.check(False, "interrupted")
     except phy_tests.NotMeasured as reason:
         missing = True
-        rig.info("NOT MEASURED: %s" % reason)
+        rig.log.add("condition", name, str(reason), NOT_MEASURED)
     except Exception as error:                  # noqa: BLE001 - the end has to come
-        if FOREIGN in str(error):
-            rig.ours = False
         rig.check(False, "ran to its end", "%s: %s" % (type(error).__name__, error))
     finally:
         rig.pi.alarm(0)
@@ -199,13 +204,13 @@ def run_test(rig, name, function, network, *args):
     if not missing:
         rig.check(rig.controls > 0, "its negative control ran")
     result = FAILED if not rig.passed else NOT_MEASURED if missing else PASSED
-    rig.log.add("end", name, result, {PASSED: True, FAILED: False}.get(result), "%.0f s" % (rig.pi.now() - start))
+    rig.log.add("end", name, result, {PASSED: True, FAILED: False}.get(result, NOT_MEASURED), "%.0f s" % (rig.pi.now() - start))
     return result
 
 
 def try_to_boot(rig, sent):
     """One try to give the FPGA the design of its flash, if the one that it has is ours. `sent`: an earlier try has sent JPROGRAM.
-    Returns (nothing more to do, JPROGRAM was sent)."""
+    Returns (nothing more to do, JPROGRAM was sent): the second one also says that our design has answered during this end."""
     ocd = None
     try:
         rig.pi.alarm(TRY)
@@ -215,16 +220,18 @@ def try_to_boot(rig, sent):
             rig.info("the design in the FPGA is not ours, left alone")
             if rig.loaded:
                 rig.check(False, "our design is still there at the end")
-            rig.ours = False
             return True, False
         if ours:
-            rig.ours = sent = True
+            sent = True
             arty.jprogram(ocd)
         identity, status, still = arty.after_boot(ocd.scan, sleep=rig.pi.sleep)
-        rig.ours = still
         rig.check(not still, "our design does not answer any more", "JPROGRAM had no effect" if still else None)
         rig.check(identity & 0x0FFFFFFF == arty.IDCODE, "the IDCODE is the same", "%08X" % identity)
-        rig.check(status >> arty.STAT_DONE & 1, "the FPGA has loaded the design of its flash: DONE is 1", "%08X" % status)
+        done = status >> arty.STAT_DONE & 1
+        if rig.done is None:                    # --finish does not know it, nor a run that was cut before the load
+            rig.info("DONE is now %d" % done, "%08X" % status)
+        else:
+            rig.check(done == rig.done, "DONE is as before the load: %d" % rig.done, "%08X" % status)
         return not still, True
     except (Exception, TimeLimit) as error:     # noqa: BLE001 - there is another try
         rig.info("this try to load the flash was cut", "%s: %s" % (type(error).__name__, error))
@@ -256,10 +263,10 @@ def finish(rig, network, ports):
                 done, sent = try_to_boot(rig, sent)
         if not done:
             rig.check(False, "the FPGA loads again from its flash, by OpenOCD")
-            if rig.ours:
+            if sent:                            # never on older knowledge: somebody may have loaded another design since
                 openfpgaloader(rig, "--reset", "openFPGALoader makes the FPGA load its flash. Nobody can say here whether it did")
             else:
-                rig.info("it is not known whose design is in the FPGA: left alone")
+                rig.info("nobody could ask whose design is in the FPGA: left alone")
         openfpgaloader(rig, "--detect", "openFPGALoader sees the FPGA")
         rig.pi.sleep(2)
         now = rig.pi.serial_ports()
@@ -281,7 +288,11 @@ def finish(rig, network, ports):
 def detach(out):
     """The rest of this program in the background, in a session of its own, with its output in a file. The first process ends here."""
     sys.stdout.flush()
-    with open(out, "ab", buffering=0) as handle, open(os.devnull, "rb") as nothing:
+    try:
+        handle = open(out, "ab", buffering=0)
+    except OSError:                             # a full disk: --finish goes on without it
+        handle = open(os.devnull, "wb")
+    with handle, open(os.devnull, "rb") as nothing:
         child = os.fork()
         if child:
             print("it goes on as process %d, and writes to %s" % (child, out), flush=True)
@@ -290,6 +301,36 @@ def detach(out):
         os.dup2(nothing.fileno(), 0)
         os.dup2(handle.fileno(), 1)
         os.dup2(handle.fileno(), 2)
+
+
+def run(rig, bit, notes, network, ports, ups):
+    """All the tests and the end. Returns the exit status."""
+    commit = ROOT / "commit.txt"
+    rig.log.add("header", "-", "commit", None, commit.read_text().strip() if commit.is_file() else "unknown")
+    for note in notes:
+        rig.log.add("header", "-", note)
+    results = {}
+    rig.log.add("header", "-", "serial ports", None, " ".join(ports) or "none")
+    rig.log.add("header", "-", "links of the adapter since the Pi started", None, ups)
+    tests = (("P0", load, bit), ("P1", selftest), ("P2", phy_tests.identity), ("P3", phy_tests.write_read),
+             ("P4", phy_tests.rounds, ups > 0))
+    try:
+        for name, function, *extra in tests:
+            results[name] = run_test(rig, name, function, network, *extra)
+            if rig.stop or results[name] != PASSED and name != "P1":
+                break
+    except KeyboardInterrupt:                   # between two tests
+        results["interrupted"] = FAILED
+    finally:
+        ended = finish(rig, network, ports)
+    count = [sum(result == kind for result in results.values()) for kind in (PASSED, FAILED, NOT_MEASURED)]
+    status = 1 if count[1] or not ended or rig.log.lost else 0 if count[0] == len(tests) else 3
+    rig.log.add("summary", "-", "%d of %d tests passed, %d failed, %d not measured; the end %s"
+                % (count[0], len(tests), *count[1:], "as planned" if ended else "FAILED"), {0: True, 1: False, 3: NOT_MEASURED}[status])
+    if rig.log.lost:
+        print("%d lines of the log could not be written" % rig.log.lost)
+        return 1
+    return status
 
 
 def main():
@@ -320,41 +361,24 @@ def main():
             parser.error("nothing is loaded: " + "; ".join(reasons))
         print("nobody is here: " + "; ".join(notes))
     rig = Rig(pi, common.Log(args.out / time.strftime("%Y%m%d-%H%M%S")))
+    if rig.log.lost and not args.finish:
+        parser.error("nothing is loaded: the log cannot be written")
     tempfile.tempdir = str(args.out.resolve())      # the logs of OpenOCD: nothing of ours outside our folders
     if args.detach:
         detach(args.detach)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGALRM, alarm)
-    rig.log.add("header", "-", "here it is", None, look.clock())
-    if args.finish:
-        return int(not finish(rig, None, None))
-    commit = ROOT / "commit.txt"
-    rig.log.add("header", "-", "commit", None, commit.read_text().strip() if commit.is_file() else "unknown")
-    for note in notes:
-        rig.log.add("header", "-", note)
-    results = {}
-    rig.log.add("header", "-", "serial ports", None, " ".join(ports) or "none")
-    rig.log.add("header", "-", "links of the adapter since the Pi started", None, ups)
-    tests = (("P0", load, args.bit), ("P1", selftest), ("P2", phy_tests.identity), ("P3", phy_tests.write_read),
-             ("P4", phy_tests.rounds, ups > 0))
+    status = 1
     try:
-        for name, function, *extra in tests:
-            results[name] = run_test(rig, name, function, network, *extra)
-            if rig.stop or results[name] != PASSED and name != "P1":
-                break
-    except KeyboardInterrupt:                   # between two tests
-        results["interrupted"] = FAILED
+        rig.log.add("header", "-", "here it is", None, look.clock())
+        if args.finish:
+            status = int(not finish(rig, None, None))
+        else:
+            status = run(rig, args.bit, notes, network, ports, ups)
     finally:
-        ended = finish(rig, network, ports)
-    count = [sum(result == kind for result in results.values()) for kind in (PASSED, FAILED, NOT_MEASURED)]
-    rig.log.add("summary", "-", "%d of %d tests passed, %d failed, %d not measured; the end %s"
-                % (count[0], len(tests), *count[1:], "as planned" if ended else "FAILED"), count[0] == len(tests) and ended)
-    if rig.log.lost:
-        print("%d lines of the log could not be written" % rig.log.lost)
-    if count[1] or not ended or rig.log.lost:
-        return 1
-    return 0 if count[0] == len(tests) else 3
+        rig.log.add("exit", "-", "exit %d" % status)
+    return status
 
 
 if __name__ == "__main__":

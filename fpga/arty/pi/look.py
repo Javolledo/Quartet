@@ -3,8 +3,8 @@
     python3 fpga/arty/pi/look.py --since "2027-01-01 20:50"
 
 --since: the last time that we looked, in UTC. Exit 0 only if no terminal is open, no session of tmux is attached, no program uses
-the board or the adapter, and nothing of others is newer than that: no login by ssh, no program in an older login or in tmux,
-and nothing in the home folder. It gives no names of files, programs or persons: only how many, and process numbers.
+the board or the adapter, and nothing of others is newer than that: no process of this user, wherever it hangs, and nothing in
+the home folder. It gives no names of files, programs or persons: only how many, and process numbers.
 Our own files are called quartet*. Older logins without a terminal are counted and printed, and are no reason to leave: they
 were there at the last look too."""
 import argparse
@@ -17,9 +17,9 @@ from pathlib import Path
 
 from host import ADAPTER, Host
 
-PROGRAMS = re.compile(r"openocd|openFPGALoader|picocom|minicom|screen|litex|ttyUSB|tcpdump|wireshark|tshark|dumpcap|ethtool|"
+PROGRAMS = re.compile(r"openocd|openFPGALoader|picocom|minicom|screen|SCREEN|fpgas-|litex|ttyUSB|tcpdump|wireshark|tshark|dumpcap|ethtool|"
                       r"\btio\b|%s" % ADAPTER)
-LOGIN = re.compile(r"sshd(-session)?: \w+@")    # the process of a login, which runs as its user
+LOGIN = re.compile(r"sshd(-session)?: \S+@")    # the process of a login, which runs as its user
 HOME = Path("/home/pi")
 TREES = (HOME, HOME / "Uploads")
 
@@ -68,25 +68,25 @@ def line_of(pid, parents):
     return line
 
 
-def people(processes, since, me, started):
-    """(reasons to leave, notes) from {pid: (parent, command line)}: who is logged in by ssh, and what is new in old logins."""
+def people(processes, since, me, started, users=None):
+    """(reasons to leave, notes) from {pid: (parent, command line)}: what has begun since the last look and is not of our own line,
+    which is this process, those above it, and all that our own login has started. A visitor may work in a terminal of the web, in
+    screen or with a program that has left its login, so it does not matter what a process hangs from. users: the processes of this
+    user, or None for all."""
     parents = {pid: parent for pid, (parent, _) in processes.items()}
-    mine = set(line_of(me, parents))
-    roots = {pid for pid, (_, text) in processes.items() if (LOGIN.match(text) or text.startswith("tmux")) and pid not in mine}
-    logins = {pid for pid in roots if LOGIN.match(processes[pid][1])}
-    new = set()
-    for pid in processes:
-        line = line_of(pid, parents)
-        if pid not in mine and me not in line and roots & set(line):
-            when = started(pid)
-            if when is not None and when > since:
-                new.add(pid)
-    found = []
-    if new & logins:
-        found.append("%d logins by ssh are newer than the last look" % len(new & logins))
-    if new - logins:
-        found.append("%d programs in the logins of others or in tmux are newer than the last look" % len(new - logins))
-    return found, ["%d older logins by ssh without anything new" % len(logins - new)]
+    line = line_of(me, parents)
+    ours = {pid for pid in line if LOGIN.match(processes.get(pid, (0, ""))[1])} | {me}
+    new, logins = [], 0
+    for pid, (_, text) in processes.items():
+        if pid in line or ours & set(line_of(pid, parents)) or users is not None and pid not in users:
+            continue
+        when = started(pid)
+        if when is not None and when > since:
+            new.append(pid)
+        elif when is not None and LOGIN.match(text):
+            logins += 1
+    found = ["%d processes of this user are newer than the last look, and not ours: %s" % (len(new), " ".join(map(str, sorted(new)[:10])))]
+    return found * bool(new), ["%d older logins by ssh" % logins]
 
 
 def look(host, since):
@@ -96,15 +96,17 @@ def look(host, since):
                 if line.strip().isdigit() and int(line)]
     if attached:
         found.append("%d sessions of tmux are attached" % len(attached))
-    processes = {}
-    for line in host.read("ps", "-eo", "pid=,ppid=,args=").splitlines():
-        pid, parent, text = (line.split(None, 2) + [""])[:3]
+    processes, users = {}, set()
+    for line in host.read("ps", "-eo", "pid=,ppid=,uid=,args=").splitlines():
+        pid, parent, user, text = (line.split(None, 3) + [""])[:4]
         processes[int(pid)] = int(parent), text
+        if int(user) == os.getuid():
+            users.add(int(pid))
     mine = set(line_of(os.getpid(), {pid: parent for pid, (parent, _) in processes.items()}))
     found += ["a program uses the board or the adapter: process %d" % pid for pid, (_, text) in processes.items()
               if pid not in mine and PROGRAMS.search(text) and "ps -eo" not in text and not text.startswith("[")]
     found += ["process %d has a port of the board open" % pid for pid in holders() - mine]
-    reasons, notes = people(processes, since, os.getpid(), started)
+    reasons, notes = people(processes, since, os.getpid(), started, users)
     new = []
     for tree in TREES:
         for path in tree.iterdir():

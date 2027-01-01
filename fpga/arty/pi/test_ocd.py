@@ -26,6 +26,7 @@ mode = os.environ["MODE"]
 if mode == "ends":
     sys.exit(1)
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
+word = next(a for a in sys.argv if a.startswith("set quartet_word")).split()[2].encode()
 port = int(next(a for a in sys.argv if a.startswith("tcl_port")).split()[1])
 if mode == "no port":
     time.sleep(60)
@@ -41,8 +42,30 @@ while True:
         time.sleep(60)
     if text == b"shutdown" and mode != "stays":
         sys.exit(0)
-    answer = b"" if text.startswith(b"irscan") and mode != "irscan fails" else b"Error: IR" if text.startswith(b"irscan") else b"0362d093"
+    answer = word if text == b"set quartet_word" else b"" if text.startswith(b"irscan") and mode != "irscan fails" else b"Error: IR" if text.startswith(b"irscan") else b"0362d093"
     connection.sendall(answer + b"\x1a")
+'''
+
+
+# The OpenOCD of a visitor, which answers all that it is asked as if our design were there, and says what it was told
+VISITOR = r'''
+import socket, sys
+server = socket.create_server(("127.0.0.1", int(sys.argv[1])))
+print("ready", flush=True)
+while True:
+    connection, _ = server.accept()
+    data = b""
+    while True:
+        piece = connection.recv(4096)
+        if not piece:
+            break
+        data += piece
+        while b"\x1a" in data:
+            text, data = data.split(b"\x1a", 1)
+            print("GOT", text.decode(), flush=True)
+            if text == b"shutdown":
+                sys.exit(0)
+            connection.sendall((b"" if text.startswith(b"irscan") else b"%x" % 0xAC07) + b"\x1a")
 '''
 
 
@@ -93,6 +116,63 @@ def try_it(mode, folder):
     return said, time.monotonic() - start, alive(children[0].pid)
 
 
+class Old(Quick):
+    """As it was: whoever answers on the port is ours."""
+
+    def _alive(self):
+        pass
+
+    def _connect(self, port):
+        self.socket = socket.create_connection(("127.0.0.1", port), timeout=1)
+
+
+def visitor(kind, ours):
+    """A visitor's OpenOCD has the port that ours would take. ours: the program in the place of our openocd, which ends because it
+    cannot have the port. Returns (what our class said, what the visitor was told, whether the visitor still runs)."""
+    number = port()
+    other = subprocess.Popen([sys.executable, "-c", VISITOR, str(number)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert other.stdout.readline().strip() == "ready"
+        said = "nothing"
+        try:
+            ocd = kind(port=number, command=(sys.executable, "-c", ours))
+            time.sleep(0.3)
+            if arty.is_ours(ocd.scan):
+                arty.jprogram(ocd)
+            ocd.close()
+        except RuntimeError as error:
+            said = str(error)
+        time.sleep(0.2)
+        runs = other.poll() is None
+    finally:
+        other.kill()
+    return said, [line[4:].strip() for line in other.communicate()[0].splitlines()], runs
+
+
+def visitors():
+    """Nothing but one harmless question reaches the OpenOCD of somebody else, and it goes on."""
+    for ours, words in (("import sys; sys.exit(1)", "ended with status 1"), ("import time; time.sleep(0.4)", "another program answers"),
+                        ("import time; time.sleep(60)", "another program answers")):
+        said, told, runs = visitor(Quick, ours)
+        assert words in said or "another program answers" in said, said
+        assert runs and set(told) <= {"set quartet_word"}, (told, runs)
+    said, told, runs = visitor(Old, "import sys; sys.exit(1)")      # planted: attack a2
+    assert said == "nothing" and "irscan xc7.tap 0xb" in told and told[-1] == "shutdown" and not runs, (said, told, runs)
+    # and our own process ends after the start: nothing more is sent
+    with mock.patch.dict(os.environ, MODE="good"):
+        ocd = Quick(command=(sys.executable, str(Path(tempfile.gettempdir()) / "stand_in.py")))
+        ocd.process.kill()
+        ocd.process.wait()
+        try:
+            ocd.command("shutdown")
+        except RuntimeError as error:
+            assert "ended with status" in str(error)
+        else:
+            raise AssertionError("a command went out without a process of ours")
+        ocd.close()
+    assert len({arty.acorn.free_port() for _ in range(5)}) > 1
+
+
 def main():
     with tempfile.TemporaryDirectory() as name:
         folder = Path(name)
@@ -103,6 +183,7 @@ def main():
         for mode, text in cases.items():
             said, seconds, left = try_it(mode, folder)
             assert text in said and not left and seconds < 15, (mode, said, seconds, left)
+        visitors()
         # As it was: an OpenOCD that stays is not ended
         old = mock.patch.object(Quick, "close", lambda ocd: (ocd.socket.close(), ocd.process.wait(timeout=0.5)))
         with old:
@@ -146,6 +227,7 @@ def main():
             raise AssertionError("the run did not go on: " + out.read_text())
         tempfile.tempdir = None
     print("7 ways of OpenOCD, each one ended in time and no child left; the old close() left it; detach() goes on alone")
+    print("the OpenOCD of a visitor on our port gets one harmless question at most, and lives; before, it got JPROGRAM and shutdown")
 
 
 if __name__ == "__main__":

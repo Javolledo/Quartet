@@ -98,15 +98,25 @@ def visitors():
             50: (42, "python3 look.py", 2001), 51: (50, "ps -eo pid=,ppid=,args=", 2002), 43: (41, "tail -f ours", 2001),
             20: (10, "sshd-session: pi [priv]", 500), 21: (20, "sshd-session: pi@notty", 500), 22: (21, "-bash", 501),
             30: (1, "tmux new-session -t default", 400), 31: (30, "-zsh", 400)}
-    cases = {
-        "nobody new": ({}, 0), "a visitor who works as we do": ({60: (10, "sshd-session: pi [priv]", 1500), 61: (60, "sshd-session: pi@notty", 1500)}, 1),
-        "with the old name of sshd": ({61: (10, "sshd: pi@notty", 1500)}, 1), "a program in an old login": ({61: (22, "scp -t .", 1500)}, 1),
-        "a program in tmux": ({61: (31, "make", 1500)}, 1), "a service of the system": ({61: (1, "/usr/sbin/cron", 1500)}, 0)}
-    for what, (more, count) in cases.items():
+    cases = {                                   # the attack a4 of the review: whether each one has to be seen
+        "nobody new": ({}, False),
+        "a visitor who works as we do": ({60: (10, "sshd-session: pi [priv]", 1500), 61: (60, "sshd-session: pi@notty", 1500)}, True),
+        "with the old name of sshd": ({61: (10, "sshd: pi@notty", 1500)}, True),
+        "a program in an old login": ({61: (22, "scp -t .", 1500)}, True), "a program in tmux": ({61: (31, "make", 1500)}, True),
+        "a run like ours with --detach": ({70: (1, "python3 fpga/their/run.py --bit x.bit --detach out", 1500)}, True),
+        "the same under systemd": ({5: (1, "/lib/systemd/systemd --user", 300), 70: (5, "python3 their_run.py", 1500)}, True),
+        "a loop left by nohup": ({70: (1, "/bin/sh ./loop.sh", 1500), 71: (70, "sleep 30", 1990)}, True),
+        "a shell of a terminal of the web": ({60: (1, "/usr/bin/ttyd -p 7681 bash", 5), 61: (60, "bash", 1500)}, True),
+        "screen": ({60: (1, "SCREEN -dmS work", 1500), 61: (60, "/bin/bash", 1500)}, True),
+        "another shell in our own login": ({61: (41, "tail -f ours", 2001)}, False), "a service of the system": ({61: (1, "/usr/sbin/cron", 1500)}, False)}
+    for what, (more, seen) in cases.items():
         table = base | more
-        found, notes = look.people({pid: entry[:2] for pid, entry in table.items()}, 1000, 50, lambda pid: table[pid][2])
-        assert len(found) == count, (what, found)
-        assert notes == ["1 older logins by ssh without anything new"] and not any(word in str(found) for word in ("pi", "scp", "make")), notes
+        users = {pid for pid, entry in table.items() if "priv" not in entry[1] and entry[1].split()[0] not in (
+            "/sbin/init", "sshd:", "/usr/sbin/cron", "/usr/bin/ttyd") or entry[1] == "sshd: pi@notty"}
+        found, notes = look.people({pid: entry[:2] for pid, entry in table.items()}, 1000, 50, lambda pid: table[pid][2], users)
+        assert bool(found) == seen, (what, found)
+        assert notes == ["1 older logins by ssh"] and not any(word in str(found) for word in ("pi", "scp", "make", "python")), notes
+    assert look.PROGRAMS.search("SCREEN -dmS work") and look.PROGRAMS.search("sudo fpgas-arty load")
     return len(cases)
 
 

@@ -15,6 +15,18 @@ to.
 | The end | always JPROGRAM | only if the design in the FPGA is ours | It would erase the design of somebody else |
 | Limits | 120, 300, 60, 60 and 420 s | 90, 120, 30, 30 and 240 s, from estimates | With them the run and its end take less than 17 minutes whatever hangs |
 
+**Changed once more on 1 January 2027, still before the first load,** after a second reader:
+
+| Where | Before | Now | Why |
+|---|---|---|---|
+| OpenOCD | on port 6666, and we spoke to whoever answered there | on a free port, and nothing but one question is sent before our own process has answered with a secret word. If our process has ended, nothing is sent | With an OpenOCD of somebody else on 6666, JPROGRAM and `shutdown` went to theirs |
+| The end | `--reset` if the design was ours at the last look | only if our design has answered during this very end | Somebody may have loaded another one since. **The price:** if OpenOCD never opens at the end, our design stays in the FPGA, and the run has failed |
+| P2 to P4 | they began with a write to the PHY | they begin with the question whose design it is | Nothing is written into the design of somebody else |
+| P1, `CAP` | one edge less than 65,536 clocks wide | as many edges as are needed for a chance of 1 in 64 that a wrong `CAP` passes, 20 at most | With an edge 50,000 clocks wide a wrong `CAP` passed 3 times of 4 |
+| `look.py` | what hangs from ssh or tmux | every process of our user that is newer than the last look | A program in the background, `screen` or a terminal of the web was not seen |
+| The end | DONE is 1 | DONE is as before the load | A board with an empty flash is not our fail |
+| The log | "not measured" had no mark, and no exit status | the mark `N/M`, and `exit N` in the last line | Nobody can take it for a pass, or a cut log for a whole one |
+
 The Arty has an Ethernet PHY, the DP83848J of Texas Instruments, with its management port (MDIO) on two balls of the
 FPGA. Our chip writes by MDIO what the PHY offers over the cable, and starts a new negotiation. At the other end of the
 cable is a network adapter of a Raspberry Pi. Its chip and its Linux driver are not ours, and `ethtool` says what they
@@ -102,7 +114,7 @@ changed, the PHY goes into reset, which takes the link down, and the tests stop.
 ## Rules for every run
 
 1. **Look again right before the load** with [`pi/look.py`](pi/look.py): terminals, tmux, programs on the board or the
-   adapter (`tcpdump` too), logins by ssh without a terminal, programs in older logins or in tmux, and the dates in the
+   adapter (`tcpdump` too), every process of our user that is not in our own login, wherever it hangs, and the dates in the
    home folder, against the last look, whose time is given in UTC. **If anything has changed, nothing is loaded**, and a
    person decides. `run.py` does the same look itself and refuses to start. At the last look there were 28 older logins
    without a terminal and without a program that we know: they are counted and printed, and only what is newer is a
@@ -142,12 +154,12 @@ It always comes, also after a fail, an exception, a time limit, a full disk or a
    loaded something, or the board had no power. If a load of ours had begun, the run fails. A load of ours that breaks
    off leaves the FPGA empty, and it stays so until the next load or power-up.
 3. If it is ours, the FPGA loads again the design of the flash of the board: the instruction JPROGRAM over JTAG, which
-   writes nothing. After 10 s without questions **our registers must not answer any more**, DONE must be 1 and the
-   IDCODE that of an XC7A35T. This also ends the clock of the PHY.
+   writes nothing. After 10 s without questions **our registers must not answer any more**, DONE must be as it was before
+   the load and the IDCODE that of an XC7A35T. This also ends the clock of the PHY.
 4. If OpenOCD does not start or does not answer, it is ended (our own process, by its number) and steps 2 and 3 are
-   tried once more. If that fails too, and the last thing that we know is that the design is ours,
-   `openFPGALoader -b arty --reset` does the same as JPROGRAM by another program. The run has then failed, because nobody has seen the
-   result. If we do not know whose design it is, it is left alone.
+   tried once more. If that fails too, `openFPGALoader -b arty --reset`, which does the same as JPROGRAM by another
+   program, runs **only if our registers have answered `AC07` during this end**. The run has then failed, because nobody
+   has seen the result. If nobody could ask whose design it is, it is left alone: ours may stay, and the run has failed.
 5. `openFPGALoader -b arty --detect`. OpenOCD takes the first port of the USB from the serial driver and does not give
    it back; openFPGALoader does. `/dev/ttyUSB0` and `/dev/ttyUSB1` must be there as they were before the load.
 6. The routes and the file systems must be as at the start.
@@ -163,8 +175,8 @@ lines of our links.
 
 | What is cut | How the board is left | What we do |
 |---|---|---|
-| Our connection | The run goes on by itself (`--detach`) and ends as above, in 17 minutes at most, by its limits | Connect again, wait for the line `summary` of `quartet-log/*/run.txt`, copy the log |
-| **Another visitor presses Reset on the page of the board** | The home folder of the Pi goes back to its first state, with our files and the log, and the run ends where it was. If the FPGA keeps its power it may still have our design | We do not fight for the board. `pi/look.py`. If nobody is there, the archive again and `run.py --finish`. If somebody is, nothing. What we have is the copy of the log of at most 10 s before, and the run counts as cut |
+| Our connection | The run goes on by itself (`--detach`) and ends as above, in 17 minutes at most, by its limits | Connect again, wait for `exit N`, the last line of `quartet-log/*/run.txt`, copy the log |
+| **Another visitor presses Reset on the page of the board** | The Pi starts again from its first state: our files, our log and the run are gone. The check of the site at the start then loads the Arty and leaves a design of its own there, a bridge to the flash. So our design is gone too | Nothing: there is nothing of ours to put back, and no `--finish`. We do not fight for the board. What we have is the copy of the log of at most 10 s before, and the run counts as cut |
 | **Another visitor loads a design** | Theirs is in the FPGA | The next test fails, and the end leaves it alone |
 | The program is killed | Our design stays in the memory of the FPGA. The PHY may have another set of abilities, and the link may be up. Nothing is in the flash | `pi/look.py` first. An `openocd` with our lines for the adapter may be left: it is ours, and is ended by its number. If nobody has come, `python3 fpga/arty/pi/run.py --finish`, which is only the end. No second run |
 | The same, and somebody has come | the same | Nothing: their own load replaces our design. We say so in the result |
@@ -215,11 +227,37 @@ stages.
 
 **What a link that is too slow means.** The stage `efpga` reads the time of the chip, moves a pin, reads the time again,
 and expects `CAP`, the time of that edge, in between. `CAP` has 16 bits and comes round every 65,536 clocks, 2.62 ms at
-25 MHz. Before, six commands to OpenOCD were between the two times. Now there are four, in one line of Tcl, and OpenOCD
-does not read back the IR meanwhile. If even so the two times are 65,536 clocks or more apart in all of ten tries, that
-check is **not measured**: then P1 is "not measured", unless another check fails, which makes it "failed". The log has
-the shortest and the longest of these spans, also if all is well. On the C++ model of the chip, with the same time for
-each command, the limit is between 0.55 and 0.6 ms; before, it was between 0.3 and 0.4.
+25 MHz. The clocks between the two times are the **span**. Any `CAP` inside it looks right, so a wrong one passes one edge
+with a chance of span / 65,536.
+
+**The rule, fixed before the run.** In each line unit the test makes more edges until all of them together leave a
+chance of 1/64 or less, and 20 at most. All of them must be right: one wrong `CAP` is a fail. An edge with a span of a
+whole turn says nothing and does not count. If 20 edges do not reach 1/64, `CAP` is **not measured**, and so is P1,
+unless another check fails. For equal spans that is the case **above 53,000 clocks, 81 % of a turn**
+(0.81<sup>20</sup> = 1/64).
+
+Why not one edge and a limit of 1/8 of a turn, which has been proposed: between the two times there are four commands to
+OpenOCD, and with 0.05 ms for each one the span is already 11,900 clocks, 18 % of a turn. P1 would never be measured.
+Three edges of 18 % say more than one of 12 %. Each edge waits for one read more than the last one, so that the edges do not
+come in a steady rhythm, in which a `CAP` that is stuck could be right again and again.
+
+The log has for the stage how many edges there were, the shortest and the longest span in clocks and as a part of the
+turn, and the chance that was reached. On the C++ model of the chip, with the same time for each command:
+
+| Time of a command | Longest span | Edges | Result |
+|---|---|---|---|
+| 0.05 ms | 11,892, 18 % | 3 | measured |
+| 0.1 ms | 16,892, 25 % | 4 | measured |
+| 0.2 ms | 26,892, 41 % | 5 | measured |
+| 0.3 ms | 36,892, 56 % | 8 | measured |
+| 0.4 ms | 46,892, 71 % | 13 | measured |
+| 0.45 ms | 51,892, 79 % | 18 | measured |
+| 0.5 ms | 56,892, 86 % | 20 | not measured |
+
+Our guess for this Pi is 0.3 to 0.8 ms, so "not measured" is a likely result. The edges that are added are at most about
+3,500 commands more, 3 s.
+
+**What it does not see:** a `CAP` that is always wrong by less than the span. The simulation of the RTL checks that one.
 
 ### P2: who is there
 
@@ -301,19 +339,23 @@ model of the PHY and a small `ethtool` that says what the partner of the model g
 - Without a cable P4 stops before its first round, and if the routes change the PHY goes into reset.
 - After the load MDC and MDIO are released, and a wrong level of an address ball is noticed.
 - [`pi/test_host.py`](pi/test_host.py): the texts of `ethtool` for all 64 sets; four wrong adapters, each one refused;
-  three harmless changes of the routes and four others; six lists of processes with and without visitors; the time in
-  UTC; the archive has only files that git tracks.
+  three harmless changes of the routes and four others; 12 lists of processes with and without visitors, among them those
+  that a second reader could hide; the time in UTC; the archive has only files that git tracks.
 - [`pi/test_run.py`](pi/test_run.py): the whole `run.py` on [a board, a PHY and a Pi without hardware](pi/fake.py), with
-  the proportions of the real times (5 ms for an operation over MDIO, 1.5 s of silence before a negotiation). 23 ways
-  for a run to go; five errors of the script that the review found, put back and noticed; a full disk; a visitor who
-  loads at 155 different moments; and every step that can hang, hanging alone, with all that follow, or just not
-  hanging, 2,436 in all. The end always came.
-- [`pi/test_ocd.py`](pi/test_ocd.py): real processes that hang in the place of OpenOCD. Each one is ended in time.
-- [`sim/test_usb.py`](sim/test_usb.py): the numbers of P1 about a slow link, and a wrong `CAP` is still an error.
-- [`pi/look.py`](pi/look.py) in a Linux container: an open terminal, an attached tmux, a `tcpdump`, a new login by ssh
-  and a newer folder of others are each noticed.
-- With a real OpenOCD 0.12 on the simulation (`OPENOCD=1`): the line of Tcl of P1, and a JPROGRAM that has no effect is
-  seen. It also takes the lines for the USB chip of the Arty, and stops because there is none here.
+  the proportions of the real times (5 ms for an operation over MDIO, 1.5 s of silence before a negotiation). 24 ways
+  for a run to go; seven errors of the script that two reviews found, put back and noticed; a full disk; a visitor who loads
+  at 97 different moments, and at 135 when OpenOCD does not open at the end, and keeps the design each time; and every step
+  that can hang, hanging alone, with all that follow, or just not hanging, 1,540 in all. The end always came.
+- [`pi/test_ocd.py`](pi/test_ocd.py): real processes that hang in the place of OpenOCD, each one ended in time; and the
+  OpenOCD of a visitor on our port, which gets one harmless question at most and lives. With the old code back it got
+  JPROGRAM and `shutdown`.
+- [`sim/test_usb.py`](sim/test_usb.py): the table of P1. A `CAP` at random, stuck at 0 or one edge old, at 0.1 and 0.4 ms:
+  with one edge it passes 10 to 36 times of 50, with the rule above once at most.
+- [`pi/look.py`](pi/look.py) in a Linux container: an open terminal, an attached tmux, a `tcpdump`, a new login by ssh, a
+  program in the background and a newer folder of others are each noticed.
+- With a real OpenOCD 0.12 on the simulation (`OPENOCD=1`): the line of Tcl of P1, and JPROGRAM and
+  BYPASS, which have no effect there: our design still answers, and that is seen. It also takes
+  the lines for the USB chip of the Arty, and stops because there is none here.
 
 **Not checked before the run:** JTAG over the USB of the Arty, and its speed, which decides whether P1 can measure all;
 the read of DONE and JPROGRAM on a real FPGA; the lines of `ethtool` about the partner on this adapter (we have them

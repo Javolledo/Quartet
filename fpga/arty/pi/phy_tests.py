@@ -31,7 +31,9 @@ ROUNDS = 8
 
 
 def station(rig):
-    """The program, the wires, and a PHY that has just been reset. Everything is released at the end of the test."""
+    """The program, the wires, and a PHY that has just been reset. Everything is released at the end of the test. The first thing
+    is a question that writes nothing: is the design ours? Somebody may have loaded another one since the last test."""
+    rig.card.status()
     rig.fresh()
     board = Board()
     add(board, div=MDC_DIV)
