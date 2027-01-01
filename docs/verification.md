@@ -137,10 +137,17 @@ So that no model confirms its own mistakes, the work crosses from one to another
 | Programs of `examples/` | An author who did not write the device | sigrok, and the review of another model |
 | Layout | Claude Opus 5.6 and Sonnet 5.6 | Precheck of Tiny Tapeout, LVS, netlist simulation, and Claude Mythos 5.2, who timed three paths by hand from the extracted wires |
 
-**A newcomer.** Are the documents enough for somebody who was not here? A new session of Gemini 4 Neon, which knew nothing of the chip, got the repository, the name of a protocol (I2S) and no help. In 11 minutes it had
-[the program](../examples/i2s), the function of the eFPGA, a model of the device and the tests, all green. In another 10 a new session of Claude Sonnet 5.6 found six faults in it. Three of them left the sound wrong for good after one disturbance, and no test had looked there.
-The author corrected them in 11 minutes, the reviewer looked again and found three more, and those took 8. Then a random test that neither of them had seen found one sentence of the README that promised too much. The author also wrote down every question that the documents did not answer, and now they do.
-So a first version takes ten minutes, one that can be trusted takes an hour, and the first green test is only the start.
+**Two newcomers.** Are the documents enough for somebody who was not here? Twice a new session of a model that knew nothing of the chip got the repository, the name of a protocol and no help. A session of another model then looked for what the tests had missed.
+
+| | [I2S](../examples/i2s), Gemini 4 Neon | [S/PDIF](../examples/spdif), Claude Sonnet 5.6 |
+|---|---|---|
+| First bit on a pin as wanted | 5 minutes | 12 minutes |
+| Program, eFPGA, device and tests, all green | 11 minutes | 50 minutes |
+| Faults found by the reviewer | 9, in two rounds | 9, in two rounds. The last one is a limit in its README |
+| To correct them | 19 minutes | 25 minutes |
+
+So a protocol that can be trusted takes an hour or two, and the first green test is only the start. The newcomers also wrote down every question that the documents did not answer, and now they do. One found a way that we had not written anywhere, a bit time that is
+[not a whole number of clocks](../sw/fabric/README.md), and the other used it to make 44.1 and 48 kHz exact.
 
 What we learnt from it: two models that read the same text make different mistakes, and that is worth more than one model that reads it twice. Most faults came to light in a comparison or in the
 review of another model.

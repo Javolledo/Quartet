@@ -1,5 +1,6 @@
 """Protocol test table for the sigrok independent judge."""
 from dataclasses import dataclass
+import random
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,26 @@ class Case:
 
 
 SPI_BYTES = [(i * 37 + 0x5A) & 0xFF for i in range(64)]
+
+
+def _spdif_events(frames=310):
+    """What is on the wire in test_complete_use of examples/spdif: 230 frames of its samples(seed=2) at 48 kHz, then
+    silence marked not valid; `frames` whole frames and the preamble of the next. The first subframe is not in the
+    list: the decoder takes it to find the widths of the pulses."""
+    rng = random.Random(2)
+    sent = [(0x7FFFFF, -0x800000), (0, -1), (-1, 0), (0x555555, -0x555556)]
+    sent += [(rng.randrange(-0x800000, 0x800000), rng.randrange(-0x800000, 0x800000)) for _ in range(226)]
+    status = bytes([0x00, 0x22, 0x00, 0x02, 0x0B]) + bytes(19)
+    out = []
+    for n in range(frames):
+        pair, valid = (sent[n], True) if n < len(sent) else ((0, 0), False)
+        c = status[n % 192 // 8] >> (n % 8) & 1
+        for channel, sample in enumerate(pair):
+            word = sample & 0xFFFFFF
+            ones = bin(word).count("1") + (not valid) + c
+            out += ["Preamble %s" % ("W" if channel else "B" if n % 192 == 0 else "M"), "Audio 0x%x" % word,
+                    "V" if valid else "E", "C: %d" % c, "P: %d" % (ones & 1)]
+    return out[5:] + ["Preamble M"]
 
 CASES: dict[str, Case] = {
     "spi": Case(
@@ -368,5 +389,17 @@ CASES: dict[str, Case] = {
         },
         bad_bit={"pin": "sd", "clk": "sck", "edge_start": 10, "edge_end": 12},
         error_tids=("Warnings",),
+    ),
+    "spdif": Case(
+        name="spdif",
+        folder="examples/spdif",
+        test=r"protocol\.test_complete_use$",
+        pins={"tx": 0},
+        step_ns=1,
+        decoders=["spdif:data=tx"],
+        annotations=["spdif=preamble:sample:validity:chan_stat:parity"],
+        kind="i2s",                     # judge.py compares the whole list of names with == for this kind
+        expected={"events": _spdif_events()},
+        bad_bit={"pin": "tx", "ref": "tx", "edge": 2001, "offset_ns": 40, "duration_ns": 80},
     ),
 }

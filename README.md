@@ -50,6 +50,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [USB](examples/usb) | A keyboard, low speed. The chip answers the computer alone | 1.5 Mbit/s | 1, 1, 16 |
 | [USB](examples/usb_full) | A serial port, full speed, 64-byte packets in both directions. Needs no driver | 12 Mbit/s, 824 kB/s to the chip and 854 from it | 3, 2, 15 + 9 |
 | [I2S](examples/i2s) | Audio in both directions, as target or controller. 16, 24 or 32 bits | 6.1 MHz (96 kHz in two channels of 32 bits). As controller 32, 44.1 and 48 kHz with no error on average, one clock of jitter | 1, 1, 16 or 14 |
+| [S/PDIF](examples/spdif) | Digital audio on one wire, sender or receiver. The receiver finds the rate and the clock in the signal | 44.1, 48 and 96 kHz | 1, 1, 9 or 16 |
 | [JTAG](examples/jtag) | Controller, chains of several devices | 15 MHz | 1, 1, 7 |
 | [SWD](examples/swd) | Debugger, with WAIT, FAULT and parity | 15 MHz. 30 if the other chip needs no time | 1, 1, 7 |
 | [1-Wire](examples/onewire) | Controller, standard and overdrive | 72 kbit/s | 1, 1, 7 |

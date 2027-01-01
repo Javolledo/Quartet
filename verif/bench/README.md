@@ -64,8 +64,6 @@ async def send_zero(dut):
 - To compare the edges of two runs, measure them from the first edge. A period of the chip is 16.667 ns, so the edges of an outside
   clock are the same in both runs only if its period is a multiple of 50 ns, three periods of the chip, and the load takes the same time.
   Otherwise one clock of difference (16.7 ns) is normal. What the chip times alone has to be equal.
-- In a device model move every edge over all places the standard allows, not only the typical one. Test each rule of a checker once
-  with an error on purpose: a rule that nothing has ever broken may not work.
 - Map physical names to wires 0–18. Reuse a number to connect two pins. Omitted pins get private
   wires. Use `chip.wire("ui3", 0)` for a device driver (0–3), omit the number for a listener.
   Call `chip.pull("uio1", rise_ns=20)` before entering the context. Timeouts use ns.
@@ -88,3 +86,15 @@ async def send_zero(dut):
 
 For full RTL, set `CHIP=rtl`. `CLUSTERS=2` builds it with two clusters, as in `src/config.json`; it takes 1.7 times as long. The [hardware guide](VERIFY.md) explains the gate models and the SRAM lookahead.
 The [Tiny Tapeout entry point](../../test/Makefile) runs all six protocol cases and merges their reports.
+
+## What the first tests always forget
+
+Two newcomers wrote a protocol from these documents, with every test green, and a reviewer then found 9 faults in each. Nearly all of them come from this list:
+
+- One disturbance of any length, in any place: does it come back alone, in how many frames, and is no wrong word given as good? Try a pulse, a lost edge, a word too short, a pause just longer than your time limit.
+- Every pattern that the standard does not name has to be refused. Send each one.
+- Move each edge of the device over all places that the standard allows. Jitter with each edge early and late in turn is worse than random jitter.
+- A full ring, while the host reads in that moment: whole frames are lost, never half a frame.
+- `RUN` 0 and 1 in the middle of a frame. Registers, line unit and data stay as they were.
+- Break each rule of your checker once on purpose: a rule that nothing has ever broken may not work.
+- The limits in your README are measured, all at the same time: the highest rate, the clock off, the jitter and the busy neighbours.
