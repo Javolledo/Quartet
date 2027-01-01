@@ -1,10 +1,9 @@
 """The eFPGA of section 10 of docs/spec.md, and the configurations that the self-test loads into it.
 
 Everything here comes from the text of the specification. The model runs one good machine and one machine for each
-configuration bit stuck at 0 and at 1, all at once: bit m of every signal is the signal of machine m. So the choice of
-configurations and of inputs can ask which stuck bits each of them would show.
+fault of a selector, all at once: bit m of every signal is the signal of machine m. So muxes.py can ask which faults a
+sequence of inputs would show.
 """
-import random
 from itertools import permutations, product
 
 N_CFG = 39
@@ -56,17 +55,32 @@ def config_bits():
 
 BITS = config_bits()
 assert len(BITS) == 609
-STUCK = [(w, b, value) for w, b in BITS for value in (0, 1)]
 
 
 class Machines:
-    """The good configuration (machine 0) and one machine per stuck bit."""
+    """The good configuration (machine 0) and one machine per fault. A fault is ("value", word, low, value, other):
+    the 4-bit selector at bit low of that word takes the input of `other` where it should take that of `value`. Or
+    ("stuck", k, value, level): input `value` of the selector of control k is stuck at that level. Flip-flops, counter
+    and pin_q start at 0, and configure() keeps them."""
 
-    def __init__(self, words):
-        self.all = (1 << 1 + len(STUCK)) - 1
+    def __init__(self, words, faults=()):
+        self.faults, self.all = faults, (1 << 1 + len(faults)) - 1
+        self.ff, self.q, self.pinq = [0] * 16, [0] * 4, [0] * 2
+        self.configure(words)
+
+    def configure(self, words):
         c = [[self.all if words[w] >> b & 1 else 0 for b in range(16)] for w in range(N_CFG)]
-        for m, (w, b, value) in enumerate(STUCK, 1):
-            c[w][b] = c[w][b] | 1 << m if value else c[w][b] & ~(1 << m)
+        self.stuck = [[0, 0] for _ in range(3)]         # per control: machines with its value stuck at 0, at 1
+        for m, fault in enumerate(self.faults, 1):
+            if fault[0] == "stuck":
+                _, k, value, level = fault
+                if words[38] >> 5 * k & 15 == value:
+                    self.stuck[k][level] |= 1 << m
+            else:
+                _, word, low, value, other = fault
+                if words[word] >> low & 15 == value:
+                    for b in range(4):
+                        c[word][low + b] = c[word][low + b] & ~(1 << m) | (other >> b & 1) << m
         self.c = c
         self.table = [c[2 * e] for e in range(16)]
         self.select = [[self._decode(c[2 * e + 1][4 * i:4 * i + 4]) for i in range(4)] for e in range(16)]
@@ -75,7 +89,6 @@ class Machines:
         for j in range(13):
             word, low, width = output_field(j)
             self.outputs.append(self._decode(c[word][low:low + width]))
-        self.reset(0)
 
     def _decode(self, bits):
         """[(value, machines that have that value)] of a selector."""
@@ -87,12 +100,6 @@ class Machines:
             if mask:
                 out.append((v, mask))
         return out
-
-    def reset(self, pins):
-        """FABEN goes up: flip-flops and counter at 0. pin_q ran all the time."""
-        self.ff = [0] * 16
-        self.q = [0] * 4
-        self.pinq = [self.all if pins >> k & 1 else 0 for k in range(2)]
 
     def _logic(self, fixed):
         c, q = self.c, self.q
@@ -125,10 +132,11 @@ class Machines:
                 signal[40 + e] = lut
         return signal, y, tc
 
-    def step(self, fixed, pins):
-        """Runs with these inputs until nothing moves. fixed: sources 0 to 16. Returns (outputs, machines at rest)."""
+    def step(self, sources):
+        """Runs with these inputs until nothing moves. sources: numbers 0 to 16, each 0 or 1. Returns the 13
+        outputs."""
         c, everything = self.c, self.all
-        fixed = list(fixed)
+        fixed = [everything if bit else 0 for bit in sources]
         for _ in range(N_STEP_LIMIT):
             signal, y, tc = self._logic(fixed)
             lut = signal[40:56]
@@ -142,6 +150,7 @@ class Machines:
                 value = 0
                 for v, mask in self.controls[k]:
                     value |= values[v] & mask
+                value = (value | self.stuck[k][1]) & ~self.stuck[k][0]
                 control.append(value ^ c[38][5 * k + 4])
             count, clear, ce = control
             clear &= count | ~c[37][9]
@@ -177,46 +186,7 @@ class Machines:
                 word, low, _ = output_field(j)
                 value ^= c[word][low + 3]
             out.append(value & everything)
-        return out, ~moved & everything
-
-
-def fixed_sources(pins, tag, static):
-    """Sources 0 to 16 when the line unit is neither sending nor receiving, with DIV = 1 and MID = 1."""
-    bits = [pins >> k & 1 for k in range(4)]
-    bits += [static["txbit"], 0, 1, 0, 0, 1]            # tx_bit tx_end tx_half tx_act rx_mid rx_end
-    bits += [static["crc_msb"], static["hunt"], static["last"]]
-    bits += [tag >> k & 1 for k in range(4)]
-    return bits
-
-
-class Test:
-    """A configuration, the static state of its line unit, and episodes of (pins, tag) that each start with FABEN."""
-
-    def __init__(self, words, static, episodes, observe=(0, 1, 2, 3)):
-        self.words, self.static, self.episodes, self.observe = words, static, episodes, observe
-
-    def run(self):
-        """Per episode: (expected observed bits of each step, mask of the stuck bits that it shows), or None if the
-        good machine does not come to rest."""
-        machines = Machines(self.words)
-        results = []
-        for episode in self.episodes:
-            machines.reset(episode[0][0])
-            expected, shown = [], 0
-            for pins, tag in episode:
-                fixed = [machines.all if b else 0 for b in fixed_sources(pins, tag, self.static)]
-                out, rest = machines.step(fixed, pins)
-                if not rest & 1:
-                    expected = None
-                    break
-                value = 0
-                for n, j in enumerate(self.observe):
-                    good = out[j] & 1
-                    value |= good << n
-                    shown |= (out[j] ^ (machines.all if good else 0)) & rest
-                expected.append(value)
-            results.append(None if expected is None else (expected, shown >> 1))
-        return results
+        return out
 
 
 # -- construction of configurations ---------------------------------------
@@ -259,78 +229,6 @@ def from_pins(wanted):
     return pack(tables, selects, comb, 0, outputs)
 
 
-def random_config(rng):
-    tables = [rng.getrandbits(16) for _ in range(16)]
-    selects = [[rng.randrange(16) for _ in range(4)] for _ in range(16)]
-    comb = rng.getrandbits(16) | rng.getrandbits(16)
-    ce = rng.getrandbits(16) & rng.getrandbits(16)
-    outputs = [rng.randrange(1, 8) for _ in range(4)] + [0] * 9
-    invert = [rng.getrandbits(1) for _ in range(4)]
-    controls = []
-    for k in range(3):
-        controls.append(rng.choice((0, 16, 1, 17, 4, 5 + rng.randrange(11), 21 + rng.randrange(11))))
-    return pack(tables, selects, comb, ce, outputs, invert, rng.randrange(16), rng.getrandbits(1),
-                rng.getrandbits(1), controls)
-
-
-def random_test(rng):
-    static = {"txbit": rng.getrandbits(1), "crc_msb": rng.getrandbits(1)}
-    static["hunt"], static["last"] = rng.choice(((1, 0), (0, 1), (0, 0)))
-    episodes = [[(rng.getrandbits(4), rng.getrandbits(4))] for _ in range(20)]
-    for _ in range(3):                                  # sequences: one thing changes in each step
-        pins, tag = rng.getrandbits(4), rng.getrandbits(4)
-        steps = [(pins, tag)]
-        for _ in range(9):
-            if rng.randrange(4):
-                pins ^= 1 << rng.randrange(4)
-            else:
-                tag = rng.getrandbits(4)
-            steps.append((pins, tag))
-        episodes.append(steps)
-    return Test(random_config(rng), static, episodes)
-
-
-def directed():
-    """Two things that chance seldom builds: a LUT that differs from its flip-flop without any change of the
-    inputs, and a counter that is cleared while it does not count."""
-    tests, left = [], list(range(16))
-    static = {"txbit": 0, "crc_msb": 0, "hunt": 0, "last": 0}
-    while left:
-        outputs, comb, chosen = [0] * 13, 0, []
-        for j in range(4):
-            for number, e in enumerate(output_elements(j), 1):
-                if e in left and e not in chosen:
-                    chosen.append(e)
-                    outputs[j] = number
-                    comb |= 1 << e
-                    break
-        left = [e for e in left if e not in chosen]
-        tables, selects = [0] * 16, [[0] * 4 for _ in range(16)]
-        for e in chosen:
-            tables[e] = 0xFFFF                          # the LUT is 1, the flip-flop stays 0: ce is never 1
-        tests.append(Test(pack(tables, selects, comb, sum(1 << e for e in chosen), outputs), static,
-                          [[(0, 0)]]))
-    # Element 0 follows pin 1 and makes the counter count, element 1 follows its tc. pin 0 clears.
-    tables, selects, comb = [0] * 16, [[0] * 4 for _ in range(16)], 3
-    for e, wanted in ((0, 1), (1, 39)):
-        i, v = [(i, v) for i in range(4) for v in range(16) if SOURCES[e][i][v] == wanted][0]
-        selects[e][i] = v
-        tables[e] = sum(1 << a for a in range(16) if a >> i & 1)
-    words = pack(tables, selects, comb, 0, [1, 1] + [0] * 11, limit=2, sat=1, clrcnt=1, controls=(5, 1, 0))
-    tests.append(Test(words, static, [[(0, 0), (2, 0), (0, 0), (1, 0), (0, 0), (3, 0)]]))
-    # One count for each rising edge of pin 1: element 0 is pin 1 and not yet pin_q[1]. So a counter that neither
-    # saturates nor needs count to be cleared rests between two steps.
-    selects = [list(row) for row in selects]
-    found = next((i, j, v, w) for i, j in permutations(range(4), 2) for v in range(16) for w in range(16)
-                 if SOURCES[0][i][v] == 1 and SOURCES[0][j][w] == 18)
-    i, j, selects[0][found[0]], selects[0][found[1]] = found
-    tables[0] = sum(1 << a for a in range(16) if a >> i & 1 and not a >> j & 1)
-    words = pack(tables, selects, comb, 0, [1, 1] + [0] * 11, limit=2, controls=(5, 1, 0))
-    tests.append(Test(words, static, [[(0, 0)] + [(2, 0), (0, 0)] * 4 + [(1, 0), (0, 0), (2, 0), (0, 0), (2, 0),
-                                                                        (0, 0), (1, 0), (0, 0)]]))
-    return tests
-
-
 DECODED = (13, 1, 2, 3)             # what a decoder reads, as bits 0 to 3 of a number: tag[0] and pins 1 to 3
 PARITY = 0x6996                     # truth table of the parity of the four inputs
 
@@ -359,54 +257,3 @@ def decoders():
     i, v = next((i, v) for i in range(4) for v in range(16) if SOURCES[0][i][v] == 5)
     cfg = pack(tables, selects, 0xFFFF, 0, [0] * 13)
     return {"cfg": cfg, "lines": lines, "tx_end": [sum(1 << a for a in range(16) if a >> i & 1), v << 4 * i]}
-
-
-def shown_by_hand(data):
-    """Stuck bits that selftest.py shows without the chosen configurations: truth_tables() here, as it does it, and
-    every bit of the output selectors in selectors()."""
-    shown = 0
-    for table, comb, ce, numbers in ((PARITY, 0xFFFF, 0, range(16)), (PARITY ^ 0xFFFF, 0xFFFF, 0, range(16)),
-                                     (PARITY ^ 0xFFFF, 0, 0, (0,)), (0xFFFF, 0xFFFF, 0xFFFF, (15,)),
-                                     (0xFFFF, 0, 0xFFFF, (15,))):
-        for word in data["lines"]:
-            words = list(data["cfg"])
-            words[0:32:2] = [table] * 16
-            words[32:35] = comb, ce, word
-            static = {"txbit": 0, "crc_msb": 0, "hunt": 0, "last": 0}
-            for result in Test(words, static, [[(x & 14, x & 1)] for x in numbers]).run():
-                shown |= result[1]
-    fields = [output_field(j) for j in range(13)]
-    selector_bits = {(word, low + b) for word, low, width in fields for b in range(width)}
-    for m, (word, bit, _) in enumerate(STUCK):
-        if (word, bit) in selector_bits:
-            shown |= 1 << m
-    return shown
-
-
-def choose(rng, candidates, most, covered):
-    """Greedy: the candidates, and of each the episodes, that show the most stuck bits not yet shown."""
-    pool = []
-    for test in directed() + [random_test(rng) for _ in range(candidates)]:
-        results = test.run()
-        keep = [(episode, r) for episode, r in zip(test.episodes, results) if r is not None]
-        total = 0
-        for _, (_, shown) in keep:
-            total |= shown
-        pool.append((test, keep, total))
-    chosen = []
-    while pool and len(chosen) < most:
-        best = max(pool, key=lambda item: bin(item[2] & ~covered).count("1"))
-        if not best[2] & ~covered:
-            break
-        pool.remove(best)
-        test, keep, _ = best
-        episodes, expected = [], []
-        while True:
-            episode, (values, shown) = max(keep, key=lambda item: bin(item[1][1] & ~covered).count("1"))
-            if not shown & ~covered:
-                break
-            episodes.append(episode)
-            expected.append(values)
-            covered |= shown
-        chosen.append((Test(test.words, test.static, episodes), expected))
-    return chosen, covered

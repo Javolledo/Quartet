@@ -107,7 +107,7 @@ frames per second than the host can fetch, and the others needed a host that ans
 The memories of the model were empty at the start, too. On a chip they hold anything: with random words, the USB keyboard gave a wrong answer to one request. Now they always start with random words.
 
 **The first hour with a real chip.** The [self-test](../sw/demo_board) for the demo board runs here first: on the model and on the RTL, with one and with two clusters, and under MicroPython. To know that it would find
-a fault, eight are planted between it and the chip, such as two crossed address lines, a thread that never runs or one wrong bit in an eFPGA. Each one fails the stages that it should, and no other. In the eFPGA it goes bit by bit: each of the 609 configuration bits stuck at 0 or at 1 is noticed.
+a fault, eight are planted between it and the chip, such as two crossed address lines, a thread that never runs or one wrong bit in an eFPGA. Each one fails the stages that it should, and no other. In the eFPGA it goes bit by bit and wire by wire: each of the 609 configuration bits stuck at 0 or at 1, each multiplexer that takes a wrong source, and each of their inputs stuck. They are 20,201 planted errors, all noticed.
 
 ## 7. What is not checked
 

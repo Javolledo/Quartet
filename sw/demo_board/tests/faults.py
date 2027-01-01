@@ -101,8 +101,10 @@ class Config(Link):
     """One configuration bit of the eFPGA of line unit 0 of cluster 0 is wrong: bit 5 of the table of element 9."""
 
     def write(self, cluster, address, words):
-        if cluster == 0 and address == isa.ADDR_LU[0] + isa.LU_CFG + 2 * 9:
-            words = (words if isinstance(words, int) else words[0]) ^ 0x20
+        words = [words] if isinstance(words, int) else list(words)
+        at = isa.ADDR_LU[0] + isa.LU_CFG + 2 * 9 - address
+        if cluster == 0 and 0 <= at < len(words):
+            words[at] ^= 0x20
         Link.write(self, cluster, address, words)
 
 

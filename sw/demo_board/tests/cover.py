@@ -5,21 +5,20 @@
 The two stages that load an eFPGA run against the C++ model of the chip, without a simulator, with the host port as
 slow as on the pins. It needs a C++ compiler and nothing else.
 
-1. In each line unit of two clusters, every configuration bit has to be written as 0 and as 1, and every output has to
-   take every value of its selector.
-2. Errors are planted in one line unit, in the configuration words on their way to the chip: each of the 609 bits stuck
-   at 0 and stuck at 1, and each value of each output selector taking each other input instead of its own. The
-   self-test has to notice every one. All units get the same words, which is checked, so one unit stands for all.
+1. In each line unit of two clusters, every configuration bit has to be written as 0 and as 1, and every multiplexer
+   (of the outputs, of the 4 inputs of the 16 elements, of count, clear and ce) has to take every one of its values.
+2. Errors are planted in one line unit, in the configuration words on their way to the chip:
+   - each of the 609 bits stuck at 0 and stuck at 1;
+   - each value of each multiplexer taking each other source instead of its own;
+   - each source of each multiplexer of the elements and of the controls stuck at 0 and stuck at 1.
+   The self-test has to notice every one that changes what the eFPGA does. All units get the same words, which is
+   checked, so one unit stands for all.
 
-It ends with an error if a bit or a value is not used, or if a planted error is not noticed.
-
-It also prints, without failing, how far the selectors at the inputs of the LUTs and of the counter are covered: one
-wrong input, picked at random, for each of their values that the self-test writes.
+It ends with an error if a bit or a value is not used, or if a planted error is not noticed. It takes some minutes.
 """
 import argparse
 import ctypes
 import multiprocessing
-import random
 import sys
 from pathlib import Path
 
@@ -36,9 +35,7 @@ from quartet.link import Link, to_bytes, to_words
 
 CFG_WORDS = 39
 OUTPUTS = "line0 line1 line2 line3 rx_bit rx_valid tx_stall restart ev0 ev1 crc_bit crc_valid rx_cut".split()
-# (word, lowest bit) of the 4-bit selectors that the planted errors above leave out
-INNER = {"inputs of the LUTs": [(2 * e + 1, 4 * i) for e in range(16) for i in range(4)],
-         "controls of the counter": [(38, 5 * k) for k in range(3)]}
+CONTROLS = ("count", "clear", "ce")
 # Clocks of the chip for half a period and for a word of the host port: 8 MHz against 60 MHz, as in the bench.
 SPI_HALF, SPI_WORD = 4, 120
 SETTLE = 6                          # clocks from a change of a pin outside to the next thing that the board does
@@ -152,56 +149,113 @@ class Pins:
 
 
 class Planted(Link):
-    """A link that changes the configuration words of one line unit on their way, or that records those of all."""
+    """A link that changes the configuration words of one line unit on their way, or that records those of all.
+    change(words, index) is what the chip gets for word index when words are the ones written without the error."""
 
     def __init__(self, transfer, unit=None, change=None, record=None):
         Link.__init__(self, transfer)
         self.unit, self.change, self.record = unit, change, record
+        self.words = [0] * CFG_WORDS
 
     def write(self, cluster, address, words):
         words = [words] if isinstance(words, int) else list(words)
-        for i, word in enumerate(words):
-            for u in range(isa.N_LU):
-                index = address + i - isa.ADDR_LU[u] - isa.LU_CFG
-                if cluster < isa.MAX_CLUSTER and 0 <= index < CFG_WORDS:
-                    if self.record is not None:
-                        self.record.setdefault((cluster, u), []).append((index, word))
-                    if self.change and (cluster, u) == self.unit:
-                        words[i] = self.change(index, word)
+        for u in range(isa.N_LU):
+            start = address - isa.ADDR_LU[u] - isa.LU_CFG
+            inside = [i for i in range(len(words)) if 0 <= start + i < CFG_WORDS]
+            if cluster >= isa.MAX_CLUSTER or not inside:
+                continue
+            if self.record is not None:
+                self.record.setdefault((cluster, u), []).extend((start + i, words[i]) for i in inside)
+            if self.change and (cluster, u) == self.unit:
+                for i in inside:
+                    self.words[start + i] = words[i]
+                # a word that changes with the next one goes with it
+                if getattr(self.change, "follows", None) == start - 1:
+                    words.insert(0, self.words[start - 1])
+                    address, start, inside = address - 1, start - 1, range(len(words))
+                for i in inside:
+                    words[i] = self.change(self.words, start + i)
         Link.write(self, cluster, address, words)
 
 
 def stuck(word, bit, value):
-    def change(index, written):
-        if index != word:
-            return written
-        return written & ~(1 << bit) | value << bit
+    def change(words, index):
+        return words[index] & ~(1 << bit) | value << bit if index == word else words[index]
     return change
 
 
 def wrong_field(word, low, width, value, other):
-    """The selector in these bits takes the input of `other` where it should take that of `value`."""
-    def change(index, written):
+    """The selector in these bits takes the source of `other` where it should take that of `value`."""
+    def change(words, index):
+        written = words[index]
         if index != word or written >> low & (1 << width) - 1 != value:
             return written
         return written & ~((1 << width) - 1 << low) | other << low
     return change
 
 
-def wrong_input(output, value, other):
+def stuck_input(element, i, value, level):
+    """Source `value` of the multiplexer of input i of this element is stuck: while the selector has that value, the
+    truth table is the one that finds this level at input i."""
+    def change(words, index):
+        table = words[index]
+        if index != 2 * element or words[index + 1] >> 4 * i & 15 != value:
+            return table
+        return sum((table >> (a & ~(1 << i) | level << i) & 1) << a for a in range(16))
+    change.follows = 2 * element
+    return change
+
+
+def stuck_control(k, value, level):
+    """The same for a control: source 0 is the constant 0, and the bit on top of the selector inverts."""
+    def change(words, index):
+        written = words[index]
+        if index != 38 or written >> 5 * k & 15 != value:
+            return written
+        return written & ~(31 << 5 * k) | (written >> 5 * k + 4 & 1 ^ level) << 5 * k + 4
+    return change
+
+
+def wrong_output(output, value, other):
     return wrong_field(*efpga.output_field(output), value, other)
+
+
+def wrong_lut(element, i, value, other):
+    return wrong_field(2 * element + 1, 4 * i, 4, value, other)
+
+
+def wrong_control(k, value, other):
+    return wrong_field(38, 5 * k, 4, value, other)
 
 
 def values_of(output):
     return range(10 if output == 4 else 8)
 
 
+# kind: (the planted error, its description)
+KINDS = {
+    "bit": (stuck, "bit %d.%d stuck at %d"),
+    "output source": (wrong_output, "output %d: selector value %d takes source %d"),
+    "element source": (wrong_lut, "element %d input %d: selector value %d takes source %d"),
+    "element stuck": (stuck_input, "element %d input %d: source %d stuck at %d"),
+    "control source": (wrong_control, "control %d: selector value %d takes source %d"),
+    "control stuck": (stuck_control, "control %d: source %d stuck at %d"),
+}
+# Source 0 of a control is the constant 0: stuck at 0 it is what it was.
+EQUIVALENT = [("control stuck", (k, 0, 0)) for k in range(len(CONTROLS))]
+
+
 def faults():
     """(kind, arguments) of every planted error."""
-    found = [("stuck", (word, bit, value)) for word, bit in efpga.BITS for value in (0, 1)]
-    found += [("wrong input", (j, value, other)) for j in range(13) for value in values_of(j)
-              for other in values_of(j) if other != value]
-    return found
+    inputs = [(e, i, v) for e in range(16) for i in range(4) for v in range(16)]
+    controls = [(k, v) for k in range(len(CONTROLS)) for v in range(16)]
+    found = [("bit", (word, bit, level)) for word, bit in efpga.BITS for level in (0, 1)]
+    found += [("output source", (j, v, w)) for j in range(13) for v in values_of(j) for w in values_of(j) if w != v]
+    found += [("element source", x + (w,)) for x in inputs for w in range(16) if w != x[2]]
+    found += [("element stuck", x + (level,)) for x in inputs for level in (0, 1)]
+    found += [("control source", x + (w,)) for x in controls for w in range(16) if w != x[1]]
+    found += [("control stuck", x + (level,)) for x in controls for level in (0, 1)]
+    return [fault for fault in found if fault not in EQUIVALENT]
 
 
 class Noticed(Exception):
@@ -227,11 +281,9 @@ def start(paths):
 
 def noticed(fault):
     """The first check of the self-test that fails with this error in line unit 0 of cluster 0, or None."""
-    kind, arguments = fault if fault else (None, ())
-    change = {"stuck": stuck, "wrong input": wrong_input, "wrong field": wrong_field}.get(kind)
     chip = Chip(*LIBRARIES, clusters=1)
     try:
-        link = Planted(chip.transfer, (0, 0), change(*arguments) if change else None)
+        link = Planted(chip.transfer, (0, 0), KINDS[fault[0]][0](*fault[1]) if fault else None)
         test = Strict(link, Pins(chip), True, 60000000)
         try:
             test.loop(0, 0)                 # the order of the stages
@@ -271,15 +323,22 @@ def check_use(record):
             index_of, low, width = efpga.output_field(j)
             used = {word >> low & (1 << width) - 1 for index, word in words if index == index_of}
             values += ["%s=%d" % (OUTPUTS[j], v) for v in values_of(j) if v not in used]
-        print("cluster %d unit %d: %d of %d configuration bits written as 0 and as 1, %d of %d output selector values"
-              % (unit + (609 - len({(w, b) for w, b, _ in bits}), 609,
-                         sum(len(values_of(j)) for j in range(13)) - len(values),
-                         sum(len(values_of(j)) for j in range(13)))))
+        inputs = [(e, i, v) for e in range(16) for i in range(4) for v in range(16)
+                  if not any(index == 2 * e + 1 and word >> 4 * i & 15 == v for index, word in words)]
+        controls = [(k, v) for k in range(len(CONTROLS)) for v in range(16)
+                    if not any(index == 38 and word >> 5 * k & 15 == v for index, word in words)]
+        outputs = sum(len(values_of(j)) for j in range(13))
+        print("cluster %d unit %d: %d of %d configuration bits written as 0 and as 1; selector values used: %d of %d "
+              "of the outputs, %d of 1024 of the elements, %d of 48 of the controls" %
+              (unit + (609 - len({(w, b) for w, b, _ in bits}), 609, outputs - len(values), outputs,
+                       1024 - len(inputs), 48 - len(controls))))
         for w, b, value in bits:
             print("    never written: bit %d.%d as %d" % (w, b, value))
-        if values:
-            print("    never used:", " ".join(values))
-        missing += len(bits) + len(values)
+        never = values + ["element %d input %d=%d" % x for x in inputs]
+        never += ["%s=%d" % (CONTROLS[k], v) for k, v in controls]
+        if never:
+            print("    never used:", ", ".join(never[:20]), "and %d more" % (len(never) - 20) if never[20:] else "")
+        missing += len(bits) + len(never)
     first = record.get((0, 0))
     if any(words != first for words in record.values()):
         print("the units do not get the same configuration words")
@@ -287,21 +346,8 @@ def check_use(record):
     return missing
 
 
-def inner_faults(words):
-    """(name, selector values there are, planted errors) of the selectors of INNER, from the words of one unit."""
-    rng = random.Random(1)
-    for name, fields in INNER.items():
-        planted = [("wrong field", (word, low, 4, value, rng.choice([v for v in range(16) if v != value])))
-                   for word, low in fields for value in range(16)
-                   if any(index == word and written >> low & 15 == value for index, written in words)]
-        yield name, 16 * len(fields), planted
-
-
 def describe(fault):
-    kind, arguments = fault
-    if kind == "stuck":
-        return "bit %d.%d stuck at %d" % arguments
-    return "%s: selector value %d takes input %d" % ((OUTPUTS[arguments[0]],) + arguments[1:])
+    return KINDS[fault[0]][1] % fault[1]
 
 
 def main():
@@ -321,19 +367,17 @@ def main():
     planted = faults()
     with multiprocessing.Pool(args.j, initializer=start, initargs=(paths,)) as pool:
         answers = pool.map(noticed, planted, chunksize=4)
-        inner = [(name, total, pool.map(noticed, errors, chunksize=4))
-                 for name, total, errors in inner_faults(record[(0, 0)])]
-    for kind in ("stuck", "wrong input"):
+    for kind in KINDS:
         group = [(fault, answer) for fault, answer in zip(planted, answers) if fault[0] == kind]
-        seen = sum(answer is not None for _, answer in group)
-        print("%s: %d of %d planted errors noticed (%.1f %%)" % (kind, seen, len(group), 100 * seen / len(group)))
-    for fault, answer in zip(planted, answers):
-        if answer is None:
+        missed = [fault for fault, answer in group if answer is None]
+        print("%s: %d of %d planted errors noticed (%.1f %%)" %
+              (kind, len(group) - len(missed), len(group), 100 - 100 * len(missed) / len(group)))
+        for fault in missed[:20]:
             print("    not noticed:", describe(fault))
-            failed = True
-    for name, total, found in inner:
-        print("not required: %s: %d of %d selector values written, a wrong input noticed for %d of them"
-              % (name, len(found), total, sum(answer is not None for answer in found)))
+        if missed[20:]:
+            print("    and %d more" % len(missed[20:]))
+        failed = failed or bool(missed)
+    print("equivalent, not planted:", "; ".join(describe(fault) for fault in EQUIVALENT))
     return int(failed)
 
 

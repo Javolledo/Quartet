@@ -34,10 +34,10 @@ Read the first `FAIL`: later stages build on earlier ones. All errors are in `re
 | efpga | LUTs, flip-flops, selectors | |
 | groups | isolation and its error report | |
 
-The `lines` and `efpga` stages write each of the 609 configuration bits of each eFPGA as 0 and as 1, and every value of every output selector. Measured on the C++ model, with errors planted in the configuration words: all 1,218 stuck bits are noticed, and all 762 cases of an output selector taking a wrong input. The multiplexers at the inputs of the LUTs are covered only in part: of one random wrong input for each of the 633 values that the test writes (of 1,024), it notices 305.
+The `lines` and `efpga` stages write each of the 609 configuration bits of each eFPGA as 0 and as 1, and every value of every multiplexer: of the outputs, of the 4 inputs of the 16 LUTs (1,024) and of the controls of the counter (48). Measured on the C++ model, with errors planted in the configuration words, all are noticed: 1,218 stuck bits; 762, 15,360 and 720 cases of an output, LUT input or control taking a wrong source; 2,048 and 93 inputs of the LUT and control multiplexers stuck at 0 or 1. Not planted: the 3 that change nothing (the constant 0 of count, clear or CE stuck at 0).
 
 One stage: `selftest.run(link, pins, stages=("host", "lines"))`.
 
 Half speed: `transport.start(hz=30000000, baudrate=4000000)` and `selftest.run(link, pins, chip_hz=30000000)`. What passes only there is a timing problem.
 
-After editing `programs/`, run `python build.py`. In simulation: `verif/bench/run.py sw/demo_board/tests`. The measure of the eFPGA, about a minute: `python -B tests/cover.py`.
+After editing `programs/`, run `python build.py`. In simulation: `verif/bench/run.py sw/demo_board/tests`. The measure of the eFPGA, about 9 minutes with 4 processes: `python -B tests/cover.py`.

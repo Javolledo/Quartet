@@ -22,6 +22,7 @@ IN_PINS = isa.READ_PINS[:13]        # the order of SYS.PINS
 OUT_PINS = isa.DRIVE_PINS           # the order of the words PIN0 to PIN13
 OFFSETS = (0, 1, 3, 5, 9, 10, 12)   # selectors 1 to 7 of output j of the eFPGA take the elements (j + offset) % 16
 PARITY = 0x6996                     # truth table of the parity of the four inputs of an element
+INVERTED = 0x00F0                   # elements that compute its opposite while element_muxes() runs
 
 
 def pattern(seed, address):
@@ -667,9 +668,9 @@ class Test:
                 self.fabric(c, u)
 
     def configure(self, c, u, words):
+        """The eFPGA off, which clears its flip-flops and counter, and the configuration words from 0 in one burst."""
         self.unit(c, u, "CTRL", 0)
-        for offset, word in enumerate(words):
-            self.write(c, isa.ADDR_LU[u] + isa.LU_CFG + offset, word)
+        self.write(c, isa.ADDR_LU[u] + isa.LU_CFG, list(words))
 
     def fabric(self, c, u):
         self.clean()
@@ -677,11 +678,12 @@ class Test:
             self.pin_word(line, 1 << isa.PIN_SOURCE_SHIFT | line << isa.PIN_LINE_SHIFT |
                           u << isa.PIN_UNIT_SHIFT | 1 << isa.PIN_ENABLE_SHIFT | c << isa.PIN_CLUSTER_SHIFT)
         self.unit(c, u, "PSEL", 0xBA98)     # eFPGA pins 0 to 3 from ui3 to ui6
-        for number, test in enumerate(self.images["efpga"]):
-            self.vectors(c, u, number, test)
         self.outputs(c, u)
         self.truth_tables(c, u)
         self.selectors(c, u)
+        self.element_muxes(c, u)
+        self.control_muxes(c, u)
+        self.counter(c, u)
         self.unit(c, u, "CTRL", 0)
         self.status(c, u, "RXD")            # or the next word of the unit would be an overrun
         self.put(c, "ERR2", 0xFF)
@@ -698,48 +700,6 @@ class Test:
         for line in range(4):
             got |= self.pins.read(UIO[line]) << line
         return got
-
-    def static_state(self, c, u, test):
-        """tx_bit, crc_msb, rx_hunt and rx_last as this test wants them, with the unit neither sending nor
-        receiving, tx_half and rx_end 1, and the other timers' signals 0."""
-        self.unit(c, u, "DIV", 4)
-        self.unit(c, u, "MID", 1)
-        self.unit(c, u, "TXC", 0)
-        self.unit(c, u, "CTRL", isa.CTRL_TXEN)
-        self.unit(c, u, "TXD", test["txbit"])
-        for _ in range(POLLS):
-            if not self.status(c, u, "STAT") & 3:
-                break
-        self.unit(c, u, "CTRL", 0)
-        self.unit(c, u, "DIV", 1)
-        self.seed_crc(c, u, 0, 0x80000000 if test["crc_msb"] else 0)
-        start = self.get(0, "TIMEL")        # the receive timer has 12 bits: it is at 0 after 4096 clocks
-        while (self.get(0, "TIMEL") - start) & 0xFFFF < 4200:
-            pass
-        ctrl = isa.CTRL_HUNT if test["hunt"] else 0
-        return ctrl if test["hunt"] or test["last"] else 1 << isa.CTRL_RXNB_SHIFT
-
-    def vectors(self, c, u, number, test):
-        self.configure(c, u, test["cfg"])
-        ctrl = self.static_state(c, u, test)
-        self.driven, wrong, first = None, 0, ""
-        for index, step in enumerate(test["steps"]):
-            new, pins, tag = step >> 12, step >> 8 & 0xF, step >> 4 & 0xF
-            if new:
-                self.unit(c, u, "CTRL", ctrl)
-            self.drive_efpga(pins)
-            self.unit(c, u, "TXC", tag << 4)
-            if new:
-                self.unit(c, u, "CTRL", ctrl | isa.CTRL_FABEN)
-                self.get(c, "RUN")          # a counter needs up to 16 clocks to reach its limit
-            got = self.read_lines()
-            if got != step & 0xF:
-                if not wrong:
-                    first = "step %d, lines %s instead of %s" % (index, bin(got), bin(step & 0xF))
-                wrong += 1
-        self.expect(not wrong, "cluster %d unit %d: configuration %d: %d steps wrong, first %s", c, u, number, wrong,
-                    first)
-        self.unit(c, u, "CTRL", 0)
 
     def outputs(self, c, u):
         """What the events and the receiver do besides following a selector. In each configuration the outputs are
@@ -935,6 +895,111 @@ class Test:
                 self.unit(c, u, "TXD", 0)
                 check(self.status(c, u, "CRCL"), of_ones if number == taken(10, v) else 0, "crc_bit", v, number)
                 self.unit(c, u, "CTRL", isa.CTRL_FABEN)
+
+    def line_state(self, c, u, state, cfg):
+        """The eFPGA off, cfg into it, the line unit into this state, and the eFPGA on. In a state the signals that the
+        line unit gives the eFPGA do not move: the transmitter idle, stalled by an element that is 1, or waiting for a
+        receive timer that an element holds at 0."""
+        self.drive_efpga(0)
+        self.configure(c, u, cfg)
+        self.unit(c, u, "DIV", 1)
+        self.unit(c, u, "MID", state["mid"])
+        self.seed_crc(c, u, 0, state.get("crc", 0) << 31)
+        on = isa.CTRL_FABEN | state["ctrl"]
+        if state["send"]:
+            self.unit(c, u, "CTRL", on | isa.CTRL_TXEN)
+            self.unit(c, u, "TXC", state["tag"] << 4 | 15)
+            self.unit(c, u, "TXD", 0xFFFF * state["txbit"])
+            if state["sync"]:
+                self.unit(c, u, "CTRL", on | isa.CTRL_TXEN | isa.CTRL_TXSYNC)
+        else:
+            self.unit(c, u, "CTRL", isa.CTRL_TXEN)          # a word of one bit leaves tx_bit
+            self.unit(c, u, "TXC", 0)
+            self.unit(c, u, "TXD", state["txbit"])
+            self.unit(c, u, "CTRL", on)
+        if state["restart"]:
+            self.unit(c, u, "DIV", 2)                       # with the timer at 0, rx_end is 0
+
+    def element_muxes(self, c, u):
+        """Every selector of every input of every element at every value, so that another source in its place or a
+        stuck input shows (muxes.py). All selectors take the same value, and each element computes the parity of its
+        inputs. The flip-flops hold the word that the state loaded."""
+        lines = self.images["decoders"]["lines"]
+        for state in self.images["muxes"]["elements"]:
+            cfg = []
+            for e in range(16):
+                cfg += [0xFFFF * (state["ff"] >> e & 1), 0]
+            # COMB, CE, lines, tx_stall and restart, the other outputs, LIMIT and SAT, count = 1
+            cfg += [0xFFFF, 0, 0, state["w35"], 0, 0x100 | state["count"] << 4, 16]
+            self.line_state(c, u, state, cfg)
+            self.cfg_word(c, u, 33, 0xFFFF)                 # ce is 0: the flip-flops hold what they have
+            self.cfg_word(c, u, 38, 0)                      # the counter stays at its limit
+            self.cfg_word(c, u, 37, state["w37"])           # which is LIMIT or not: tc
+            tables = [0xFFFF if state["one"] >> e & 1 else PARITY ^ 0xFFFF * (INVERTED >> e & 1) for e in range(16)]
+            tag = state["tag"] if state["send"] else 0
+            for v, steps in state["tests"]:
+                words = []
+                for table in tables:
+                    words += [table, v * 0x1111]
+                self.write(c, isa.ADDR_LU[u] + isa.LU_CFG, words)
+                for step in steps:
+                    self.drive_efpga(step & 0xF)
+                    if step >> 4 & 0xF != tag:
+                        tag = step >> 4 & 0xF
+                        self.unit(c, u, "TXC", tag << 4)
+                    expected = step >> 12
+                    for group in range(4):
+                        if step >> 8 + group & 1:
+                            self.cfg_word(c, u, 34, lines[group])
+                            self.equal(self.read_lines(), expected & 0xF, "cluster %d unit %d: lines of elements with "
+                                       "inputs at %d, selectors 0x%04X, pins %d, tag %d", c, u, v, lines[group],
+                                       step & 0xF, tag)
+                            expected >>= 4
+
+    def control_muxes(self, c, u):
+        """The same for count, clear and ce (muxes.py). The elements that they can take are 1 for one number each.
+        Element 11 shows q[0], element 12 is a flip-flop that follows pin 0 while ce is 1, and pin 0 clears."""
+        data = self.images["muxes"]["controls"]
+        for state in data["states"]:
+            cfg = list(data["cfg"])
+            for e in range(16):
+                if state["one"] >> e & 1:
+                    cfg[2 * e] = 0xFFFF
+            cfg[35] = state["w35"]
+            self.line_state(c, u, state, cfg)
+            tag = state["tag"] if state["send"] else 0
+            for word, line, steps in state["tests"]:
+                self.drive_efpga(self.driven & 0xE)
+                self.cfg_word(c, u, 33, 0)                  # element 12 takes its LUT, which is pin 0 = 0
+                self.cfg_word(c, u, 38, word)
+                self.cfg_word(c, u, 33, 1 << 12)
+                for step in steps:
+                    number = step & 0xF
+                    if number & 1 != tag:
+                        tag = number & 1
+                        self.unit(c, u, "TXC", tag << 4)
+                    self.drive_efpga(number & 0xE)
+                    self.drive_efpga(number & 0xE | 1)
+                    got = self.pins.read(UIO[line])
+                    self.drive_efpga(number & 0xE)
+                    got |= self.pins.read("uio1") << 1
+                    self.equal(got, step >> 4, "cluster %d unit %d: controls, CFG word 38 = 0x%04X, number %d", c, u,
+                               word, number)
+
+    def counter(self, c, u):
+        """CLRCNT, SAT and the inversions of the controls and the lines, with element 0 as a pulse of one clock at each
+        change of pin 0."""
+        data = self.images["muxes"]["counter"]
+        for number, (lines, limit, controls, values, expected) in enumerate(data["runs"]):
+            cfg = list(data["cfg"])
+            cfg[34], cfg[37], cfg[38] = lines, limit, controls
+            self.drive_efpga(0)
+            self.configure(c, u, cfg)
+            self.unit(c, u, "CTRL", isa.CTRL_FABEN)
+            for value in values:
+                self.drive_efpga(value)
+            self.equal(self.read_lines(), expected, "cluster %d unit %d: counter, run %d", c, u, number)
+
 
     # -- 12: groups ------------------------------------------------------------------
     def groups(self):

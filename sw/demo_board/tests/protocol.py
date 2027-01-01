@@ -4,8 +4,7 @@
     CHIP=rtl .venv/bin/python -B verif/bench/run.py sw/demo_board/tests     # the RTL
 
 Environment: CLUSTERS=1|2 (the default is 1), STAGES=host,pins,... FULL=1 (whole memories and the
-slow wave, as on the board), FAULT=name of faults.py, TRACE=file for micropython_check.py, PART=k/n (only the k-th n-th
-of the eFPGA configurations: the RTL simulation is slow).
+slow wave, as on the board), FAULT=name of faults.py, TRACE=file for micropython_check.py.
 """
 import json
 import os
@@ -77,21 +76,11 @@ class SimPins:
         return (get_sim_time("ns") - start) / 1000
 
 
-def part(load, k, n):
-    def loaded():
-        images = load()
-        images["efpga"] = images["efpga"][k::n]
-        return images
-    return loaded
-
-
 @cocotb.test()
 async def selftest_on_the_bench(dut):
     fault = os.getenv("FAULT", "")
     stages = tuple(os.getenv("STAGES", ",".join(selftest.STAGES)).split(","))
     trace = os.getenv("TRACE", "")
-    if os.getenv("PART"):
-        selftest.load_programs = part(selftest.load_programs, *map(int, os.getenv("PART").split("/")))
     async with Chip(dut, {}, clusters=int(os.getenv("CLUSTERS", 1))) as chip:
         pins = SimPins(chip)
         began, wall = get_sim_time("us"), perf_counter()
