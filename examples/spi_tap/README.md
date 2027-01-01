@@ -19,6 +19,6 @@ commands, lost = tap.log()
 tap.check()
 ```
 
-**Resources**: 2 threads, 1 line unit, 16 LUTs, 265 program words, 512–1024 data words.
-**Limits**: modes 0, 3; `03h`, `0Bh`. MISO +33–50 ns: 8.8 MHz with an empty table, 4.2 MHz with changes. Select high 1.5 µs. First byte: `delay` over eight bits. Log: last six.
+**Resources**: 2 threads, 1 line unit, 16 LUTs, 281 program words, 512–1024 data words.
+**Limits**: modes 0, 3; `03h`, `0Bh`. MISO +33–50 ns. Empty table: transparent to 8.8 MHz. Patch, log, trigger: 4.2 MHz. Faster, the log is not valid, and `log()` says so in most cases, not in all. Select high 1.5 µs, also after a cut byte. `delay` 40 clocks; first byte, `bit` SCK periods + 90. Log: last six. The time of a command after a cut one can be 0.7 µs late.
 **Part**: W25Q64JV.

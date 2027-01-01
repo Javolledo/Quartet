@@ -36,8 +36,11 @@
 .equ LOG_OFFSET, 4
 .equ LOG_END_LINE, 5
 .equ LOG_END_LEFT, 6
-.equ LOG_KIND, 7            ; high half of the last line, or 0x8000 + words received if there was no data
-.equ LOG_NEXT, 8            ; address of the next entry: the host writes the ring
+.equ NO_CHANGE, 64
+.equ LOG_KIND, 7            ; high half of the last line, or one of these two in the high byte
+.equ NO_DATA, 0x80          ; low byte: words received
+.equ FIRST_BYTE, 0x90       ; the command ended in the first byte. Low byte: r7
+.equ LOG_NEXT, 8            ; address of the next entry: the host writes the ring. The partner writes one word more, the speed
 
 .equ EV_SELECT, 8           ; LU.EV1 in the mask of waite: the select rose
 .equ RECEIVED, 2            ; LU.RXF
@@ -48,10 +51,47 @@
 
         teste LU.RXF | LU.EV0 | LU.EV1
         ld    r2, [LOG]
-; From the end of a command to here every instruction counts: it adds to the time that the select has to stay high.
-idle:   ldi   r0, TWO_BYTES
-        st    r0, LU.TXC
-        waitp CS, 0
+        jmp   idle
+
+; The end of a command, in each place where it can come. From here to the next command every instruction counts: it adds to the
+; time that the select has to stay high. So the host does the arithmetic. The longest way goes straight on.
+short_a5:
+        addi  r4, 1
+short:  st    r6, [r2+LOG_LINE]     ; the last 16 bits
+        st    r7, [r2+LOG_OFFSET]   ; if one more word came together with the end, the host counts it
+        sub   r4, r3
+kind:   ldih  r4, NO_DATA
+        st    r4, [r2+LOG_KIND]
+        jmp   finish
+cut:    tsti  r7, RECEIVED
+        bnz   nodata
+        ldi   r4, 7
+        jmp   kind
+nodata: ld    r3, LU.RXS            ; A15..A0
+        st    r3, [r2+LOG_OFFSET]
+        ldi   r4, 8
+        jmp   kind
+half:   swap  r7, r7                ; the select rose after D5. The high byte tells it to the host, and if the word of D1 came too.
+        or    r4, r7                ; With 32 words left, r6 is not yet the new line
+        or    r0, r0
+        bnz   done
+        addi  r4, NO_CHANGE         ; or there is no new line
+done:   ld    r2, [LOG]
+        st    r6, [r2+LOG_END_LINE]
+        st    r4, [r2+LOG_END_LEFT]
+        jmp   finish
+cut_first:
+        add   r4, r0
+        st    r4, [r2+LOG_OFFSET]
+        ldih  r7, FIRST_BYTE        ; its flags tell if the byte did come
+        st    r7, [r2+LOG_KIND]
+finish: ld    r0, [COUNT]
+        addi  r0, 1
+        st    r0, [COUNT]
+        ld    r2, [r2+LOG_NEXT]
+        st    r2, [LOG]
+
+idle:   waitp CS, 0
         now   r0
         nowh  r1
         st    r0, [r2+LOG_TIME]
@@ -64,10 +104,6 @@ idle:   ldi   r0, TWO_BYTES
         st    r6, [r2+LOG_HEAD]     ; opcode, A23..A17
         swap  r1, r6
         st    r1, [OPCODE]
-        ror4  r1, r6
-        ld    r5, [HIGH_MASK]
-        and   r1, r5
-        st    r1, [HIGH]
         ldi   r4, 5
         ldi   r3, 1
         call  walk
@@ -79,13 +115,19 @@ idle:   ldi   r0, TWO_BYTES
         bnz   short
         add   r1, r0
         ld    r0, [r1]
-        addi  r4, 1
+        ld    r7, [HIGH_MASK]
+        swap  r5, r6                ; r6 ends at A13
+        and   r5, r7
+        st    r5, [HIGH]
 
         waite LU.RXF | LU.EV1, get  ; A5
         ld    r6, LU.RXS            ; the line: A20..A5. Read it at once: the next bit moves it
         ld    r1, LU.RXD
         tsti  r7, EV_SELECT
-        bnz   short
+        bnz   short_a5
+        st    r5, [r2+LOG_KIND]
+        ldi   r3, TWO_BYTES
+        st    r3, LU.TXC
         add   r1, r0
         ld    r0, [r1]              ; the record
         st    r6, [r2+LOG_LINE]
@@ -158,11 +200,11 @@ same:   ld    r3, [r1]
         waite LU.RXF | LU.EV1, get  ; D1
         st    r3, LU.TXD
 sent:   ld    r3, LU.RXD
+        tsti  r7, EV_SELECT
+        bnz   half
         cmpi  r4, 32                ; the first byte after a change of line: here and not above, where there is no time for it
         bz    line
-look:   tsti  r7, EV_SELECT
-        bnz   half
-        ld    r3, [r2]              ; does a run start after this line? One look per byte: at most 30 runs
+look:   ld    r3, [r2]              ; does a run start after this line? One look per byte: at most 30 runs
         cmp   r3, r6
         bz    maybe
         ld    r2, [r2+3]
@@ -190,9 +232,9 @@ line:   or    r0, r0
         ld    r3, [HIGH_MASK]
         and   r0, r3
         st    r0, [HIGH]
+        ld    r3, [LOG]
+        st    r0, [r3+LOG_KIND]
         ldi   r0, 1
-        tsti  r7, EV_SELECT
-        bnz   half
         jmp   loop                  ; without the look at a run: this turn is long enough
 first_line:
         ldi   r0, 1
@@ -210,38 +252,6 @@ fast:   waite LU.RXF | LU.EV1, get
         addi  r4, -1
         ld    r1, [r0+BYTES]
         jmp   first
-
-; The end of a command, in each place where it can come.
-cut:    ldi   r4, 7
-        jmp   kind
-nodata: ld    r3, LU.RXS            ; A15..A0
-        st    r3, [r2+LOG_OFFSET]
-        ldi   r4, 8
-        jmp   kind
-short:  st    r6, [r2+LOG_LINE]     ; the last 16 bits
-        sub   r4, r3
-kind:   ldih  r4, 0x80
-        st    r4, [r2+LOG_KIND]
-        jmp   finish
-cut_first:
-        add   r4, r0
-        st    r4, [r2+LOG_OFFSET]
-        not   r4, r4
-        addi  r4, 33
-half:   tsti  r7, RECEIVED          ; the select rose after D1: with the word of D1 (this thread came late) the byte did come
-        bnz   done
-        addi  r4, 1                 ; the word sent was for a byte that did not come
-done:   ld    r2, [LOG]
-        st    r6, [r2+LOG_END_LINE]
-        st    r4, [r2+LOG_END_LEFT]
-        ld    r0, [HIGH]
-        st    r0, [r2+LOG_KIND]
-finish: ld    r0, [COUNT]
-        addi  r0, 1
-        st    r0, [COUNT]
-        ld    r2, [r2+LOG_NEXT]
-        st    r2, [LOG]
-        jmp   idle
 
 ; r3 steps from table r0. r6 = the last 16 bits received. r4 - r3 is the count of words so far.
 walk:   waite LU.RXF | LU.EV1, get

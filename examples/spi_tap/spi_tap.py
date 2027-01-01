@@ -16,13 +16,17 @@ WITH_ADDRESS = {0x02, READ, FAST_READ, 0x20, 0x52, 0xD8}
 # Words of the page of the first thread, the same as in tap.s and trigger.s
 ROOT, BUSY, LOG, COUNT, HIGH, HIGH_MASK, FIRST, DELAY, WIDTH, SECOND, FROM_D1, OPCODE, SLOT = range(13)
 TABLES = 16                             # from here to the end of the page of the partner, without the log
-LOG_RING, LOG_ENTRIES, LOG_WORDS = 64, 7, 9
+LOG_RING, LOG_ENTRIES, LOG_WORDS = 64, 7, 10
+LOG_NEXT, LOG_SPEED = 8, 9
+TOO_LATE = "no true log: the clock is faster than 4.2 MHz, or the select was high for less than 1.5 us"
+TOO_FAST = 70                            # clocks of six bits. From 195 ns per bit the log is right, and at 190 it is not
 LATER = 1                               # trigger.s: first instruction of its row of waits
 TIMES = isa.PAGE_WORDS + 56             # eight words in the page of the partner
-BYTES, RUNS = 16, 17             # parts of a record and of a list, as in tap.s
+BYTES, RUNS = 16, 17                    # parts of a record and of a root, as in tap.s
 LINE = 32                               # bytes of flash in a record
 LIST = LINE + 2                         # words of a list
 ALL = 0xFFFF
+STEPS = 7                               # of the walk: one bit without meaning, the opcode and A23 to A5, four bits each
 
 Command = namedtuple("Command", "time opcode address length")
 Command.__doc__ = "time: clock of the chip at the select. address: None if the command has none. length: bytes after them."
@@ -88,6 +92,19 @@ def empty_table(page, pages):
     return table, record
 
 
+def transparent(table, runs):
+    """The root of a table without changes, for a clock that is too fast for the program. It may come late and its words may get out of
+    step with the bits, so all of them are 0. The record of empty_table() is not: its words are also steps of the walk."""
+    zeros = table.place(lambda a: {0: (ALL, a), **{i: (ALL, 0) for i in range(1, LIST)}}, LIST, True)
+    step = table.place(lambda a: {**{i: (ALL, 0) for i in range(16)}, BYTES: (ALL, zeros)}, BYTES + 1)
+    for left in range(STEPS, 0, -1):
+        row = {i: (ALL, step) for i in range(16)}
+        if left == 1:
+            row[RUNS] = ALL, runs
+        step = table.place(lambda a: row, max(row) + 1)
+    return step
+
+
 def build(patches, trigger, empty, nothing, taken=(), size=1 << 23):
     """Table for patches {address: byte} and the address of the trigger or None. Returns it and its root. taken: tables in use."""
     table = Table(empty.page, empty.pages, (empty.words, *taken))
@@ -96,7 +113,7 @@ def build(patches, trigger, empty, nothing, taken=(), size=1 << 23):
     # A record tells what comes after its line, and it does so in its last word: so also the two lines before need one
     recorded = {(line - i) % lines for line in changed for i in range(3)}
     if not recorded:
-        return table, nothing
+        return table, transparent(table, empty.words[nothing + RUNS][1])
     if len(recorded) == lines:
         raise TableFull("the whole flash is patched")
     new = {a % size: byte for a, byte in patches.items()}
@@ -131,7 +148,7 @@ def build(patches, trigger, empty, nothing, taken=(), size=1 << 23):
     runs = table.place(lambda a: {4 * n + i: (ALL, w) for n, line in enumerate(heads) for i, w in enumerate(
         (line & ALL, lists[(line + 1) % lines], line >> 16, a + 4 * ((n + 1) % len(heads))))}, 4 * len(heads))
 
-    # The walk: seven steps of four bits, over one bit without meaning, the opcode and A23 to A5
+    # The walk: STEPS steps of four bits
     goal = {extra << 27 | opcode << 19 | line + alias: record for line, record in records.items()
             for opcode in (READ, FAST_READ) for extra in (0, 1) for alias in range(0, 1 << 19, lines)}
     placed = {}
@@ -175,12 +192,13 @@ def add(board, *, cluster=0, threads=(0, 1), unit=None, group=0, pins=None, size
 
     page = isa.data_address(first)
     empty, nothing = empty_table(page, pages)
-    data = {a - page: w for a, w in empty.values().items()}
-    data.update({ROOT: nothing, BUSY: 0, LOG: page + LOG_RING, COUNT: 0, HIGH: 0, HIGH_MASK: (size >> 21) - 1, FIRST: 0, SECOND: 0,
+    first_table, root = build({}, None, empty, nothing, size=size)
+    data = {a - page: w for table in (empty, first_table) for a, w in table.values().items()}
+    data.update({ROOT: root, BUSY: 0, LOG: page + LOG_RING, COUNT: 0, HIGH: 0, HIGH_MASK: (size >> 21) - 1, FIRST: 0, SECOND: 0,
                  DELAY: 0, WIDTH: 1, FROM_D1: second * isa.PAGE_WORDS + LATER, OPCODE: 0, SLOT: page + TIMES})
     entries = [LOG_RING + LOG_WORDS * n for n in range(LOG_ENTRIES)]
     data.update(dict.fromkeys(range(LOG_RING, LOG_RING + LOG_ENTRIES * LOG_WORDS), 0))
-    data.update({this + LOG_WORDS - 1: page + after for this, after in zip(entries, entries[1:] + entries[:1])})
+    data.update({this + LOG_NEXT: page + after for this, after in zip(entries, entries[1:] + entries[:1])})
     programs = {first: assemble_file(HERE / "tap.s", defines=defines, pins={"CS": p["cs"]}),
                 second: assemble_file(HERE / "trigger.s", pins={"TRIGGER": p["trigger"]})}
     board.thread(first, programs[first], group=group, cluster=cluster, data={i: w for i, w in data.items() if i < 256})
@@ -202,7 +220,7 @@ class Tap:
         self.select = 1 << isa.READ_PINS.index({**DEFAULT_PINS, **(pins or {})}["cs"])
         self.thread, self.page = threads[0], isa.data_address(threads[0])
         self.empty, self.nothing = empty_table(self.page, pages)
-        self.table, self.root = self.empty, self.nothing
+        self.table, self.root = build({}, None, self.empty, self.nothing, size=size)
         self.patches, self.address, self.seen = {}, None, 0
 
     def _read(self, index, count=1):
@@ -221,8 +239,8 @@ class Tap:
         """Pulse of `width` clocks when the controller reads this address, exactly `delay` clocks after the clock edge of the chip
         that sees the rising clock of this bit (7 goes first). address = None: no more pulses.
 
-        The first byte of a read is known only after its last bit: for it, the delay has to be longer than that, plus 60 clocks.
-        check() tells if it was too short. During a pulse the tap does not look for the next one."""
+        The first byte of a read is known only after its last bit: for it, the delay has to be `bit` periods of the clock of the
+        controller plus 90 clocks, or more. The class does not know that clock, but check() tells if the delay was too short. During a pulse the tap does not look for the next one."""
         if address is not None:
             if not (0 <= bit <= 7 and 40 <= delay < 32768 and 12 <= width < 32768):
                 raise ValueError("bit 0 to 7, delay 40 to 32767, width 12 to 32767")
@@ -263,7 +281,9 @@ class Tap:
             raise TapError("the select stays low: the old table is still in use")
 
     def log(self):
-        """Commands since the last call, and how many were lost because the log keeps only the last six."""
+        """Commands since the last call, and how many were lost because the log keeps only the last six.
+
+        Raises an error if the clock was too fast, or the select too short, for a true log. Then check() clears the error."""
         entry, count = self._read(LOG, 2)
         while self._read(LOG)[0] != entry:          # a command ended between the two words
             entry, count = self._read(LOG, 2)
@@ -273,34 +293,62 @@ class Tap:
         kept = max(0, min(new, LOG_ENTRIES - 1 - moved))        # one less: the entry that is being written is not safe
         self.seen = count
         following = (entry - self.page - LOG_RING) // LOG_WORDS
-        entries = [words[LOG_WORDS * ((following - n) % LOG_ENTRIES):][:LOG_WORDS - 1] for n in range(kept, 0, -1)]
-        return [self._decode(*e) for e in entries], new - kept
+        entries = [words[LOG_WORDS * ((following - n) % LOG_ENTRIES):][:LOG_WORDS] for n in range(kept, 0, -1)]
+        decoded = [self._decode(*e[:LOG_NEXT]) for e in entries]
+        # The address is what goes wrong first. The other commands are right as long as no word is lost
+        fast = [c for c, e in zip(decoded, entries) if c and c.opcode in WITH_ADDRESS and 0 < e[LOG_SPEED] < TOO_FAST
+                and (e[7] & 0xF000 != 0x8000 or e[7] & 15 >= 7)]
+        if fast or None in decoded or self._errors()[1]:
+            for n in range(LOG_ENTRIES):
+                self._write(LOG_RING + LOG_WORDS * n + LOG_SPEED, 0)
+            raise TapError(TOO_LATE)
+        return decoded, new - kept
 
     def _decode(self, low, high, head, line, offset, end_line, end_left, kind):
         time = high << 16 | low
-        received = kind & 15 if kind & 0x8000 else 8
+        received = kind & 15 if kind & 0xF000 == 0x8000 else 8
+        if received < 7 and offset & 2:         # RXF together with EV1
+            received += 1
         if received < 4:
             return Command(time, line & 0xFF if received == 2 else None, None, 0)
         opcode = head >> 7 & 0xFF
         if received < 8:
             return Command(time, opcode, None, received // 2 - 1)
         start = (head >> 4 & 7) << 21 | line << 5
-        dummy = opcode & 8 != 0                 # the program takes it as a fast read: the first byte is not in the length
-        if kind & 0x8000:
-            length, dummy = 0, 0                # the command ended with the address, or what is in its place
-            address = start + (offset & 31)
+        dummy = opcode & 8 != 0                 # the program takes it as a fast read, and its first byte not as data
+        address = start + ((offset + dummy) & 0xFFFF)
+        if kind & 0xF000 == 0x8000:             # the command ended with the address, or what is in its place
+            # The last 16 bits. Some may come after A0, and the line tells how many: A15 to A5 are in both
+            later = next((n for n in (0, 1, 2) if (offset >> n ^ line << 5) & 0xFFFF >> n & ~31 == 0), None)
+            if later is None and (offset >> 4 ^ line) & 0xFFF:
+                return None                     # the line is wrong: the program read it too late
+            if later is None:                   # A0 did not come
+                return Command(time, opcode, None, 2)
+            address, length, dummy = start + (offset >> later & 31), 0, 0
+        elif kind & 0x8000:                     # in the first byte
+            length = int(kind & 2 != 0)
+            length, dummy = (0, length) if dummy else (length, 0)
         else:
-            address = start + ((offset + dummy) & 0xFFFF)
-            length = ((kind << 21 | end_line << 5) + 33 - end_left - address) % self.size
+            # `left` words of the list of this line were not used. Its high byte: the flags, if the end came between D5 and D1
+            left, end = end_left & 63, kind << 21 | end_line << 5
+            if end_left >> 8:
+                if left == 32 and not end_left & 64:    # it was the first word of a new line, and the program had not counted it
+                    end += LINE
+                if not end_left >> 8 & 2:       # the word was for a byte that did not come
+                    left += 1
+            length = (end + LINE + 1 - left - address) % self.size
         if opcode in WITH_ADDRESS:
-            return Command(time, opcode, address, length)
-        return Command(time, opcode, None, length + 3 + dummy)
+            return Command(time, opcode, address, length if opcode == FAST_READ else length + dummy)
+        return Command(time, opcode, None, 3 + length + dummy)
 
     def check(self):
         """Raises an error if the chip found one: `late` is a delay that was too short, the others a clock that is too fast."""
-        unit = self.thread // 2
-        errors, line = self.link.read(self.cluster, isa.sys_address("ERR"), 2)
-        errors, line = errors & 0xFF << 4 * self.thread, line & 0x15 << unit
+        errors, line = self._errors()
         if errors or line:
             self.link.write(self.cluster, isa.sys_address("ERR"), [errors, line])
-            raise TapError(f"ERR=0x{errors:04x} ERR2=0x{line:04x}")
+            why = "the clock is too fast, or the select is high too short" if line else "the delay is too short for the first byte"
+            raise TapError(f"ERR=0x{errors:04x} ERR2=0x{line:04x}: {why}")
+
+    def _errors(self):
+        errors, line = self.link.read(self.cluster, isa.sys_address("ERR"), 2)
+        return errors & 0xFF << 4 * self.thread, line & 0x15 << self.thread // 2

@@ -339,6 +339,121 @@ async def test_boundaries(dut):
             w.chip.report.clean()
 
 
+# The instructions of the W25Q64JV with one data line. Those for two and four lines are the same for the chip: it sees the opcode
+SHORT = (0x06, 0x50, 0x04, 0xAB, 0x90, 0x9F, 0x4B, 0x5A, 0x05, 0x35, 0x15, 0x01, 0x31, 0x11, 0x20, 0x52, 0xD8, 0xC7, 0x60, 0x44, 0x42,
+         0x48, 0x75, 0x7A, 0xB9, 0x66, 0x99, 0x36, 0x39, 0x3D, 0x7E, 0x98, 0x3B, 0x6B, 0xBB, 0xEB, 0x32)
+SELECT_HIGH = 1500                      # ns: what the README promises
+
+
+async def first_bits(chip, edges):
+    """Clock of the chip that sees each rising edge of the clock."""
+    sck = chip.wire(PINS["sck"])
+    while True:
+        await sck.rising()
+        edges.append(chip.clock + 1)
+
+
+@cocotb.test()
+async def test_cut_commands(dut):
+    """Any command, cut at any bit, and after the shortest select a read: data, pulse, log and error flags are right.
+
+    The cut commands cross a line of the table, where the program has the longest way back."""
+    target, bit, wait = 0x104, 0, 400
+    async with wired(dut, period=FAST, table=[(0x100, b"\x12\x34\x56\x78\x9A"), (0x11F, b"\xC3\x5A")]) as w:
+        watch_trigger(w.chip)
+        edges = []
+        w.chip.spawn(first_bits(w.chip, edges))
+        await w.chip.host(lambda _: w.host.trigger(target, bit, wait, 12))
+        cuts = [(op, bits) for op in (3, 0x0B) for bits in range(1, 84)] + [(op, bits) for op in (0x02, 0x9F) for bits in range(25, 60)]
+        cuts += [(op, w.random.randrange(1, 70)) for op in SHORT for _ in range(3)]
+        if RTL:
+            cuts = [(3, bits) for bits in (35, 36, 43, 51)] + [(0x20, 32), (0x0B, 59)]
+        w.random.shuffle(cuts)
+        for n in range(0, len(cuts), 3):
+            expected = []
+            for op, bits in cuts[n:n + 3]:
+                count, w.flash.wel = (bits + 7) // 8, False
+                w.controller.idle = SELECT_HIGH + w.random.random() * CLOCK
+                await w.controller.transfer(([op, 0, 1, 0x1E] + [0] * 8)[:count], truncate=8 * count - bits)
+                start, length, opcode = w.random.choice((0xFF, 0x100, 0x101, 0x104)), w.random.randrange(1, 8), w.random.choice((3, 3, 0x0B))
+                edges.clear()
+                w.chip.trigger_edges.clear()
+                assert await w.read(start, length, opcode) == w.seen(start, length), (hex(op), bits, hex(start), opcode)
+                await delay(8000)
+                last = 8 * (4 + (opcode == 0x0B) + target - start) + 7 - bit
+                pulse = [edges[last] + wait] if start <= target < start + length else []
+                assert [clock for clock, level in w.chip.trigger_edges if level] == pulse, (hex(op), bits, hex(start), opcode)
+                # A byte counts from its seventh bit, and the address needs its last one
+                with_address = op in tap.WITH_ADDRESS and bits >= 32
+                expected += [(op, 0x11E, max(0, (bits + 1) // 8 - 4 - (op == 0x0B))) if with_address else op, (opcode, start, length)]
+            entries, lost = await w.chip.host(lambda _: w.host.log())
+            assert len(entries) == len(expected) and not lost
+            for entry, wanted, (op, bits) in zip(entries, expected, [c for c in cuts[n:n + 3] for _ in (0, 1)]):
+                if isinstance(wanted, tuple):
+                    assert entry[1:] == wanted, (entry, wanted, hex(op), bits)
+                elif bits % 8 == 0 or bits > 16:
+                    assert entry.opcode == op and entry.length in (bits // 8 - 1, (bits + 1) // 8 - 1), (entry, hex(op), bits)
+            await w.chip.host(lambda _: w.host.check())
+
+
+@cocotb.test()
+async def test_trigger_after_erase(dut):
+    """A command that ends with its address leaves the trigger ready: no pulse in a status read, and the right one in the next read."""
+    async with wired(dut, period=FAST) as w:
+        watch_trigger(w.chip)
+        await w.chip.host(lambda _: w.host.trigger(0x100, 7, 600, 60))
+        assert await pulse_clocks(w, 0x100, 7, 0x100, 1) == (600, 60)
+        for op in (0x20, 0x52, 0xD8, 0x02)[:1 if RTL else 4]:
+            for after in ([5, 0], [6], [0x9F, 0, 0, 0], [5, 0, 0, 0, 0, 0]):
+                w.chip.trigger_edges.clear()
+                w.flash.wel = False                 # so that the flash does not get busy
+                await w.controller.transfer([op, 0, 1, 0])
+                await w.controller.transfer(after)
+                await delay(13_000)
+                assert not w.chip.trigger_edges, (hex(op), after)
+            w.flash.wel = False
+            await w.controller.transfer([op, 0, 1, 0])
+            assert await pulse_clocks(w, 0x100, 7, 0x100, 2) == (600, 60), hex(op)
+        await w.chip.host(lambda _: w.host.check())
+
+
+@cocotb.test(skip=RTL)
+async def test_trigger_first_byte(dut):
+    """The shortest delay for the first byte of a read: the periods that are left of the byte, and 90 clocks. Less is an error."""
+    for period in (FAST, 1000):
+        async with wired(dut, period=period) as w:
+            watch_trigger(w.chip)
+            for bit in (7, 4, 0):
+                left = int(bit * period / CLOCK)
+                await w.chip.host(lambda _: w.host.trigger(0x100, bit, left + 90, 20))
+                for _ in range(8):
+                    assert await pulse_clocks(w, 0x100, bit, 0x100, 2) == (left + 90, 20), (period, bit)
+                await w.chip.host(lambda _: w.host.check())
+                await w.chip.host(lambda _: w.host.trigger(0x100, bit, left + 50, 20))
+                await w.read(0x100, 2)
+                await delay(5000)
+                assert await w.chip.host(fails, w.host.check), (period, bit)
+
+
+@cocotb.test()
+async def test_too_fast_for_the_log(dut):
+    """Above 4.2 MHz an empty table is still transparent, and the host gets an error and not a wrong log."""
+    for period in (114,) if RTL else (114, 130, 160, 180, 190):
+        async with wired(dut, period=period, seed=period) as w:
+            for _ in range(3 if RTL else 25):
+                a, count, opcode = w.random.randrange(0x1000), w.random.randrange(1, 40), w.random.choice((3, 0x0B))
+                assert await w.read(a, count, opcode) == w.seen(a, count), (period, hex(a))
+                await delay(1000)
+                assert await w.chip.host(fails, w.host.log), (period, hex(a), count)
+                await w.chip.host(fails, w.host.check)
+            w.chip.report.clean()
+            w.controller.pulse = [FAST / 2, FAST / 2]       # and with a slower clock there is a log again
+            assert await w.read(0x123, 4) == w.seen(0x123, 4)
+            await delay(1000)
+            assert (await w.chip.host(lambda _: w.host.log()))[0][-1][1:] == (3, 0x123, 4)
+            await w.chip.host(lambda _: w.host.check())
+
+
 @cocotb.test(skip=RTL)
 async def test_new_table(dut):
     """The host changes the table again and again while the controller reads: every read is of one table, the old one or the new one."""
@@ -374,7 +489,7 @@ async def test_new_table(dut):
 async def test_bad_neighbour(dut):
     """Commands cut at any bit, no flash, a select that is too short, a table that does not fit. The next read is right."""
     ranges = [(0x100, b"\x12\x34\x56")]
-    async with wired(dut, period=FAST, table=ranges, idle=2000) as w:   # after a cut byte the chip needs a little more
+    async with wired(dut, period=FAST, table=ranges) as w:
         await w.chip.host(lambda _: w.host.log())
         for truncate in range(0, 56):
             await w.controller.transfer([3, 0, 1, 0, 0, 0, 0], truncate=truncate)
@@ -382,7 +497,7 @@ async def test_bad_neighbour(dut):
             (cut, good), lost = await w.chip.host(lambda _: w.host.log())
             whole = (57 - truncate) // 8            # the log counts a byte from its seventh bit
             assert good[1:] == (3, 0x0FE, 6) and not lost
-            if truncate % 8 and whole < 4:
+            if truncate % 8 and 56 - truncate < 32:
                 continue                            # cut in the middle of the opcode or the address: the log has the entry, without more
             assert cut.opcode == (3 if whole else None) and cut.length == max(0, whole - 4 if whole >= 4 else whole - 1), (truncate, cut)
             assert cut.address == (0x100 if whole >= 4 else None), (truncate, cut)
