@@ -1,6 +1,6 @@
 # What does the eFPGA give?
 
-**Its logic receives UART at 20 Mbaud, where wires reach 7.5 and a thread alone 6. It takes any SPI clock up to 5.2 MHz, and a thread alone up to 2.66. In CAN and USB it frees the thread, and in CAN and 10BASE-T it does the whole job where the others do a part. It gives no speed in UART send, I2S receive, CAN or 10BASE-T: there the same eFPGA used only as wires is at least as fast.**
+**Its logic receives UART at 20 Mbaud, where wires reach 7.5 and a thread alone 6. It takes any SPI clock up to 5.1 MHz, and a thread alone up to 2.58. In CAN and USB it frees the thread, and in CAN and 10BASE-T it does the whole job where the others do a part. It gives no speed in UART send, I2S receive, CAN or 10BASE-T: there the same eFPGA used only as wires is at least as fast.**
 
 Every case has the same device models, two busy neighbours, both clocks at the limits of the standard and several phases:
 
@@ -15,7 +15,7 @@ Each cell: highest rate, **clocks of the chip for a bit that pass / that fail**,
 |---|---|---|---|---|
 | UART, receive | 6 Mbaud, 10.01 / 10, 4 %, 42 | 7.5 Mbaud, 8 / 7, 1 %, 40 | **20 Mbaud**, 3 / 2, 37 %, 63 | 8.6 Mbaud, 7 / 6, 11 %, 41 |
 | UART, send | 7.5 Mbaud, 8 / 7, 10 %, 45 | **30 Mbaud**, 2 / 1, 33 %, 22 | not written: nothing to win | 8.6 Mbaud, 7 / 6, 9 %, 41 |
-| SPI target, any clock up to | 2.66 MHz, 376 / 374 ns, 6 %, 473 | the same (count) | the example | **5.2 MHz**, 193 / 192 ns, 35 %, 219 |
+| SPI target, any clock up to | 2.58 MHz, 388 / 387 ns, 6 %, 473 | the same (count) | the example | **5.1 MHz**, 197 / 196 ns, 36 %, 219 |
 | SPI target, known clock | 3.5 to 3.7 MHz, 270 / 266 ns, 14 %, 392 | | | |
 | I2S, receive, any clock up to | 4 MHz, 14.9 / 14.8, 0 %, 175 | **20 MHz**, 2.95 / 2.92, 66 %, 52 | **20 MHz**, 2.95 / 2.92, 56 %, 53 | 6.3 MHz and sends too, 9.5 / 9.4, 4 %, 129 |
 | I2S, receive, known clock | 7.6 MHz, 7.87 / 7.8, 36 %, 125 | | | |
@@ -46,7 +46,7 @@ Each case takes one thread and, but for the first column, one line unit.
 - UART receive, wires: the place of the sample is a whole number of clocks. With 8 it has to be between 1.86 and 2.19, so 2. With 9 between 2.09 and 2.97, and with 7 between 1.45 and 1.57: none.
 - UART receive, logic, 2 clocks: between 0.47 and 0.55: none.
 - UART send, thread, 7 clocks: each edge may be 0.44 clocks off. That needs an output and a timed wait for each bit, 8 clocks. Wires, 1 clock: a byte has 2.5 instructions, and takes five.
-- SPI target, any clock, MISO by the thread: 10 clocks from the falling edge (167 ns) and 21 ns of pads have to fit in half a period, so 376 ns at least. With a known clock MISO does not wait for that edge.
+- SPI target, any clock, MISO by the thread: 10 clocks from the falling edge (167 ns) and 27 ns of pads and set-up have to fit in half a period, so 388 ns at least. With a known clock MISO does not wait for that edge.
 - I2S with wires or logic: a level that lasts 35 % of the clock has to be there for one clock of the chip: 2.9. We said 5.7 before, because that program needed four clocks of it.
 - 10BASE-T at 10 Mbit/s, thread: half a bit lasts 3 clocks and an instruction 4. To follow the edges, a look, a branch and a wait have to fit in half a bit: 17 clocks for a bit at least.
 - CAN: 1 Mbit/s is the end of the standard.
@@ -54,6 +54,7 @@ Each case takes one thread and, but for the first column, one line unit.
 Not excluded by a count, only by our programs: SPI under 270 ns with a known clock, I2S for any rate with a thread under 14.9 clocks, 10BASE-T with a thread between 17 and 18.79, CAN under 52 and USB under 36. Nor is a faster SPI target with logic: the example uses all 16 LUTs, and we did not write another one.
 
 ## Repeat it
+
 
 ```sh
 .venv/bin/python verif/bench/run.py verif/without                                    # all, about 3 minutes

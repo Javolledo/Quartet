@@ -17,8 +17,8 @@ PIN_MAP = {i2s_mod.DEFAULT_PINS[name]: k for k, name in enumerate(ORDER)}
 CTRL_ORDER = ("sck", "ws", "sd_out", "sd_in")
 CTRL_PIN_MAP = {i2s_mod.DEFAULT_CTRL_PINS[name]: k for k, name in enumerate(CTRL_ORDER)}
 
-# Pad delay budget for transmitter delay check: 12 ns output pad + 4 ns input pad.
-PAD_NS = 16.0
+# Pad delay budget for transmitter delay check: 15.5 ns output pad + 6.5 ns input pad.
+PAD_NS = 22.0
 
 NOISY_ASM = """
 loop:   ld    r0, [0]

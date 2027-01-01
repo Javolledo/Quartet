@@ -29,7 +29,7 @@ answer = host.transfer(frame(13, host.card.rca << 16), 48)      # any six bytes
 
 Tested with ±100 ppm, answers after 2 to 64 clocks, outputs of the card 0 to 14 ns (50 in the identification), and the other threads busy. As a card also with 2 ns of jitter.
 
-**Where the card is not inside the standard:** its outputs move 33 to 50 ns after the falling edge of CLK, before pads (about 16 ns more). The identification allows 50, the data transfer 14. So the host has to sample at the rising edge with CLK low for 75 ns or more, and no faster than the 2.5 MHz that our CSD gives. A standard card does 25 MHz.
+**Where the card is not inside the standard:** its outputs move 33 to 50 ns after the falling edge of CLK, before pads (up to 22 ns more, [slow corner, computed](../../docs/layout.md#outside-the-tile)). The identification allows 50, the data transfer 14. So the host has to sample at the rising edge with CLK low for 80 ns or more, and no faster than the 2.5 MHz that our CSD gives. A standard card does 25 MHz.
 
 **What is missing:** several blocks in one command (CMD18, CMD25, CMD12, CMD23); CMD6 and High Speed; 1.8 V; erase, lock and write protection. As a card also 4 lines, which the standard asks of every card: ACMD6 with 2 gives an error. The host computer checks the CRC16 of the blocks that the host role receives, and CRC7. Not tested with a real card.
 

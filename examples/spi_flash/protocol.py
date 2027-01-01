@@ -20,14 +20,14 @@ ORDER = ("cs", "sck", "mosi", "miso")
 PIN_MAP = {flash_mod.DEFAULT_PINS[name]: k for k, name in enumerate(ORDER)}
 SLOT = 4000 / 60                    # ns between two instructions of a thread
 
-# What the wires and the other side need from half a clock: 12 ns of an output pad, 4 ns of an input pad, 5 ns of set-up.
-AROUND = 12 + 4 + 5
+# What the wires and the other side need from half a clock: 15.5 ns of an output pad, 6.5 of an input pad, 5 of set-up.
+AROUND = 15.5 + 6.5 + 5
 ID, STATUS, ENABLE, DISABLE, READ, FAST_READ, PROGRAM, ERASE = 0x9F, 0x05, 0x06, 0x04, 0x03, 0x0B, 0x02, 0x20
 FASTEST = {READ: 200, STATUS: 190, ID: 190, ENABLE: 190, DISABLE: 190, FAST_READ: 170, PROGRAM: 170, ERASE: 200}  # ns of a clock
 FASTEST_OTHER = 270                 # 03h in another thread, or with less than 512 bytes
 SHORTEST_HIGH = 50                  # ns of select high
 SHORTEST_EDGE = 5                   # ns from the select to SCK, and back
-SHORTEST_SCK, SHORTEST_LOW = 18, 75 # ns of SCK high, and of SCK low, which has to be long enough for MISO
+SHORTEST_SCK, SHORTEST_LOW = 18, 80 # ns of SCK high, and of SCK low, which has to be long enough for MISO
 TURN = 60                           # the same, and from select to SCK, when the checker looks: MISO turns on and off in 50 ns
 JEDEC = [0xEF, 0x40, 0x17]
 BUSY, ENABLED = 1, 2

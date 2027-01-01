@@ -11,7 +11,7 @@ SpiFlash(link, thread=0).write_bytes(0x100, b"\x5A\xA5")
 
 **Resources:** 1 thread (0 to 2), 1 line unit, 15 LUTs, 378 program words (also the next page), 623 data words.
 
-**Limits at 60 MHz**, with 12 ns to MISO and 4 ns from the pins: `03h` 5 MHz (3.7 in other threads or under 512 bytes), `05h 9Fh` 5.3, `0Bh 02h` 5.9. Select high 50 ns, select to SCK and back 5 ns, SCK high 18 ns, low 75 ns.
+**Limits at 60 MHz**, with 15.5 ns to MISO and 6.5 from the pins ([slow corner, computed](../../docs/layout.md#outside-the-tile)): `03h` 5 MHz (3.7 in other threads or under 512 bytes), `05h 9Fh` 5.3, `0Bh 02h` 5.9. Select high 50 ns, select to SCK and back 5 ns, SCK high 18 ns, low 80 ns.
 
 **Unlike the real one:** a `02h` cut inside a byte writes the bytes before. `06h 04h 20h` ignore a whole byte more, not a few bits.
 

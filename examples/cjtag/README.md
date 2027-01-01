@@ -31,8 +31,8 @@ t.write("data", 0x5566_7788)                        # what the next Capture-DR g
 
 **Resources:** controller: 1 thread, 1 line unit, 15 LUTs, 52 program words, 256 data words. Device: threads 0 and 2 and both line units of its cluster, 16 + 15 LUTs, 85 + 151 program words, 512 data words (and 128 more with a mailbox or a register of 33 to 64 bits).
 
-**Limits (60 MHz, without pads: about 12 ns out and 4 ns in):**
-- Controller: TCKC from 14.65 kHz to 15 MHz. TDO has to be there when TCKC rises. A device that lets go of TMSC only after the next falling edge has 33 ns for it (17 ns if `mid` < 4).
+**Limits (60 MHz, at the pins of the chip; the pads add up to 15.5 ns out and 6.5 in, [slow corner, computed](../../docs/layout.md#outside-the-tile)):**
+- Controller: TCKC from 14.65 kHz to 15 MHz. TDO has to be there when TCKC rises: at 15 MHz the pads leave the device 11 ns for it. A device that lets go of TMSC only after the next falling edge has 33 ns for it (17 ns if `mid` < 4).
 - Device: TCKC up to 5 MHz, high for 40 to 60 %; 3.3 MHz with a mailbox or a long register. No lowest rate. TMSC: 17 ns of set-up, 0 of hold. It drives TDO 33 to 50 ns after the falling edge, and lets go 33 to 50 ns after the rising one. Faster is not noticed. The free documents give no times or rates for cJTAG. The tests have both clocks off by up to 1000 ppm.
 - The device takes the check packets 0000 and 0100, and refuses any other code until the next selection (`activations()` counts both). An escape of 4, 5 or 8 and more edges takes it offline and resets the TAP. A selection alone leaves the TAP where it is, if that is Run-Test/Idle or Pause. After an activation with a reset it is in Test-Logic-Reset.
 

@@ -42,10 +42,10 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [UART](examples/uart) | Both directions at once. 7 or 8 bits, parity, 1 or 2 stop bits | 7,400 baud to 5 Mbaud. Both directions without a pause: 2 Mbaud | 1, 1, 10 |
 | [UART messages](examples/uart_messages) | The same, and it cuts whole messages: start bytes, end bytes, fixed length, a length field or a silence, alone or together. Modbus RTU ready to use | 7,330 baud to 1.25 Mbaud with any rule | 1, 1, 10 |
 | [MIDI, DMX512, SBUS, Modbus RTU, NMEA 0183, SDI-12](examples/uart_family) | The sender or controller of each one. In Modbus, NMEA and SDI-12 also the other end. The programs are the two of above, with other settings | 1,200 baud to 250 kbaud | 1, 1, 10 to 14 |
-| [SPI](examples/spi) | Controller, modes 0 to 3, words of 8 to 32 bits. Reads and programs a flash memory | 15 MHz. 30 if the other chip needs no time | 1, 1, 6 |
+| [SPI](examples/spi) | Controller, modes 0 to 3, words of 8 to 32 bits. Reads and programs a flash memory | 15 MHz. 20 with words of 10 bits or more, if the other chip answers in 11 ns | 1, 1, 6 |
 | [SPI](examples/spi_target) | A sensor with 64 registers | 5 MHz | 1, 1, 16 |
 | [SPI](examples/spi_flash) | The boot flash of a microcontroller, 1,024 bytes | 5 MHz, fast read 5.9 MHz | 1, 1, 15 |
-| [SPI](examples/spi_tap) | In the middle of the wire between a controller and its flash: changes bytes on the fly, keeps a log, and gives a trigger in an exact clock | 4.2 MHz, or 8.8 when it only listens | 2, 1, 16 |
+| [SPI](examples/spi_tap) | In the middle of the wire between a controller and its flash: changes bytes on the fly, keeps a log, and gives a trigger in an exact clock | 4.2 MHz, or 6 when it only listens | 2, 1, 16 |
 | [NES gamepad, SSI encoder, AD7920, MAX7219, SD card in SPI mode, EDID, MCP23008, SMBus](examples/bus_family) | Each of these devices, and the one that talks to it. The first four are one program with other tables | 83 kHz to 4 MHz. EDID and MCP23008 400 kbit/s, SMBus 100 | 1 or 2, 1 or 0, 7 |
 | [Microwire, SLE4442, TLC5620, ST7735, TDM, SDA2506, AC'97, Maple, FlexRay, AUD](examples/clocked_family) | Both ends of each, but AC'97 only as the controller. FlexRay: coding and frame, no cycle | 50 kHz to 15 MHz. FlexRay 10 Mbit/s, AC'97 12.288 MHz | 1, 1 or 0, 5 to 16 |
 | [I2C](examples/i2c) | Controller, with stretching, lost arbitration and a memory driver | Modes of 100 kbit/s, 400 kbit/s and 1 Mbit/s: 99, 395 and 883 with the slowest pull-ups | 1, 0, 0 |
@@ -56,7 +56,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [S/PDIF](examples/spdif) | Digital audio on one wire, sender or receiver. The receiver finds the rate and the clock in the signal | 44.1, 48 and 96 kHz | 1, 1, 9 or 16 |
 | [JTAG](examples/jtag) | Controller, chains of several devices | 15 MHz | 1, 1, 7 |
 | [JTAG](examples/jtag_target) | A device on a chain: IDCODE, registers of up to 64 bits that the host sees and sets, and a mailbox. No boundary scan | 1.76 MHz, or 1.15 MHz with more than 32 bits or the mailbox | 1, 1, 16 |
-| [SWD](examples/swd) | Debugger, with WAIT, FAULT and parity | 15 MHz. 30 if the other chip needs no time | 1, 1, 7 |
+| [SWD](examples/swd) | Debugger, with WAIT, FAULT and parity | 15 MHz. 20 if the other chip answers in 11 ns | 1, 1, 7 |
 | [1-Wire](examples/onewire) | Controller, standard and overdrive | 72 kbit/s | 1, 1, 7 |
 | [PS/2](examples/ps2) | Computer or keyboard | 83 kHz | 1, 0, 0 |
 | [LIN](examples/lin) | Commander or responder | 20 kbit/s, tried up to 400 as commander and 200 as responder | 1, 0, 0 |

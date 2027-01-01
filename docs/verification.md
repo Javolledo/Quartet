@@ -145,7 +145,7 @@ a fault, eight are planted between it and the chip, such as two crossed address 
 - No silicon. On the FPGA the clock is 30 MHz and not 60, the host comes through JTAG and not through the pins of Tiny Tapeout, and only four wires leave the board.
 - On those four wires a real computer uses the devices that our programs imitate. The opposite, a controller of ours with a real part at the other end, has only been tried with models. Real parts have habits that no data sheet mentions.
 - The free simulators ignore the timing checks of the cells. A netlist that passes in Icarus can still have a setup violation of 0.8 ns: we tried.
-- Static timing analysis covers the inside of the chip. The multiplexer and the pads of Tiny Tapeout add a delay that nobody has measured yet in this process.
+- Static timing analysis covers the inside of the chip. The multiplexer and the pads of Tiny Tapeout add a delay that nobody has measured yet in this process. We [computed it](layout.md#outside-the-tile), and the limits of the examples count with the slow corner.
 
 ## 8. Who did what
 

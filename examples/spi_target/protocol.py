@@ -21,12 +21,12 @@ ORDER = ("cs", "sck", "mosi", "miso")
 PIN_MAP = {target_mod.DEFAULT_PINS[name]: k for k, name in enumerate(ORDER)}
 SLOT = 4000 / 60                    # ns between two instructions of a thread
 
-# What the wires and the other side need from half a clock: 12 ns of an output pad, 4 ns of an input pad, 5 ns of set-up.
-AROUND = 12 + 4 + 5
+# What the wires and the other side need from half a clock: 15.5 ns of an output pad, 6.5 of an input pad, 5 of set-up.
+AROUND = 15.5 + 6.5 + 5
 FASTEST, FASTEST_OTHER = 200, 230   # ns of a clock: in thread 0, in any other
 SHORTEST_HIGH = 35                  # ns of select high
 SHORTEST_LEAD, SHORTEST_LAG = 5, 20 # ns from the select to SCK, and back
-SHORTEST_SCK, SHORTEST_LOW = 18, 75 # ns of SCK high, and of SCK low, which has to be long enough for MISO
+SHORTEST_SCK, SHORTEST_LOW = 18, 80 # ns of SCK high, and of SCK low, which has to be long enough for MISO
 TURN = 60                           # the same, and from select to SCK, when the checker looks: MISO turns on and off in three clocks
 RELEASE = 3 * 1000 / 60 + 8         # ns from select high to a free MISO: three clocks and the delay of the output, 1.2 at the worst corner
 GAP = 2_000                         # enough for a change of the host at any clock

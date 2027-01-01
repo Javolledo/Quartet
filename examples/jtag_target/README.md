@@ -48,7 +48,7 @@ At 60 MHz, TCK high for 30 to 70 % of the time, no relation between the two cloc
 
 What sets the first one: an Update of a `keep` register, at once an unknown instruction without one shift, and at once a reset. The thread needs 254 clocks for that, counted in the program, and it has eight of TCK: 31.8 clocks each. `test_new_values` goes that way on purpose.
 
-There is no lowest rate: TCK can stand still, low or high, in all 16 states. TMS and TDI: 17 ns of set-up and 17 ns of hold. TDO: 67 ns after the falling edge. These are at the chip; the pads add about 12 ns to TDO and 4 ns to an input (estimated until the final layout). TRST frees TDO in 200 ns, and the TAP needs 9 µs after its end.
+There is no lowest rate: TCK can stand still, low or high, in all 16 states. TMS and TDI: 17 ns of set-up and 17 ns of hold. TDO: 67 ns after the falling edge. These are at the chip; the pads add up to 15.5 ns to TDO and 6.5 ns to an input ([slow corner, computed](../../docs/layout.md#outside-the-tile)). TRST frees TDO in 200 ns, and the TAP needs 9 µs after its end.
 
 **Too fast is not always noticed.** `check_errors()` raises when the thread came late, but above the limit there can be wrong bits on TDO, and wrong values for the host, without an error: at 26 clocks 4 of 10 random walks had wrong bits and the chip noticed 3, at 20 clocks 10 and 4. So choose TCK by the table. Back at a good rate, five ones in TMS repair everything.
 

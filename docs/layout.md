@@ -26,6 +26,20 @@ A gate counts for the block that it drives. The power is an estimate for 1.20 V 
 The period is 16.6 ns; 5 % of derate and 0.25 ns of clock uncertainty are already taken off. The PDK only has nominal wires. With 15 % more resistance and capacitance the slow corner has no margin left
 (0.005 ns), the typical one has 6.0 ns, and three memory outputs have a load of 0.067 pF, over their limit of 0.064.
 
+## Outside the tile
+
+A signal also passes a pad and the multiplexer of Tiny Tapeout. This is computed, not measured on this process: Liberty for the pads, OpenSTA on the netlists and parasitics of Tiny Tapeout.
+The wires of their top level are a guess (length from the layout), and the pad tables are extrapolated. Our own flip-flops are not in it.
+
+| ns, outputs at 40 pF | Slow | Typical | Fast |
+|---|---|---|---|
+| Input, pin to tile | 3.3 to 6.3 | 2.4 to 4.9 | 1.8 to 4.2 |
+| Output, tile to pin | 10.3 to 15.2 | 6.5 to 11.1 | 4.7 to 8.5 |
+| Output enable, on and off | 6.7 to 13.7 | 4.4 to 9.7 | 3.2 to 7.4 |
+
+Our pages use 6.5 in and 15.5 out. [How to repeat it](../phys/flow/pads/README.md). Sources:
+[PDK](https://github.com/IHP-GmbH/IHP-Open-PDK/tree/main/ihp-sg13cmos5l/libs.ref), [multiplexer](https://github.com/TinyTapeout/tt-multiplexer/tree/ihp-sg13cmos5l), [shuttle](https://github.com/TinyTapeout/tinytapeout-ihp-27a).
+
 ## What was hard
 
 - **Configuration in latches.** Flip-flops would take 116,000 µm² more, and the chip is 75 % full. But the flow does not time the paths through them.

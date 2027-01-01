@@ -656,7 +656,7 @@ async def usb_rate(dut, case, clocks=40):
 TABLE = {
     "uart_receive": (uart_rate, uart_receive, {"thread": ((10.01,), (10,)), "wires": ((8,), (7,)), "logic": ((3,), (2,)), "example": ((7,), (6,))}),
     "uart_send": (uart_send_rate, uart_send, {"thread": ((8,), (7,)), "wires": ((2,), (1,)), "example": ((7,), (6,))}),
-    "spi_target": (spi_rate, spi_sweep, {"thread": ((376,), (374,)), "known": ((270,), (266,)), "example": ((193,), (192,))}),
+    "spi_target": (spi_rate, spi_sweep, {"thread": ((388,), (387,)), "known": ((270,), (266,)), "example": ((197,), (196,))}),
     "i2s_receive": (i2s_rate, i2s_receive, {"thread": ((7.87,), (7.8,)), "any": ((14.9,), (14.8,)), "wires": ((2.95,), (2.92,)),
                                             "logic": ((2.95,), (2.92,)), "example": ((9.5,), (9.4,))}),
     "can": (can_rate, can_talk, {"thread": ((56, 16), (52, 16)), "wires": ((52, 16), (48, 16)), "example": ((60,), (56,))}),
@@ -701,7 +701,7 @@ async def uart_receive_rough(dut):
 async def spi_target_stops(dut):
     """Another distance from the select to SCK does no harm. A stop of SCK in a transfer: the thread alone loses an edge while it looks
     at the select, if the stop is long. The example takes any."""
-    for case, period, short in (("thread", 376, 500), ("known", 270, 1_300), ("example", 200, 30_000)):
+    for case, period, short in (("thread", 388, 500), ("known", 270, 1_300), ("example", 200, 30_000)):
         for mode in (0, 3):
             for how in ({"lead": 20 if case != "example" else 50}, {"lead": 900, "lag": 700}, {"stops": (0, short)}):
                 why = await verdict(spi_sweep(dut, case, period, mode, 100, rounds=6, seed=3, check=False, **how))

@@ -20,5 +20,5 @@ tap.check()
 ```
 
 **Resources**: 2 threads, 1 line unit, 16 LUTs, 328 program words, 512–1024 data words.
-**Limits**: modes 0, 3; `03h`, `0Bh`. Select 5 ns from SCK, both ends. MOSI setup 17 ns. MISO +33–50 ns. Empty table: transparent to 8.8 MHz. Patch, log, trigger: 4.2 MHz. Faster, `log()` is wrong, and mostly says so. Select high 1.5 µs. `delay` 40 clocks; first byte, `bit` SCK periods + 90. Log: last six. Time after a cut command: up to 0.7 µs late. During a pulse, commands cut 1–3 bits after the address can log it wrong.
+**Limits**: modes 0, 3; `03h`, `0Bh`. Select 5 ns from SCK, both ends. MOSI setup 17 ns. MISO +33–50 ns at the chip, and up to 22 ns more with the pads ([slow corner, computed](../../docs/layout.md#outside-the-tile)). Empty table: transparent to 6 MHz. Patch, log, trigger: 4.2 MHz. Faster, `log()` is wrong, and mostly says so. Select high 1.5 µs. `delay` 40 clocks; first byte, `bit` SCK periods + 90. Log: last six. Time after a cut command: up to 0.7 µs late. During a pulse, commands cut 1–3 bits after the address can log it wrong.
 **Part**: W25Q64JV.

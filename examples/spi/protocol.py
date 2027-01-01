@@ -143,6 +143,18 @@ async def test_limits(dut):
         chip.report.clean()
         assert rx == [0x1234] + tx[:-1]
 
+    # DIV=3 -> 20 MHz: a part that answers in 11 ns, behind 22 ns of pads
+    for width in (10, 16, 20, 32):
+        board, src = _build_board(mode=0, width=width, div=3)
+        async with Chip(dut, PIN_MAP, ppm=100) as chip:
+            await chip.load(board, src)
+            pins = [chip.wire(PINS[k], 0) for k in ("cs", "sck", "mosi", "miso")]
+            fmt = Format(mode=0, width=width)
+            chip.spawn(Target(pins, Timebase(ppm=-500), fmt, delay=11 + 22, disable=3, initial=0x155).run())
+            await delay(100)
+            tx = [0x2AA, 0x155, 0x30F, 0x0F0]
+            assert await chip.host(lambda link: spi_mod.Spi(link, width=width).transfer(tx)) == [0x155] + tx[:-1], width
+
     # Fastest 8-bit burst: DIV=4 -> 15 MHz at -100 ppm chip / +500 ppm target
     board, src = _build_board(mode=3, width=8, div=4)
     async with Chip(dut, PIN_MAP, ppm=-100) as chip:

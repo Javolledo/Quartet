@@ -31,7 +31,7 @@ It answers alone: LDS, LD, STS, ST, LDCS, STCS, KEY, REPEAT. What it will send i
 
 **Limits at 60 MHz, chip ±100 ppm**
 - Programmer: 14.65 kHz to 7.5 MHz, the highest of the Atmel-ICE: the manual gives no maximum. The device may answer up to 75 ns after the falling edge, with one stop bit or two. One `transfer` takes 128 bytes of answer.
-- Device: PDI_CLK up to 4 MHz, 30 to 70 % low with halves of 121 ns or more, with jitter. The delay of the pads, about 16 ns, is not in these numbers. Its data comes 50 to 85 ns after the falling edge. Above 4.4 MHz a long ST with REPEAT loses bytes. The guard time is the one of CTRL or a little more.
+- Device: PDI_CLK up to 4 MHz, 30 to 70 % low with halves of 121 ns or more, with jitter. The delay of the pads, [up to 22 ns](../../docs/layout.md#outside-the-tile), is not in these numbers. Its data comes 50 to 85 ns after the falling edge. Above 4.4 MHz a long ST with REPEAT loses bytes. The guard time is the one of CTRL or a little more.
 - Frame errors stop the device until a BREAK, and 150 µs without a clock turn it off, as in the standard.
 
 **Missing**: PDI over JTAG, the commands of the NVM controller (`sts` can send them), repeat counts above 65,535, REPEAT of LDS, STS, LDCS and STCS, and in the device a stop of collisions without `keeper`.
