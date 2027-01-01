@@ -70,8 +70,8 @@ goes by the clock on the wall: 16 pings were on the way at the same time, for tw
 
 Kernel time limits observed:
 - `USB_CTRL_GET_TIMEOUT` (5 s, compile-time constant): full-speed `usb_full_cdc` stays under 5 s on RTL once scaled frames are 300 µs (all 11 EP0 transactions of the 67 B config descriptor fit in one frame). Low-speed `usb_keyboard` (1.5 Mbit/s, 8× slower on the wire) completes device descriptor, `SET_ADDRESS`, and 9 B config header on Icarus RTL, then exceeds 5 s (`error -110`) on the 34 B config descriptor (~680 µs × 7,639× ≈ 5.2 s).
-- Linux ARP `retrans_time_ms` (default 1 s): on RTL (~15,000× slower), `qeth0` sets `retrans_time_ms=5000` so neighbor resolution does not expire while frames serialize.
-- `eth10` burst depth (2 buffers with default `pages=0`): `ping -i 2` avoids pipelining 3 frames faster than the 2-buffer ring drains (at `-i 0.2`, the 3rd pipelined frame overflowed the ring and was safely rejected as damaged).
+- Linux repeats its question of ARP after 1 s (`retrans_time_ms`) and gives up after three. The simulation runs behind the clock on the wall, about 200 times on the model and 15,000 on the RTL, so `qeth0` waits a minute each time. For the same reason no command sends a second question before the first answer.
+- `eth10` burst depth (2 buffers with default `pages=0`): one ping at a time never has 3 frames on the way (with `ping -i 0.2`, the 3rd pipelined frame overflowed the ring and was safely rejected as damaged).
 
 ## Negative controls (`--bad`)
 

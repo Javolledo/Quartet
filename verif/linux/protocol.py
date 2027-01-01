@@ -421,7 +421,7 @@ async def eth10_linux(dut):
         chip.spawn(station.link(interval=16))
         await delay(20_000)
 
-        iface = tap.TapInterface(name="qeth0", cidr=eth_bridge.LINUX_CIDR, retrans_ms=5000 if RTL or LONG else None,
+        iface = tap.TapInterface(name="qeth0", cidr=eth_bridge.LINUX_CIDR, retrans_ms=60_000,
                                  mtu=port.longest - 18 if LONG else None)
         bridge = eth_bridge.EthTapBridge(station, iface, bad_fcs=BAD)
         stop = threading.Event()
@@ -429,14 +429,21 @@ async def eth10_linux(dut):
         outputs = {}
         host_stats = {"arp": 0, "icmp": 0, "udp": 0}
 
+        def run(command):
+            """Like subprocess.run, and it ends when the test does."""
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+                while process.poll() is None:
+                    if stop.wait(0.05):
+                        process.terminate()
+                return subprocess.CompletedProcess(command, process.returncode, *process.communicate())
+
         def linux_worker():
             try:
-                # -f ends with the first answer. With a count, arping ends one second after the last question, by the clock
-                # on the wall, and a slow computer has not simulated the answer yet.
+                # A slow computer simulates an answer in many seconds of the clock on the wall, so each limit here is two minutes.
+                # -f ends with the first answer. With a count, arping ends one second after the last question.
                 outputs["arping"] = ""
                 for _ in range(1 if RTL or BAD else 2):
-                    arp_res = subprocess.run(["arping", "-f", "-I", iface.name, "-w", "15", "10.77.0.1"],
-                                             capture_output=True, text=True, check=False)
+                    arp_res = run(["arping", "-f", "-I", iface.name, "-i", "60", "-w", "120", "10.77.0.1"])
                     outputs["arping"] += arp_res.stdout.strip() + "\n"
                     if arp_res.returncode != 0 or "02:00:00:00:00:01" not in arp_res.stdout.lower():
                         raise AssertionError(f"arping failed ({arp_res.returncode}): {arp_res.stdout} {arp_res.stderr}")
@@ -452,12 +459,13 @@ async def eth10_linux(dut):
                 if RTL:
                     while not iface.incoming.empty():
                         time.sleep(0.1)
-                ping_cmd = (["ping", "-c", "1", "-s", "16", "-W", "15", "10.77.0.1"] if RTL
-                            else ["ping", "-c", "3", "-W", "10", "-i", "2", "10.77.0.1"])
-                ping_res = subprocess.run(ping_cmd, capture_output=True, text=True, check=False)
-                outputs["ping"] = ping_res.stdout.strip()
-                if ping_res.returncode != 0 or " 0% packet loss" not in ping_res.stdout:
-                    raise AssertionError(f"ping failed ({ping_res.returncode}): {ping_res.stdout} {ping_res.stderr}")
+                # One after the other: with a count, `ping` sends the next one by the clock on the wall, before the answer.
+                outputs["ping"] = ""
+                for size in ("16",) if RTL else ("56", "56", "56"):
+                    ping_res = run(["ping", "-c", "1", "-s", size, "-W", "120", "10.77.0.1"])
+                    outputs["ping"] += ping_res.stdout.strip() + "\n"
+                    if ping_res.returncode != 0 or " 0% packet loss" not in ping_res.stdout:
+                        raise AssertionError(f"ping failed ({ping_res.returncode}): {ping_res.stdout} {ping_res.stderr}")
             except BaseException as exc:
                 worker_err.append(exc)
             finally:
@@ -466,6 +474,9 @@ async def eth10_linux(dut):
         async def chip_host_responder():
             def step_host(link):
                 net.link = link
+                if BAD and net.status().damaged:        # the chip noticed the planted error: no need to wait for Linux
+                    stop.set()
+                    return False
                 if not net.ready():
                     return False
                 frame = net.receive()
@@ -509,7 +520,7 @@ async def eth10_linux(dut):
             for ln in out.splitlines():
                 print(f"{name.upper()}: {ln}", flush=True)
 
-        if worker_err:
+        if worker_err and not (BAD and status.damaged):
             raise worker_err[0]
         assert status.link and status.damaged == 0 and (err, err2) == (0, 0), (status, err, err2)
         chip.report.clean()
