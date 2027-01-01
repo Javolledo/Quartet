@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-for folder in ("sw", "sw/demo_board", "fpga/acorn", "examples/uart", "examples/i2c", "examples/spi_flash",
+for folder in ("sw", "sw/demo_board", "fpga/acorn", "examples/uart", "examples/i2c", "examples/spi", "examples/spi_flash",
                "examples/linux_board"):
     sys.path.insert(0, str(ROOT / folder))
 
@@ -79,6 +79,7 @@ class Rig:
         self.name, self.passed, self.controls = "-", True, 0
         self.undos = []
         self._card = self._close_card = None
+        self.reference = b""                    # the flash of the card from address 0, as another tool has read it
 
     # -- conditions -------------------------------------------------------------
     def check(self, ok, text, value=None):
@@ -211,6 +212,19 @@ class Rig:
 
     def load(self, kinds, board, previous=None, **options):
         self.pi.load(self.card, kinds, board, previous, **options)
+
+    def card_flash(self):
+        """The chip as the controller of the flash of the card, until the end of the test."""
+        import card_flash
+        from quartet.board import Board
+
+        self.fresh()
+        board = Board()
+        card_flash.add(board)
+        self.load(("card-flash",), board)
+        self.undo(self.card.flash, False)
+        self.card.flash(True)
+        return card_flash.CardFlash(self.card.link)
 
     # -- the serial port and the overlays --------------------------------------------
     def uart_pins_free(self):

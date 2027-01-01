@@ -12,12 +12,12 @@ HZ = 30_000_000
 PYTHONPATH = ":".join(str(ROOT / folder) for folder in ("sw", "sw/demo_board", "fpga/acorn"))
 
 
-def planned_digest():
-    """The SHA-256 that PLAN.md gives for the bitstream."""
-    found = re.search(r"SHA-256:\s*`([0-9a-f]+)`", (ROOT / "fpga/acorn/PLAN.md").read_text())
+def planned_digests():
+    """What PLAN.md gives as SHA-256 of a bitstream."""
+    found = re.findall(r"SHA-256:\s*`([0-9a-f]+)`", (ROOT / "fpga/acorn/PLAN.md").read_text())
     if not found:
         raise Failed("PLAN.md gives no SHA-256")
-    return found[1]
+    return found
 
 
 def acorn_id(rig):
@@ -51,7 +51,7 @@ def test(rig, bitstream):
     if not rig.passed:
         raise Failed("the card answers already: press Reset on the board page, then start again")
     digest = hashlib.sha256(bitstream.read_bytes()).hexdigest()
-    if not rig.check(digest == planned_digest(), "the SHA-256 of the file on the Pi is the one of PLAN.md", digest):
+    if not rig.check(digest in planned_digests(), "the SHA-256 of the file on the Pi is one of PLAN.md", digest):
         raise Failed("this is not the bitstream of PLAN.md: nothing is loaded")
     start = rig.pi.now()
     load(rig, bitstream)

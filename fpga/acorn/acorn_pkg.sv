@@ -26,12 +26,19 @@ package acorn_pkg;
    localparam int unsigned C_DRIVE  = C_LEVEL + N_UIO + N_UI;  // virtual driver of a uio pin is on
    localparam int unsigned C_PULLDN = C_DRIVE + N_UIO;         // an undriven uio pin reads 0 instead of 1
    localparam int unsigned C_METER  = C_PULLDN + N_UIO;        // uo pin whose rising edges are counted
-   localparam int unsigned CTRL_W   = C_METER + 3;
+   localparam int unsigned C_FLASH  = C_METER + 3;             // the chip gets the flash of the card (flash_guard)
+   localparam int unsigned CTRL_W   = C_FLASH + 1;
 
    // status, read
    localparam logic [15:0] MAGIC    = 16'hAC07;
    localparam int unsigned EDGE_W   = 16;
    localparam int unsigned TIME_W   = 32;
    localparam int unsigned DIV_W    = 8;           // CLK_DIV of top.sv: the clock of the chip is 1200 MHz / CLK_DIV
+
+   // Pins of the chip that are the flash while C_FLASH is 1. MISO goes to ui7 instead of its wire.
+   localparam int unsigned FLASH_CS = 4;                       // uio4
+   localparam int unsigned FLASH_CK = 5;                       // uio5
+   localparam int unsigned FLASH_SI = 6;                       // uio6
+   localparam int unsigned FLASH_SO = 4;                       // ui7, number 4 of ui3-ui7
 
 endpackage

@@ -2,6 +2,7 @@
 
     sudo python3 fpga/acorn/pi/run.py --bit quartet-acorn-d40-s3.bit            # all of T0 to T8b
     sudo python3 fpga/acorn/pi/run.py --bit ... T4 T5                           # only these, after T0 to T2 passed
+    sudo python3 fpga/acorn/pi/run.py --bit ... --flash FILE T0 T1 T2 T9 T10 T11 T12    # the flash of the card
     python3 fpga/acorn/pi/run.py --dry                                          # no board: fake.py
 
 After a failure of T0, T1 or T2 nothing else runs. Whatever a test changes on the Pi is put back, also after an error,
@@ -26,11 +27,14 @@ import words  # noqa: E402
 
 import t0_load, t1_selftest, t2_wires, t3_uart, t4_i2c  # noqa: E402,E401
 import t5_flash, t6_onewire, t7_drivers, t8a_swap, t8b_stream  # noqa: E402,E401
+import t9_flash_id, t10_flash_blocks, t11_flash_image, t12_flash_guard  # noqa: E402,E401
 
 TESTS = {"T0": t0_load, "T1": t1_selftest, "T2": t2_wires, "T3": t3_uart, "T4": t4_i2c, "T5": t5_flash,
-         "T6": t6_onewire, "T7": t7_drivers, "T8a": t8a_swap, "T8b": t8b_stream}
+         "T6": t6_onewire, "T7": t7_drivers, "T8a": t8a_swap, "T8b": t8b_stream,
+         "T9": t9_flash_id, "T10": t10_flash_blocks, "T11": t11_flash_image, "T12": t12_flash_guard}
+FLASH = ("T9", "T10", "T11", "T12")             # only if they are named, and with --flash
 FIRST = ("T0", "T1", "T2")
-SEEDS = "100, 2001-2002, 3001-3005, 4001-4011, 5001-5002, 6001, 8001-8003"
+SEEDS = "100, 2001-2002, 3001-3005, 4001-4011, 5001-5002, 6001, 8001-8003, 9001"
 TOOLS = ("openocd", "openFPGALoader", "pinctrl", "dtoverlay", "dtc", "gpiodetect", "modprobe", "dmesg", "hwclock")
 
 
@@ -200,8 +204,9 @@ def run(rig, names, args, bitstream, state, boot):
 
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("tests", nargs="*", help="of %s; all without it" % " ".join(TESTS))
+    parser.add_argument("tests", nargs="*", help="of %s; T0 to T8b without it" % " ".join(TESTS))
     parser.add_argument("--bit", type=Path, help="bitstream for T0")
+    parser.add_argument("--flash", type=Path, help="the flash of the card, read by another tool: for T9 to T12")
     parser.add_argument("--out", type=Path, default=Path("quartet-log"), help="folder of the log")
     parser.add_argument("--commit", help="of the sources, if there is neither commit.txt nor git")
     parser.add_argument("--ignore-who", action="store_true", help="a login that is listed is your own")
@@ -211,7 +216,7 @@ def main(arguments=None):
     unknown = [name for name in args.tests if name not in TESTS]
     if unknown:
         parser.error("no test %s" % " ".join(unknown))
-    names = args.tests or list(TESTS)
+    names = args.tests or [name for name in TESTS if name not in FLASH]
     signals()
     folder = args.out / time.strftime("%Y%m%d-%H%M%S")
     if args.dry:
@@ -219,6 +224,7 @@ def main(arguments=None):
         pi = fake.FakePi(faults=args.fault)
         rig = common.Rig(pi, common.Log(folder))
         bitstream = args.bit or pi.bitstream(folder)
+        rig.reference = pi.reference
         wrong = preflight(rig, args)
         if wrong:
             parser.error("; ".join(wrong))
@@ -232,7 +238,10 @@ def main(arguments=None):
         if "T0" in names and not (args.bit and args.bit.is_file()):
             parser.error("T0 needs --bit FILE")
         from rpi import Pi
+        if set(names) & set(FLASH) and not (args.flash and args.flash.is_file()):
+            parser.error("T9 to T12 need --flash FILE, what another tool has read from the flash of the card")
         rig = common.Rig(Pi(), common.Log(folder))
+        rig.reference = args.flash.read_bytes() if args.flash else b""
         wrong = preflight(rig, args)
         if wrong:
             parser.error("; ".join(wrong))
