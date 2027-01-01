@@ -13,6 +13,7 @@ RUN apt-get update && \
     apt-get purge -y --auto-remove curl ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
-ENV SIGROKDECODE_DIR=/opt/libsigrokdecode/decoders
+# Without a UTF-8 locale the decoder edid fails on its list of makers, and goes on without their names.
+ENV SIGROKDECODE_DIR=/opt/libsigrokdecode/decoders LANG=C.UTF-8
 
 ENTRYPOINT ["sigrok-cli"]

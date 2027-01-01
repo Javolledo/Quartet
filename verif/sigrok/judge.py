@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run a protocol bench test with waveforms and judge the wires with sigrok-cli."""
 from argparse import ArgumentParser
+from bisect import bisect_right
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SIM_BUILD = HERE / "sim_build"
 IMAGE = "quartet-sigrok"
-CONTAINER = "quartet-sigrok"
+CONTAINER = f"quartet-sigrok-{os.getpid()}"      # several judges may run at the same time
 
 
 def run_bench(case: Case) -> Path:
@@ -113,23 +114,12 @@ def fst_to_vcd(
 
     if bad_bit:
         f_idx, t_start, t_end = _find_flip_window(timeline, pin_names, bad_bit)
-        # Insert exact flip start/end transitions into the timeline
-        def state_at(target_t: int) -> list[int]:
-            cur = timeline[0][1]
-            for ts, b in timeline:
-                if ts > target_t:
-                    break
-                cur = b
-            return list(cur)
-
-        points = sorted({t for t, _ in timeline} | {t_start, t_end})
-        new_timeline = []
-        for ts in points:
-            b = state_at(ts)
-            if t_start <= ts < t_end:
-                b[f_idx] ^= 1
-            new_timeline.append((ts, b))
-        timeline = new_timeline
+        levels = dict(timeline)                       # the last levels of each moment
+        times = sorted(levels)
+        for edge in (t_start, t_end):                 # the flip begins and ends between two transitions
+            levels.setdefault(edge, levels[times[max(0, bisect_right(times, edge) - 1)]])
+        timeline = [(t, [b ^ 1 if i == f_idx and t_start <= t < t_end else b for i, b in enumerate(levels[t])])
+                    for t in sorted(levels)]
 
     step_ps = step_ns * 1000
     vcd_path.parent.mkdir(parents=True, exist_ok=True)

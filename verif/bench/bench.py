@@ -212,7 +212,7 @@ class Chip:
 
     async def _frame(self, frame):
         async with self.lock:
-            return await with_timeout(self.transport.transfer(frame), 10, "ms")
+            return await with_timeout(self.transport.transfer(frame), round(max(10e9, 600_000 * self.period)), "ps")   # longer with a slow clock
 
     async def read(self, cluster, address, count=None):
         values = await self._frame(link.read_frame(cluster, address, 1 if count is None else count))
