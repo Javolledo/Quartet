@@ -44,6 +44,8 @@ async def send_zero(dut):
 .venv/bin/python -B verif/bench/run.py -j 3
 ```
 
+- One test alone: `COCOTB_TEST_FILTER=send_zero .venv/bin/python -B verif/bench/run.py my_folder`.
+- The programs run from the moment in which `load` returns. Start a listener before the load if the first edge matters.
 - The test folder comes first in the path. Write `from devices.spi.device import Target` for a device, so that a module of your own called `spi` does not hide it.
 - A wire has these methods, for a device model and for a listener:
 

@@ -19,7 +19,7 @@ docker run --rm quartet-sigrok -P spi --show
 docker run --rm -v "$PWD:/work:ro" quartet-sigrok -i /work/wires.vcd -I vcd -P spi:clk=sck:mosi=mosi:miso=miso:cs=cs -A spi
 ```
 
-Add protocols in `cases.py` (folder, test filter, pins, decoder, exact expected sequence, single-bit bad control).
+Add protocols in `cases.py` (folder, test filter, pins, decoder, exact expected sequence, single-bit bad control). `kind="i2s"` in `judge.py` compares any list of names.
 
 ## Versions
 

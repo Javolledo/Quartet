@@ -71,7 +71,7 @@ ldi d,u8   ldih d,u8 (high byte)   li d,u16
 addi d,-128..127   andi d,u8   tsti d,u8   cmpi d,u8
 add|sub|and|or|xor d,s
 not|shl|shr|mov|swap|par|ror4|cmp d,s
-own d,s            address s of my page
+own d,s            address s & 0xFF of my page
 now d    nowh d    time, low and high
 jmp|bz|bnz|bn|bnn|bdue|bndue label
 djnz d,label       jr s

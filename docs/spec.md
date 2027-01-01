@@ -352,7 +352,7 @@ and `DIV - 1` wraps, so `DIV` = 0 is 4096 clocks.
 - **Size of a received word.** It is the `RXNB` that `CTRL` had at the first bit of the word. After `RXF` a thread has the time of one bit to change it.
 - **`rx_cut`** ends a word early: with the bit of this clock if `rx_valid`, without it if not. Without any bit it does nothing. The short word can come one bit after the
   full one before it. A thread that needs longer than that to read `RXD` loses one of them, and only `ERR2[u]` tells.
-- **`TXSYNC`** makes the transmitter follow the receive bit timer, for a bus where everybody shares the bit time, such as CAN. Change it only while nothing is
+- **`TXSYNC`** makes the transmitter follow the receive bit timer, for a bus where everybody shares the bit time, such as CAN, and for a bit that is not a whole number of clocks ([how](../sw/fabric/README.md)). Change it only while nothing is
   sent: the other timer may have passed the end of the bit, and that bit would last up to 4096 clocks more.
 - **`ALIGN`** is for protocols with an external clock. `restart` then ends a transfer: both directions drop what they have and begin again with a whole
   word. This is not an error. The first word of the next transfer has to be written after that.

@@ -1,4 +1,4 @@
-// S/PDIF transmitter with preambles and parity. The transmit timer gives half a bit.
+// S/PDIF transmitter with preambles and parity. The transmit timer gives half a bit: at 60 MHz not a whole number of clocks, see README.md.
 // tag[0] = 1: preamble, one bit per half, 1 = edge. tag[1] = 1: the bit is replaced by the parity since the preamble (a word of one bit).
 // Line 0 data. Set DIV to a half bit. Enable FABEN, TXEN.
 module fabric (

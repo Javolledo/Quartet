@@ -1,6 +1,6 @@
 # A line code from Verilog to pins
 
-The [52 study functions](fabric/) are proved, but were never on wires. The [examples](../examples/) were.
+[52 study functions](fabric/) and how to use them: proved, never on wires. The [examples](../examples/) were.
 
 Work in this directory with Python 3.11 or later. Install the optional compiler once.
 
