@@ -63,9 +63,6 @@ class Desk:
         Desk.origin = Desk.origin or ps()
         await Timer(GRID - (ps() - Desk.origin) % GRID, "ps")
         self.chip = Chip(self.dut, {pin: i for i, pin in enumerate(WIRES)}, clusters=2, host_hz=HOST_HZ, ppm=self.ppm)
-        for pin in WIRES:                       # a driver of an earlier run may still be on
-            for device in range(4):
-                self.chip.wire(pin, device).release()
         names = dict.fromkeys((*self.names, *self.more))
         for name in names:
             for pin, (level, rise) in ENDS[name].PULLS.items():
@@ -86,6 +83,10 @@ class Desk:
 
     async def __aexit__(self, *error):
         await self.chip.__aexit__(*error)
+        for pin in WIRES:                       # the next run finds every wire at rest
+            for device in range(4):
+                self.chip.wire(pin, device).release()
+        await delay(5 * US)
 
     async def attach(self, names):
         for name in names:

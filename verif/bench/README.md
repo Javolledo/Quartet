@@ -51,7 +51,7 @@ async def send_zero(dut):
 - The chip defaults to 60 MHz. Set `hz`, `ppm`, `host_hz` or `clusters` in the constructor. Each word of the host takes 2 us at the default
   `host_hz` of 8 MHz, also on the model, where `host_hz=None` is a host without delay.
   Model-only `aperture_ps=100, seed=7` lets samples within 100 ps of an edge move by one clock.
-- `QUARTET_SEED=7` fills the memories of the model with random words, as at power-up. No program may count on zeros.
+- The memories of the model start with random words, as at power-up. `QUARTET_SEED=7` gives others, 0 gives zeros.
 - Await `read(cluster, address)`, `read(cluster, address, count)`, `write(cluster, address, word_or_list)`,
   `stop(thread)`, `start(thread)` and `wait_irq(timeout_ns)` on the chip. For replacement, copy the board,
   drop and add threads, then call `load` again. Other tasks may use the chip meanwhile; `longest=16` cuts the

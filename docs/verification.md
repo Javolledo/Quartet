@@ -104,6 +104,7 @@ All of them are corrected, and the SPI sensor became fast enough for nine more r
 
 **An assumption that hid mistakes.** At first a transfer of the host took 7 clocks on the model. On the wire it takes 360 at 8 MHz. Every test passed. With the true time seven of them failed: two promised more Ethernet
 frames per second than the host can fetch, and the others needed a host that answers at once. The model now takes the same time as the pins, and one test measures it.
+The memories of the model were empty at the start, too. On a chip they hold anything: with random words, the USB keyboard gave a wrong answer to one request. Now they always start with random words.
 
 **The first hour with a real chip.** The [self-test](../sw/demo_board) for the demo board runs here first: on the model and on the RTL, with one and with two clusters, and under MicroPython. To know that it would find
 a fault, eight are planted between it and the chip, such as two crossed address lines, a thread that never runs or one wrong bit in an eFPGA. Each one fails the stages that it should, and no other. In the eFPGA it goes bit by bit: each of the 609 configuration bits stuck at 0 or at 1 is noticed.

@@ -39,7 +39,7 @@ class Model:
         self.handle = lib.q_create(chip.clusters, chip.luts, chip.cfg_words)
         if not self.handle:
             raise ValueError("invalid chip size")
-        if seed := int(os.getenv("QUARTET_SEED", 0)):
+        if seed := int(os.getenv("QUARTET_SEED", 1)):
             lib.q_scramble(self.handle, seed)
         self.contexts = []
         self.engine = lib.engine_new(self.handle)

@@ -147,7 +147,7 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui
         ((0x0500, ANY, 0), at["set_address"]),
         ((0x0900, 0, 0), at["set_config"]), ((0x0900, 1, 0), at["set_config"]), ((0x0880, 0, 0), at["CONFIG"] | one),
         ((0x0080, 0, 0), power | two), ((0x0082, 0, 0), zero | two)]
-    answer = {"zero": zero, **at}
+    answer = {**at, "zero": zero}                                         # last: the program also has a label `zero`
     last = [(key, answer[where] | size) for key, where, size in CONFIGURED]
     assert len(fixed) == N_FIXED - len(CONFIGURED)
     for i, (key, reply) in enumerate(fixed + sorted(answers.items()) + last):

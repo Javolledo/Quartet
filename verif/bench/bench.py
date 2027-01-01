@@ -162,8 +162,11 @@ class Chip:
             if not task.done():
                 task.cancel()
                 await Timer(1, "ps")
-        if not self.hardware:
+        if self.hardware:                   # the chip lets go of the wires
+            self.dut.rst_n.value = 0
+        else:
             self.transport.close()
+            self.dut.result.value = 0
 
     def describe(self):
         lines = [f"at {ps()/1000:.3f} ns, clock {self.clock}"]

@@ -31,18 +31,38 @@ jobs:
         run: python verif/recovery/recovery.py && python verif/recovery/recovery.py --broken
       - name: RTL against the model, one minute
         run: verif/lockstep/run.sh 1
-      - name: The self-test notices every planted error of the eFPGA
+
+  selftest:
+    name: The self-test notices every planted error of the eFPGA
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          version: '2026-12-31'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Python packages
+        run: python -m venv .venv && .venv/bin/pip install -r test/requirements.txt
+      - name: 20,201 errors
         run: .venv/bin/python -B sw/demo_board/tests/cover.py -j 4
 
   protocols:
     name: Protocols
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        chip: [model, rtl]
-        half: [0, 1]
+      matrix:                                       # part of parts
+        include:
+          - {chip: model, part: 0, parts: 2}
+          - {chip: model, part: 1, parts: 2}
+          - {chip: rtl, part: 0, parts: 4}
+          - {chip: rtl, part: 1, parts: 4}
+          - {chip: rtl, part: 2, parts: 4}
+          - {chip: rtl, part: 3, parts: 4}
     steps:
       - uses: actions/checkout@v7
       - uses: YosysHQ/setup-oss-cad-suite@v4
@@ -60,5 +80,5 @@ jobs:
           QUARTET_SEED: ${{ github.run_number }}
         run: |
           all=(examples/*/protocol.py sw/demo_board/tests/protocol.py); folders=()
-          for i in "${!all[@]}"; do [ $((i % 2)) = ${{ matrix.half }} ] && folders+=("$(dirname "${all[i]}")"); done
+          for i in "${!all[@]}"; do [ $((i % ${{ matrix.parts }})) = ${{ matrix.part }} ] && folders+=("$(dirname "${all[i]}")"); done
           .venv/bin/python -B verif/bench/run.py -j 2 "${folders[@]}"
