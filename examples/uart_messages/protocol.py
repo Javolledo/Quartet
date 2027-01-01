@@ -25,6 +25,7 @@ TX, RX = "uio0", "ui3"
 HZ = 60_000_000
 LATE = 120          # clocks: a silence of the limit plus this cuts up to 1 Mbaud, one of the limit never does
 LATE_SENDING = 220  # the same while the thread also sends
+MARKED = 750        # clocks: a silence of `pause` plus this marks, one of `pause` never does
 
 
 # ---------------------------------------------------------------------------
@@ -45,11 +46,12 @@ def cut(stream, rules, bit_ns):
     """stream: (byte, start of its start bit in ns, wrong parity, no stop bit). rules: the settings.
 
     Returns (messages, bytes thrown away, whether a message is still open). A message is
-    (data, reason, framing, parity, bad length, bad CRC)."""
+    (data, reason, framing, parity, bad length, bad CRC, paused)."""
     data_bits = rules.get("data_bits", 8)
     frame_ns = (1 + data_bits + (rules.get("parity", "none") != "none") + rules.get("stop_bits", 1)) * bit_ns
     start, end = rules.get("start") or b"", rules.get("end") or b""
     length, timeout, maximum = rules.get("length"), rules.get("timeout"), rules.get("maximum", 256)
+    pause, paused = rules.get("pause"), False
     field = length if isinstance(length, dict) else None
 
     messages, dropped, hunted = [], 0, []
@@ -59,7 +61,7 @@ def cut(stream, rules, bit_ns):
         nonlocal body
         crc = bool(rules.get("crc")) and (len(body) < 2 or modbus_crc(body) != 0)
         messages.append((start + bytes(body), reason, any(f for _, f in errors), any(p for p, _ in errors),
-                         bad_length, crc))
+                         bad_length, crc, paused))
         body = None
 
     for byte, at_ns, parity, framing in stream:
@@ -68,6 +70,9 @@ def cut(stream, rules, bit_ns):
             hunted = []                          # a silence breaks a start, too
             if body is not None:
                 close("timeout")
+        silent = pause is not None and last_end is not None and at_ns - last_end > pause * bit_ns
+        if body is not None and silent:
+            paused = True                        # only inside an open message
         last_end = at_ns + frame_ns
         if body is None:
             if start:
@@ -78,10 +83,10 @@ def cut(stream, rules, bit_ns):
                     continue
                 dropped -= len(start)
                 errors, hunted = [(p, f) for _, p, f in found], []
-                body, bad_length = [], False
+                body, bad_length, paused = [], False, False
                 target = length if isinstance(length, int) else None
                 continue
-            body, errors, bad_length = [], [], False
+            body, errors, bad_length, paused = [], [], False, False
             target = length if isinstance(length, int) else None
         body.append(byte)
         errors.append((parity, framing))
@@ -107,7 +112,8 @@ def cut(stream, rules, bit_ns):
 
 def got(message):
     """A Message of the library as the oracle writes it."""
-    return (message.data, message.reason, message.framing, message.parity, message.bad_length, message.bad_crc)
+    return (message.data, message.reason, message.framing, message.parity, message.bad_length, message.bad_crc,
+            message.paused)
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +260,7 @@ async def one_interrupt_per_message(dut):
 # ---------------------------------------------------------------------------
 # Random rules and random streams against the oracle
 # ---------------------------------------------------------------------------
-def random_rules(rng, baud):
+def random_rules(rng, extra, baud):
     s = dict(baud=baud, data_bits=rng.choice((7, 8, 8, 8)), parity=rng.choice(lib.PARITIES),
              stop_bits=rng.choice((1, 1, 2)))
     top = (1 << s["data_bits"]) - 1
@@ -278,10 +284,16 @@ def random_rules(rng, baud):
         s["timeout"] = rng.choice((4, 5, 11, 16.5, 22, 38.5))
     if s["data_bits"] == 8 and rng.random() < 0.25:
         s["crc"] = True
+    if s.get("timeout"):
+        bit = HZ / baud
+        frame = 1 + s["data_bits"] + (s["parity"] != "none") + s["stop_bits"]
+        room = s["timeout"] - frame - (512 + lib.PAUSE_SLACK) / bit - 1        # bit times left for a pause
+        if room > 1 and extra.random() < 0.7:
+            s["pause"] = extra.uniform(1, room)
     return s
 
 
-def random_items(rng, s, count):
+def random_items(rng, extra, s, count):
     """Bytes with silences. Starts and ends, whole and cut short, length fields that fit and that do not, silences
     just under and just over the limit, and bytes with errors."""
     top = (1 << s.get("data_bits", 8)) - 1
@@ -315,6 +327,12 @@ def random_items(rng, s, count):
                 near = rng.choice((8, 30, 120)) / bit       # clocks: how far from the limit
                 over = limit + LATE / bit + near
                 silence = rng.choice((limit - near, over, over, rng.uniform(0, limit - near), 2 * limit + 3))
+                pause = s.get("pause")
+                if pause:                                   # around the limit of the mark, too
+                    marked = pause + MARKED / bit
+                    silence = extra.choice((silence, pause - near, marked + near))
+                    if pause < silence < marked:
+                        silence = marked
             else:
                 silence = rng.uniform(0, 30)
             if wrong == "framing" and silence >= 1:     # the device adds a low bit: the line is busy that long
@@ -341,19 +359,19 @@ def closed(bench, items):
 
 
 async def random_part(dut, part, streams, bauds=(250_000, 500_000, 1_000_000)):
-    rng = random.Random(1000 + part)
+    rng, extra = random.Random(1000 + part), random.Random(2000 + part)     # extra: what came later, the pause
     async with Chip(dut, routes()) as chip:
         bench = Bench(chip, baud=bauds[0])
         await bench.load()
         cut_by = {}
         for _ in range(streams):
-            rules = random_rules(rng, rng.choice(bauds))
+            rules = random_rules(rng, extra, rng.choice(bauds))
             # all the rules, and the line settings, change while the thread runs
             await bench.host("configure", **rules)
             bench.settings = rules
             bench.use(rules)
             await delay(3 * bench.bit_ns + 5_000)
-            items = closed(bench, random_items(rng, rules, rng.randint(6, 28)))
+            items = closed(bench, random_items(rng, extra, rules, rng.randint(6, 28)))
             for message in await bench.compare(items):
                 cut_by[message[1]] = cut_by.get(message[1], 0) + 1
         chip.report.clean()
@@ -534,24 +552,118 @@ async def silence_breaks_start(dut):
         assert [m[0] for m in want] == [b"\xAA\x55\x03"], want
 
 
+def good(messages):
+    """What a Modbus station may act on."""
+    return [m.data for m in messages if not (m.bad_crc or m.framing or m.parity or m.lost or m.paused)]
+
+
 @cocotb.test()
 async def modbus_times(dut):
-    """V1.02: 1.5 and 3.5 characters of 11 bits; above 19,200 baud 750 us and 1.75 ms. A frame with more than 1.5
-    characters of silence inside does not come as a good message."""
+    """V1.02: 1.5 and 3.5 characters of 11 bits; above 19,200 baud 750 us and 1.75 ms. A silence over the first
+    inside a frame makes it bad, and the second ends it."""
     for baud in (1_200, 9_600, 19_200, 38_400, 115_200, 1_000_000):
         preset = lib.modbus_rtu(baud)
-        want = (750e-6, 1.75e-3) if baud > 19_200 else (1.5 * 11 / baud, 3.5 * 11 / baud)
-        times = (preset["timeout"] / baud, preset["gap"] / baud)
-        assert all(abs(a - b) < 1e-9 for a, b in zip(times, want)), (baud, times, want)
+        t15, t35 = (750e-6, 1.75e-3) if baud > 19_200 else (1.5 * 11 / baud, 3.5 * 11 / baud)
+        assert abs(preset["pause"] / baud - t15) < 1e-9 and abs(preset["gap"] / baud - t35) < 1e-9, preset
+        assert 0 < t35 - preset["timeout"] / baud <= max(1 / baud, 4e-6) + 1e-9, preset
     assert lib.modbus_rtu(9_600, "none")["stop_bits"] == 2
+    frame = with_crc(b"\x01\x03\x00\x00\x00\x02")
     async with Chip(dut, routes()) as chip:
         bench = Bench(chip, **lib.modbus_rtu(19_200))
         await bench.load()
-        frame = with_crc(b"\x01\x03\x00\x00\x00\x02")
-        want = await bench.compare(plain(frame[:4]) + plain(frame[4:], 18))
-        assert len(want) == 2 and all(m[5] for m in want), want
-        want = await bench.compare(plain(frame[:4]) + plain(frame[4:], 15))
-        assert [(m[0], m[5]) for m in want] == [(frame, False)], want
+        for silence, paused in ((16.4, False), (17, True), (30, True)):
+            want = await bench.compare(plain(frame[:4]) + plain(frame[4:], silence))
+            assert [(m[0], m[6]) for m in want] == [(frame, paused)], (silence, want)
+        want = await bench.compare(plain(frame[:4]) + plain(frame[4:], 38.5))       # a sender that leaves just 3.5
+        assert [m[0] for m in want] == [frame[:4], frame[4:]], want
+
+
+@cocotb.test()
+async def modbus_frame_end(dut):
+    """A frame is not given before 3.5 characters of silence: a host that answers must find the line free."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, **lib.modbus_rtu(19_200))
+        await bench.load()
+        frame = with_crc(b"\x01\x03\x00\x00\x00\x01")
+        await bench.send(plain(frame))
+        await delay(30 * bench.bit_ns)
+        early = await bench.host("receive")
+        assert not early, early
+        await delay(15 * bench.bit_ns)
+        assert good(await bench.host("receive")) == [frame]
+
+
+@cocotb.test()
+async def modbus_short_separator(dut):
+    """Two frames 1 ms apart at 115,200 baud: more than 750 us and less than 1.75 ms. Neither is good."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, **lib.modbus_rtu(115_200))
+        await bench.load()
+        frame = with_crc(b"\x01\x03\x00\x00\x00\x01")
+        await bench.send(plain(frame))
+        await delay(1e6)
+        await bench.send(plain(frame))
+        await delay(3e6)
+        got_now = await bench.host("receive")
+        assert got_now and not good(got_now), got_now
+
+
+@cocotb.test()
+@cocotb.parametrize((("baud", "timeout", "pause"), [(1_000_000, 38.5, 11), (115_200, 38.5, 16.5), (3_000_000, 77, 20)]))
+async def pause_limit(dut, baud, timeout, pause):
+    """A silence of `pause` never marks, one MARKED clocks longer does, whatever the thread is doing: also while it
+    counts the ticks of the silence."""
+    rng = random.Random(baud)
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=baud, timeout=timeout, pause=pause)
+        await bench.load()
+        over = pause + MARKED / (HZ / baud)
+        for i in range(12):
+            await delay(rng.uniform(0, 20_000))
+            silence, paused = (pause - 8 / (HZ / baud), False) if i % 2 else (over, True)
+            want = await bench.compare([(1, 0), (2, 0), (3, silence), (4, 0)])
+            assert [(m[0], m[6]) for m in want] == [(b"\x01\x02\x03\x04", paused)], (i, want)
+
+
+@cocotb.test()
+async def pause_stays_in_its_message(dut):
+    """The mark goes with its message only: not into the next one, however the first one ended, and nothing of it
+    shows as a parity error. Silences before a message and between start bytes do not mark."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=1_000_000, parity="odd", start=b"\xAA\x55", end=b"\n", timeout=38.5, pause=11)
+        await bench.load()
+        head = plain(b"\xAA\x55", 60)
+        for items, paused in ((head + [(1, 0), (2, 25), (10, 0)], [True]),          # ends by a byte
+                              (head + [(3, 0), (10, 0)], [False]),
+                              (head + [(1, 0), (2, 25)] + head + [(3, 0)], [True, False]),   # ends by the silence
+                              (head + [(4, 0)] + plain(b"\xAA\x55", 50) + [(5, 0), (10, 0)], [False, False]),
+                              ([(0xAA, 60), (0x55, 25), (6, 0), (7, 0), (10, 0)], [False]),
+                              ([(0xAA, 60), (0x55, 25), (6, 25), (10, 0)], [True])):
+            want = await bench.compare(items)
+            assert [m[6] for m in want] == paused, (items, want)
+        rules = dict(baud=1_000_000, parity="odd", length=3, timeout=38.5, pause=11)   # no start bytes
+        await bench.host("configure", **rules)
+        bench.settings = rules
+        for items, paused in (([(1, 60), (2, 25), (3, 0), (4, 0), (5, 0), (6, 0)], [True, False]),
+                              ([(1, 60), (2, 0), (3, 0), (4, 25), (5, 0), (6, 0)], [False, False])):
+            want = await bench.compare(items)
+            assert [m[6] for m in want] == paused, (items, want)
+
+
+@cocotb.test(skip=model_only)
+async def pause_while_sending(dut):
+    """The limit of the mark while a long message leaves."""
+    rng = random.Random(9)
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=1_000_000, timeout=38.5, pause=11)
+        await bench.load()
+        for i in range(40):
+            await bench.host("send", bytes(200))
+            await delay(rng.uniform(0, 100_000))
+            silence, paused = (11 - 8 / 60, False) if i % 2 else (11 + (MARKED + LATE_SENDING - LATE) / 60, True)
+            want = await bench.compare([(1, 0), (2, 0), (3, silence), (4, 0)])
+            assert [(m[0], m[6]) for m in want] == [(b"\x01\x02\x03\x04", paused)], (i, want)
+            await bench.host("flush")
 
 
 # ---------------------------------------------------------------------------

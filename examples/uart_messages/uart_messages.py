@@ -8,6 +8,8 @@ message, which ends with the first that happens:
     length    None, a number of bytes, or a field: dict(at=2, size=1, order="big", add=3). at counts from the first
               byte of the message, size is 1 or 2, and the length of the message is the field plus add.
     timeout   None, or bit times of silence after a stop bit. At high rates it has a smallest value, see bank()
+    pause     None, or bit times of silence, less than timeout. A longer one before a byte of the message does not end
+              it: the message says paused. At least one character and 10 us under timeout, see bank()
     maximum   bytes
 
 and crc (the last two bytes are the CRC of Modbus) and gap (bit times of silence after a message that is sent).
@@ -23,16 +25,17 @@ HERE = Path(__file__).parent
 FABRIC = HERE.parent / "uart" / "uart.v"
 
 LINE = dict(baud=115_200, data_bits=8, parity="none", stop_bits=1)
-RULES = dict(start=b"", end=b"", length=None, timeout=None, maximum=256, crc=False, gap=0)
+RULES = dict(start=b"", end=b"", length=None, timeout=None, pause=None, maximum=256, crc=False, gap=0)
 
 # Presets.
 def modbus_rtu(baud=19_200, parity="even"):
-    """Modbus RTU, serial line specification V1.02. A character has 11 bits. A frame ends after more than 1.5
-    characters of silence, so one with such a silence inside comes as two messages with bad_crc. A sender leaves
+    """Modbus RTU, serial line specification V1.02. A character has 11 bits. A frame ends after 3.5 characters of
+    silence, and a silence of more than 1.5 characters inside makes it bad: the message says paused. A sender leaves
     3.5 characters between frames. Above 19,200 baud both are times: 750 us and 1.75 ms."""
-    times = (750e-6, 1.75e-3) if baud > 19_200 else (16.5 / baud, 38.5 / baud)
-    return dict(baud=baud, parity=parity, stop_bits=2 if parity == "none" else 1, timeout=times[0] * baud,
-                gap=times[1] * baud, crc=True, maximum=256)
+    t15, t35 = (750e-6 * baud, 1.75e-3 * baud) if baud > 19_200 else (16.5, 38.5)       # bit times
+    # The frame ends a little early: a sender that leaves exactly 3.5 characters, with a fast clock, still is cut.
+    return dict(baud=baud, parity=parity, stop_bits=2 if parity == "none" else 1, pause=t15,
+                timeout=t35 - max(1, 4e-6 * baud), gap=t35, crc=True, maximum=256)
 
 
 TEXT_LINES = dict(end=b"\r\n", maximum=256)
@@ -52,19 +55,21 @@ RBASE, REND, RSIZE, UNITBIT, TICK_WORD = range(18, 23)
 QUEUE, QUEUE_SIZE = 64, 32
 BANKS, BANK_WORDS = (128, 192), 56
 (B_STOP, B_DATA, B_PAR, B_ODD, B_NSTART, B_SBIT, B_SERR, B_EBIT, B_FIXED, B_FEND, B_HMASK, B_LITTLE, B_VMIN, B_VMAX,
- B_ADD, B_MAX, B_FIRST, B_TICKS, B_BUSY) = range(19)
+ B_ADD, B_MAX, B_FIRST, B_TICKS, B_BUSY, B_PAUSE, B_ODD_PAUSED, B_ODD_PLAIN) = range(22)
 B_LOW, B_HIGH = 24, 40
 
 TICK = 512
 # Clocks from a received byte to the look at the line, less FIRST and the ticks: the instructions in between.
 OVERHEAD = 49
+# Clocks over `pause` before a silence may mark: when the thread is busy, it starts to count late.
+PAUSE_SLACK = 70
 # Fewest clocks from a byte to the look: before that, the thread may still be working on the byte and look late.
 QUIET_MIN = 300
 REASONS = {1: "end", 2: "length", 3: "timeout", 4: "maximum"}
-PARITY, FRAMING, LOST, BAD_LENGTH = 0x10, 0x20, 0x40, 0x80
+PARITY, FRAMING, LOST, BAD_LENGTH, PAUSED = 0x10, 0x20, 0x40, 0x80, 0x4000
 
 Port = namedtuple("Port", "thread unit cluster hz rx tx settings")
-Message = namedtuple("Message", "data reason framing parity lost bad_length bad_crc")
+Message = namedtuple("Message", "data reason framing parity lost bad_length bad_crc paused")
 
 
 def crc16(data):
@@ -107,6 +112,8 @@ def complete(settings):
         raise ValueError("a fixed length is more than the start bytes and maximum at most")
     if s["timeout"] is not None and s["timeout"] <= 0:
         raise ValueError("timeout is more than 0, or None")
+    if s["pause"] is not None and (s["timeout"] is None or not 0 < s["pause"] < s["timeout"]):
+        raise ValueError("pause is more than 0 and less than timeout, or None")
     if s["gap"] < 0:
         raise ValueError("gap is not negative")
     return s
@@ -146,7 +153,8 @@ def bank(s, hz):
     words[B_STOP] = 1 << (line.received - 1)
     words[B_DATA] = (1 << s["data_bits"]) - 1
     words[B_PAR] = (1 << (s["data_bits"] + 1)) - 1 if parity else 0
-    words[B_ODD] = int(s["parity"] == "odd")
+    words[B_ODD] = words[B_ODD_PLAIN] = int(s["parity"] == "odd")
+    words[B_ODD_PAUSED] = words[B_ODD] | 0x400
     first, last = s["start"], s["end"]
     words[B_NSTART] = len(first)
     words[B_SBIT] = 1 << len(first) >> 1
@@ -174,9 +182,19 @@ def bank(s, hz):
             least = math.ceil(10 * (QUIET_MIN + OVERHEAD - (s["stop_bits"] + 1) * line.bit) / line.bit) / 10
             raise ValueError("at this rate the timeout is %.1f bit times or more" % least)
         ticks = (clocks - 1) // TICK
-        if ticks > 0xFFFF:
+        if ticks >= 0xFFFF:
             raise ValueError("the timeout is too long")
-        words[B_FIRST], words[B_TICKS], words[B_BUSY] = clocks - ticks * TICK, ticks, 0x0F08
+        first_clocks = clocks - ticks * TICK
+        words[B_FIRST], words[B_TICKS], words[B_BUSY] = first_clocks, ticks + 1, 0x0F08
+        if s["pause"] is not None:
+            # From byte to byte there is the silence and one character. The silence marks from the first deadline on
+            # that is later than that: deadline i is at FIRST + i * TICK, and at it the count comes to ticks - i.
+            longest = round(s["pause"] * hz / s["baud"]) + line.bits * line.bit + PAUSE_SLACK
+            deadline = max(0, -(-(longest - first_clocks) // TICK))
+            if deadline >= ticks:
+                raise ValueError("pause is one character and %d us under timeout, or more"
+                                 % math.ceil((TICK + PAUSE_SLACK) * 1e6 / hz))
+            words[B_PAUSE] = ticks - deadline
     for nibble in range(16):
         for table, shift in ((B_LOW, 0), (B_HIGH, 4)):
             words[table + nibble] = (sum(1 << i for i, b in enumerate(first) if b >> shift & 15 == nibble)
@@ -333,7 +351,7 @@ class Messages:
             self.link.write(self.port.cluster, isa.sys_address("ERR2"), isa.ERR2_OVERRUN << self.port.unit)
         bad_crc = s["crc"] and (len(body) < 2 or crc16(body) != 0)
         return Message(s["start"] + body, REASONS[flags & 7], bool(flags & FRAMING), bool(flags & PARITY),
-                       bool(flags & LOST), bool(flags & BAD_LENGTH), bool(bad_crc))
+                       bool(flags & LOST), bool(flags & BAD_LENGTH), bool(bad_crc), bool(flags & PAUSED))
 
     def dropped(self):
         """Bytes thrown away while looking for the start bytes, since the load. 16 bits."""

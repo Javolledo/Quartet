@@ -7,6 +7,9 @@
 ; Silence: every byte sets the deadline. When it ends and no later byte has started, the message ends, or the start
 ; bytes found so far are forgotten. A deadline reaches 32767 clocks, so the silence is FIRST clocks and then TICKS
 ; more ticks. A look that is due while a byte is still being worked on comes late: see QUIET_MIN in the host code.
+; A shorter silence only marks the message. When the ticks left come to that point and a message is open, the thread
+; writes the word B_ODD with one more bit. The parity of each byte is xor'ed with that word, so a byte that comes
+; after it carries PAUSED at no cost for the bytes. The end of a message puts the word back.
 
 ; words of the page
 .equ WANT, 0            ; host: bank to use
@@ -39,7 +42,7 @@
 .equ B_STOP, 0          ; the stop bit in a received word
 .equ B_DATA, 1          ; the data bits
 .equ B_PAR, 2           ; data and parity bits, 0 without parity
-.equ B_ODD, 3
+.equ B_ODD, 3           ; 1 with odd parity. The thread writes it: see B_ODD_PAUSED
 .equ B_NSTART, 4        ; start bytes
 .equ B_SBIT, 5          ; bit of the match state that says they are all there
 .equ B_SERR, 6          ; part of HISTORY that belongs to them
@@ -55,6 +58,9 @@
 .equ B_FIRST, 16        ; clocks of the first part of the silence, 0 without timeout
 .equ B_TICKS, 17
 .equ B_BUSY, 18         ; STAT bits that say that a byte is coming; without timeout, bits that are never all 0
+.equ B_PAUSE, 19        ; ticks left at which a silence marks the open message, 0: never
+.equ B_ODD_PAUSED, 20   ; B_ODD and bit 10, which comes out of the parity as PAUSED
+.equ B_ODD_PLAIN, 21    ; B_ODD as the host wrote it
 .equ B_LOW, 24          ; 16 words by low nibble of a byte: bit i start byte i fits, bit 4+i end byte i fits
 .equ B_HIGH, 40         ; the same by high nibble
 
@@ -68,6 +74,8 @@
 .equ FRAMING, 0x20
 .equ LOST, 0x40
 .equ BAD_LENGTH, 0x80
+; PAUSED, 0x4000: a silence over `pause` before one of its bytes. The bit leaves HISTORY before it can be taken for
+; an error of another byte.
 
 ; r0 match state of the start or end bytes, r1 byte, r4 write pointer of the ring, r5 bank, r6 length of the open
 ; message (0 none), r7 flags found by waite, and return address
@@ -77,8 +85,7 @@
         ld r4, [RBASE]
         ldi r6, 0
         ldi r0, 0
-        ld r2, [TICK]
-        sync r2
+        sync r6                 ; due at once: the ticks start
 
 loop:   waite LU.RXF | LU.TXE, to, get
         tsti r7, 0x22           ; RXF, of this unit or of the other one
@@ -96,7 +103,7 @@ loop:   waite LU.RXF | LU.TXE, to, get
         ld r3, [r5+B_ODD]
         xor r2, r3              ; 1: wrong parity
         ror4 r2, r2
-        swap r2, r2             ; 1 is now PARITY
+        swap r2, r2             ; 1 is now PARITY, and bit 10 is PAUSED
         ld r3, [r5+B_STOP]
         and r3, r1
         bnz stopped
@@ -143,22 +150,9 @@ stored: ld r3, [r5+B_EBIT]
         jmp finish
 no_end: ld r3, [r5+B_FEND]
         cmp r6, r3
-        bz field
-length: ld r3, [TARGET]
-        cmp r6, r3
-        bnz no_len
-        ldi r3, BY_LENGTH
-        jmp finish
-no_len: ld r3, [r5+B_MAX]
-        cmp r6, r3
-        bnz grows
-        ldi r3, BY_MAXIMUM
-        jmp finish
-grows:  st r1, [PREV]
-        jmp after
-
-; ---- the length field is complete
-field:  ld r3, [PREV]
+        bnz length
+; the length field is complete
+        ld r3, [PREV]
         ld r2, [r5+B_HMASK]
         and r3, r2
         swap r3, r3
@@ -176,7 +170,18 @@ value:  ld r2, [r5+B_VMIN]
         ld r2, [r5+B_ADD]
         add r3, r2
         st r3, [TARGET]
-        jmp length
+length: ld r3, [TARGET]
+        cmp r6, r3
+        bnz no_len
+        ldi r3, BY_LENGTH
+        jmp finish
+no_len: ld r3, [r5+B_MAX]
+        cmp r6, r3
+        bnz grows
+        ldi r3, BY_MAXIMUM
+        jmp finish
+grows:  st r1, [PREV]
+        jmp after
 bad_len:
         ld r2, [ERRS]
         ldi r3, BAD_LENGTH
@@ -253,6 +258,19 @@ opened: st r3, [ROOM]
         ldi r0, 0
         jr r7
 
+; ---- the silence of the limit has passed
+silent: mov r3, r6
+        or r3, r0
+        bz tick                 ; no message open and no start on its way
+        ld r3, LU.STAT
+        ld r2, [r5+B_BUSY]
+        and r3, r2
+        bnz tick                ; a byte started in time
+        ldi r0, 0               ; the silence breaks a start, too
+        cmpi r6, 0
+        bz tick
+        ldi r3, BY_TIMEOUT      ; and on into finish
+
 ; ---- the message ends, r3 says why
 finish: ld r2, [ERRS]
         or r2, r3
@@ -293,36 +311,32 @@ missed: ld r3, [MISSED]
         addi r3, 1
         st r3, [MISSED]
 closed: notify 1
+        ld r2, [r5+B_ODD_PLAIN]
+        st r2, [r5+B_ODD]       ; no pause in the next one
         ldi r6, 0
         ldi r0, 0
-        jmp after
+        jmp between             ; no message is open
 
 ; ---- no byte: the deadline, or only the transmit buffer
 quiet:  bndue after
         ld r2, [LEFT]
-        cmpi r2, 0
-        bz silent
         addi r2, -1
+        bz silent               ; and LEFT stays 1
         st r2, [LEFT]
-        jmp tick
-silent: mov r3, r6
-        or r3, r0
-        bz tick                 ; no message open and no start on its way
-        ld r3, LU.STAT
-        ld r2, [r5+B_BUSY]
-        and r3, r2
-        bnz tick                ; a byte started in time
-        ldi r0, 0               ; the silence breaks a start, too
+        ld r3, [r5+B_PAUSE]
+        cmp r2, r3
+        bnz tick
         cmpi r6, 0
         bz tick
-        ldi r3, BY_TIMEOUT
-        jmp finish
+        ld r2, [r5+B_ODD_PAUSED]
+        st r2, [r5+B_ODD]
 tick:   ld r2, [TICK]
         waitt r2                ; it is due: this only moves the deadline on
 
 ; ---- between bytes: a change of rules, then the transmitter
 after:  cmpi r6, 0
         bnz transmit
+between:
         ld r2, [WANT]
         cmp r2, r5
         bz transmit
