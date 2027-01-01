@@ -4,7 +4,7 @@ The tests run at 60 MHz, as written. Another period is made by scaling every num
 the chip at that period, with every time of the test (devices, host, serial rates) scaled the same way.
 
   python verif/gates/cases.py --layout DIR                        every case, the three corners
-  python verif/gates/cases.py --layout DIR --full                 the examples also at their fastest and slowest rates
+  python verif/gates/cases.py --layout DIR --full                 spi, spi_target, jtag and swd also at their fastest and slowest rates
   python verif/gates/cases.py --layout DIR --case stress --corner slow --period 18
 """
 import hashlib
@@ -22,11 +22,22 @@ from netgraph import Netlist
 HZ = 60e6
 PERIOD = 1e9 / HZ
 # The other tests of the examples exercise the handling of a bad neighbour, the same logic at the same rates.
-EXAMPLE = "test_complete_use$"
+EXAMPLE = "test_complete_use$"        # the four with --full; the other examples run one test of normal use
 FULL = "test_(complete_use|limits|negative_control)$"
 CASES = {"spi": ("examples/spi", {"COCOTB_TEST_FILTER": EXAMPLE}),
          "spi_target": ("examples/spi_target", {"COCOTB_TEST_FILTER": EXAMPLE}),
          "jtag": ("examples/jtag", {"COCOTB_TEST_FILTER": EXAMPLE}),
+         "spi_flash": ("examples/spi_flash", {"COCOTB_TEST_FILTER": r"test_complete_use$"}),
+         "spi_tap": ("examples/spi_tap", {"COCOTB_TEST_FILTER": r"test_complete_use$"}),
+         "uart": ("examples/uart", {"COCOTB_TEST_FILTER": r"\.use/"}),
+         "i2c": ("examples/i2c", {"COCOTB_TEST_FILTER": r"\.use/"}),
+         "can": ("examples/can", {"COCOTB_TEST_FILTER": r"\.both_directions$"}),
+         "eth10": ("examples/eth10", {"COCOTB_TEST_FILTER": r"\.both_directions$"}),
+         "lin": ("examples/lin", {"COCOTB_TEST_FILTER": r"\.both_on_one_chip$"}),
+         "onewire": ("examples/onewire", {"COCOTB_TEST_FILTER": r"\.read_rom$"}),
+         "ps2": ("examples/ps2", {"COCOTB_TEST_FILTER": r"\.both_on_one_chip$"}),
+         "usb": ("examples/usb", {"COCOTB_TEST_FILTER": r"\.complete$"}),
+         "usb_full": ("examples/usb_full", {"COCOTB_TEST_FILTER": r"\.complete$"}),
          "swd": ("examples/swd", {"COCOTB_TEST_FILTER": EXAMPLE}),
          "reload0": ("test/reload", {"UNIT": "0"}),
          "reload1": ("test/reload", {"UNIT": "1"}),
@@ -102,7 +113,7 @@ def main():
     need("vsim")
     if args.full:
         for _, env in CASES.values():
-            if "COCOTB_TEST_FILTER" in env:
+            if env.get("COCOTB_TEST_FILTER") == EXAMPLE:
                 env["COCOTB_TEST_FILTER"] = FULL
     layout = gate.Layout(args.layout)
     off = gate.sync_list(layout.netlist)

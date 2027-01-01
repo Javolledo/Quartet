@@ -62,5 +62,5 @@ What it does not say:
 - Nothing between these ports and the package pins: it is not in the SDF.
 - SRAM clock period and low width are not checked, and an SRAM violation does not corrupt data.
 - Metastability: the synchronisers have no checks and no random delay.
-- Only the examples `spi`, `spi_target`, `jtag` and `swd` run here.
+- Beyond `spi`, `spi_target`, `jtag` and `swd`, each example ran one test of normal use, in the slow corner.
 - Icarus and Questa differ before the first clock edge (test bench order).
