@@ -67,6 +67,8 @@ ERRORS = {
                "restart=[%s]",
     "no_chip": "no answer from the chip: ID reads 0x%04X instead of 0x%04X",
     "too_few_clusters": "the chip has %d cluster(s) and the board needs %d",
+    "two_loads": "somebody else wrote SUM during the load, so a lost word could go unnoticed; one load at a time; the "
+                 "replaced threads stay stopped",
     "load_failed": "the load failed: SUM is 0x%04X instead of 0x%04X, HERR is %d; the replaced threads stay "
                    "stopped",
     "start_failed": "RUN of cluster %d reads 0x%X instead of 0x%X after the start",
@@ -184,14 +186,16 @@ class Plan:
         running = self.running if running is None else running
         return running[cluster] & ~self._stop[cluster] & 0xF
 
-    def load(self, running=None):
-        """Writes up to the start: everything that SUM checks."""
+    def load(self, running=None, longest=None):
+        """Writes up to the start: everything that SUM checks. longest: words of a write, the long ones are cut."""
+        longest = isa.ADDR_END if longest is None else _number(longest, 1, isa.ADDR_END, "longest")
         writes = [Write(isa.CHIP, isa.CHIP_HERR, [1], "clear HERR"),
                   Write(isa.CHIP, isa.CHIP_SUM, [0], "SUM = 0")]
         for c in range(self.n_cluster):
             if self._stop[c]:
                 writes.append(Write(c, isa.sys_address("RUN"), [self._run_value(c, running)], "stop"))
-        return writes + self._middle
+        return [Write(w.cluster, w.address + i, w.words[i:i + longest], w.what)
+                for w in writes + self._middle for i in range(0, len(w.words), longest)]
 
     def start(self, running=None):
         """Writes that start the new programs."""
@@ -206,15 +210,20 @@ class Plan:
         return sum(sum(write.words) for write in writes) & isa.WORD_MASK
 
     def sum_loaded(self, running=None):
-        """Value of SUM after load(), before the start. The first two writes clear HERR and SUM."""
+        """Value of SUM after load(), before the start, if nobody else writes: for a load that is kept in a file.
+
+        The first two writes clear HERR and SUM."""
         return self._sum(self.load(running)[2:])
 
     def sum(self, running=None):
         """Value of SUM after all the writes."""
         return self._sum(self.writes(running)[2:])
 
-    def apply(self, link):
-        """Loads through a quartet.link.Link, checks SUM and HERR, and only then starts the threads."""
+    def apply(self, link, longest=None):
+        """Loads through a quartet.link.Link, checks SUM and HERR, and only then starts the threads.
+
+        Other tasks may use the chip meanwhile, through this link or one with the same Sent, but not load.
+        longest: words of a write. Short ones let the other tasks in between."""
         chip_id = link.read_word(isa.CHIP, isa.CHIP_ID)
         if chip_id != isa.ID_VALUE:
             _fail("no_chip", chip_id, isa.ID_VALUE)
@@ -222,12 +231,15 @@ class Plan:
         if clusters < self.n_cluster:
             _fail("too_few_clusters", clusters, self.n_cluster)
         running = [link.read_word(c, isa.sys_address("RUN")) & 0xF for c in range(self.n_cluster)]
-        for write in self.load(running):
+        restarts = link.sent.restarts
+        for write in self.load(running, longest):
             link.write(write.cluster, write.address, write.words)
-        total = link.read_word(isa.CHIP, isa.CHIP_SUM)
+        total, expected = link.read_sum()
         herr = link.read_word(isa.CHIP, isa.CHIP_HERR)
-        if total != self.sum_loaded(running) or herr & 1:
-            _fail("load_failed", total, self.sum_loaded(running), herr)
+        if total != expected or herr & 1:
+            _fail("load_failed", total, expected, herr)
+        if link.sent.restarts != restarts + 1:
+            _fail("two_loads")
         for write in self.start(running):
             link.write(write.cluster, write.address, write.words)
             value = link.read_word(write.cluster, write.address) & 0xF

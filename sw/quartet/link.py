@@ -61,15 +61,36 @@ def read_frame(cluster, address, count=1):
     return to_bytes([first] + [0] * (count + 1))
 
 
+class Sent:
+    """What SUM has to read: the words of all the writes since the last one to SUM, added up as the chip does.
+
+    There is one for each chip. If several tasks have a Link of their own to the same chip, all of them get the same Sent."""
+
+    def __init__(self):
+        self.sum = 0
+        self.restarts = 0           # how many times somebody has written SUM
+
+    def add(self, cluster, address, words):
+        if cluster == isa.CHIP and address <= isa.CHIP_SUM < address + len(words):
+            words = words[isa.CHIP_SUM - address:]      # SUM takes its own word and forgets the earlier ones
+            self.sum = 0
+            self.restarts += 1
+        self.sum = (self.sum + sum(words)) & isa.WORD_MASK
+
+
 class Link:
-    def __init__(self, transfer):
+    """The commands of one chip. Tasks that can interrupt each other need a lock around each call."""
+
+    def __init__(self, transfer, sent=None):
         self.transfer = transfer
+        self.sent = Sent() if sent is None else sent
 
     def write(self, cluster, address, words):
         """Writes one word, or a list of words at consecutive addresses."""
         if isinstance(words, int):
             words = [words]
         self.transfer(write_frame(cluster, address, words))
+        self.sent.add(cluster, address, words)
 
     def read(self, cluster, address, count=1):
         """List of count words from consecutive addresses."""
@@ -81,3 +102,8 @@ class Link:
 
     def read_word(self, cluster, address):
         return self.read(cluster, address)[0]
+
+    def read_sum(self):
+        """(SUM of the chip, what it has to be). They differ if a word was lost or changed on the way."""
+        value = self.read_word(isa.CHIP, isa.CHIP_SUM)
+        return value, self.sent.sum

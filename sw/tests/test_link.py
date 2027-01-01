@@ -3,7 +3,7 @@
 import pytest
 
 from quartet import link
-from quartet.link import Link, LinkError
+from quartet.link import Link, LinkError, Sent
 
 
 def test_command_word():
@@ -49,6 +49,42 @@ def test_through_the_fake_chip(chip):
     port.write(0, 0x3FE, [5, 6])
     assert port.read(0, 0x3FE, 2) == [5, 6]
     assert port.read_word(7, 0) == 0x5111
+
+
+def test_two_links_of_one_chip_share_the_count(chip):
+    sent = Sent()
+    one, two = Link(chip, sent), Link(chip, sent)
+    one.write(7, 0x002, 0)
+    one.write(0, 0x100, [0xFFFF, 5])
+    two.write(0, 0x200, 7)
+    assert one.read_sum() == two.read_sum() == (11, 11)
+    two.write(7, 0x002, 0x1234)                 # a write of SUM sets it, for both
+    one.write(0, 0x100, 1)
+    assert one.read_sum() == two.read_sum() == (0x1235, 0x1235)
+    chip.drop = (0, 0x101)
+    two.write(0, 0x100, [1, 2])
+    assert one.read_sum() == (0x1236, 0x1238)
+
+
+def test_links_with_a_count_of_their_own_do_not_agree_with_the_chip(chip):
+    one, two = Link(chip), Link(chip)
+    one.write(7, 0x002, 0)
+    two.write(0, 0x200, 7)
+    assert one.read_sum() == (7, 0)
+
+
+def test_the_count_of_a_write_that_goes_over_sum(chip):
+    port = Link(chip)
+    port.write(0, 0x100, 9)
+    port.write(7, 0x000, [1, 2, 3, 4])          # ID, SIZE, SUM = 3, HERR
+    assert port.read_sum() == (7, 7)
+
+
+def test_a_write_that_fails_does_not_count(chip):
+    port = Link(chip)
+    with pytest.raises(LinkError):
+        port.write(0, 0, [1, 0x10000])
+    assert port.read_sum() == (0, 0)
 
 
 @pytest.mark.parametrize("call", [

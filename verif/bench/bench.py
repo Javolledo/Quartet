@@ -91,6 +91,7 @@ class Chip:
         self.log = deque(maxlen=16)
         self.tasks, self.source = [], {}
         self.lock = Lock()
+        self.sent = link.Sent()         # of every task that writes
         self.start_ps = ps()
         self.report = Rules(self)
         self.board = None
@@ -188,13 +189,15 @@ class Chip:
         return values[0] if count is None else values
 
     async def write(self, cluster, address, data):
-        await self._frame(link.write_frame(cluster, address, [data] if isinstance(data, int) else data))
+        words = [data] if isinstance(data, int) else list(data)
+        await self._frame(link.write_frame(cluster, address, words))
+        self.sent.add(cluster, address, words)
 
     async def host(self, function, *args):
         """Runs blocking code of the host computer, the same as with the real chip: function(link, *args).
 
         Its reads and writes take simulated time. Between them the simulation stands still, so waiting means reading."""
-        return await bridge(function)(link.Link(resume(self._bytes)), *args)
+        return await bridge(function)(link.Link(resume(self._bytes), self.sent), *args)
 
     async def _bytes(self, frame):
         """The transport of quartet.link: as many bytes back as it sends. What it does not mean comes back as zeros."""
@@ -221,7 +224,7 @@ class Chip:
         reg = isa.sys_address("RUN")
         await self.write(cluster, reg, (await self.read(cluster, reg)) | (1 << thread))
 
-    async def load(self, board, sources=None, *, restart=()):
+    async def load(self, board, sources=None, *, restart=(), longest=None):
         """Async equivalent of Plan.apply. Subsequent loads use the previous board."""
         plan = board.plan(previous=self.board, restart=restart)
         if await self.read(isa.CHIP, isa.CHIP_ID) != isa.ID_VALUE:
@@ -229,12 +232,16 @@ class Chip:
         if (await self.read(isa.CHIP, isa.CHIP_SIZE) & 15) < board.n_cluster:
             raise AssertionError("too few clusters")
         running = [await self.read(c, isa.sys_address("RUN")) for c in range(board.n_cluster)]
-        for w in plan.load(running):
+        restarts = self.sent.restarts
+        for w in plan.load(running, longest):
             await self.write(w.cluster, w.address, w.words)
         total = await self.read(isa.CHIP, isa.CHIP_SUM)
+        expected = self.sent.sum
         herr = await self.read(isa.CHIP, isa.CHIP_HERR)
-        if total != plan.sum_loaded(running) or herr & 1:
-            raise AssertionError(f"SUM {total:04x} expected {plan.sum_loaded(running):04x}, HERR {herr}")
+        if total != expected or herr & 1:
+            raise AssertionError(f"SUM {total:04x} expected {expected:04x}, HERR {herr}")
+        if self.sent.restarts != restarts + 1:
+            raise AssertionError("another load wrote SUM meanwhile")
         for c, t in plan.replaced:
             for a in range(256):
                 self.source.pop((c, 256*t+a), None)

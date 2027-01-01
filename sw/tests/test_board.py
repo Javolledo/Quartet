@@ -6,7 +6,7 @@ from conftest import FakeChip
 from quartet import board as board_module
 from quartet.asm import assemble
 from quartet.board import ERRORS, WARNINGS, Board, BoardError, Write
-from quartet.link import Link
+from quartet.link import Link, Sent, to_bytes
 
 PING = assemble(".pin A, uo0\na: hi A\n signal PAIR0\n waite MAIL0\n lo A\n jmp a\n")
 PONG = assemble(".pin B, uo1\na: waite MAIL0\n hi B\n signal PAIR0\n jmp a\n")
@@ -312,6 +312,29 @@ def apply_with(**faults):
     pair().plan().apply(Link(chip))
 
 
+class Wire:
+    """The way to the chip: it can spoil the write of the program of thread 0, and another task writes after that one."""
+
+    def __init__(self, chip, fault=None, other=None):
+        self.chip, self.fault, self.sent = chip, fault, Sent()
+        self.other, self.next = other, False
+
+    def __call__(self, data):
+        if self.next and self.other:
+            self.next = False
+            Link(self.chip, self.sent).write(*self.other)
+        if data[:2] != to_bytes([0x8800]):
+            return self.chip(data)
+        self.next = True
+        # A lost word is a select that rises early: HERR does not see it, only SUM does
+        reply = self.chip({None: data, "lost": data[:-2], "changed": data[:-1] + bytes([data[-1] ^ 1])}[self.fault])
+        return reply + bytes(len(data) - len(reply))
+
+
+def apply_through(wire, **options):
+    pair().plan().apply(Link(wire, wire.sent), **options)
+
+
 def changed(change, *first, restart=()):
     """Plan of a change of everything()-like boards: threads keep running."""
     old = with_calls(*first)
@@ -367,6 +390,7 @@ ERROR_CASES = {
     "no_chip": lambda: apply_with(id=0xFFFF),
     "too_few_clusters": lambda: apply_with(n_cluster=0),
     "load_failed": lambda: apply_with(drop=(0, 0x801)),
+    "two_loads": lambda: apply_through(Wire(FakeChip(), other=(7, 0x002, 0))),
     "start_failed": lambda: apply_with(stuck_run=True),
 }
 
@@ -392,6 +416,46 @@ def test_a_failed_load_leaves_the_threads_stopped():
     chip.drop = (0, 0x801)
     assert "SUM" in str(raised(pair().plan().apply, Link(chip)))
     assert chip.run() == 0 and not any(words == [3] for _, _, words in chip.log)
+
+
+OTHER = (0, 0x380, [0x1234, 0xFFFF])          # what another task writes during the load
+
+
+@pytest.mark.parametrize("longest", [None, 1, 4])
+@pytest.mark.parametrize("other", [None, OTHER])
+def test_a_load_while_another_task_writes(chip, other, longest):
+    apply_through(Wire(chip, other=other), longest=longest)
+    assert chip.run() == 0b11 and not chip.herr
+    for start, program in ((0x800, PING), (0x900, PONG)):
+        assert [chip.memory[0, start + i] for i in range(len(program.words))] == program.words
+    sizes = [len(words) for _, _, words in chip.log]
+    assert max(sizes) == max(longest or 14, len(OTHER[2]) if other else 1)      # the longest of all is the pin matrix
+
+
+@pytest.mark.parametrize("longest", [None, 1, 4])
+@pytest.mark.parametrize("other", [None, OTHER])
+@pytest.mark.parametrize("fault", ["lost", "changed"])
+def test_a_spoiled_word_is_noticed(chip, fault, other, longest):
+    assert raised(apply_through, Wire(chip, fault, other), longest=longest).keys == ["load_failed"]
+    assert chip.run() == 0 and not chip.herr
+
+
+def test_a_word_that_others_lose_is_noticed(chip):
+    chip.drop = (0, 0x381)
+    assert raised(apply_through, Wire(chip, other=OTHER)).keys == ["load_failed"]
+    assert chip.run() == 0
+
+
+def test_a_second_load_cannot_hide_a_lost_word(chip):
+    """It writes SUM again, and with that the lost word of the first load is forgotten."""
+    assert raised(apply_through, Wire(chip, "lost", (7, 0x002, 0))).keys == ["two_loads"]
+    assert chip.run() == 0
+
+
+def test_longest_has_a_word_at_least(chip):
+    for longest in (0, -1):
+        assert raised(pair().plan().apply, Link(chip), longest).keys == ["bad_number"]
+    assert not chip.log
 
 
 @pytest.mark.parametrize("change, first, what", [

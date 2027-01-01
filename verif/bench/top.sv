@@ -44,13 +44,16 @@ module bench;
     reg [63:0] edges = 0;
     always @(posedge clk) edges <= edges + 1;
     real period_ps = 0;
-    real target;
+    real start, period;
     initial begin
         wait(period_ps>0);
-        target = $realtime;
+        // Each edge from the start of this period, not from the last edge: the error of a sum of millions of terms would
+        // reach picoseconds. A new Chip can bring another period.
         forever begin
-            target = target + period_ps/2000.0;
-            #(target-$realtime) clk = !clk;
+            start = $realtime;
+            period = period_ps;
+            for (longint n=1; period==period_ps; n=n+1)
+                #(start + n*period/2000.0 - $realtime) clk = !clk;
         end
     end
     wire [7:0] uo; wire [7:0] ui = {sense[12:8],levels[21:19]};

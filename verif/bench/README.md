@@ -54,8 +54,8 @@ async def send_zero(dut):
 - `QUARTET_SEED=7` fills the memories of the model with random words, as at power-up. No program may count on zeros.
 - Await `read(cluster, address)`, `read(cluster, address, count)`, `write(cluster, address, word_or_list)`,
   `stop(thread)`, `start(thread)` and `wait_irq(timeout_ns)` on the chip. For replacement, copy the board,
-  drop and add threads, then call `load` again. Pass assemblies keyed by thread or (cluster, thread)
-  for source diagnostics. Model-only `await chip.until("c0.data256", 5)` sets a breakpoint.
+  drop and add threads, then call `load` again. Other tasks may use the chip meanwhile; `longest=16` cuts the
+  writes, so they wait less. Pass assemblies keyed by thread or (cluster, thread) for source diagnostics. Model-only `await chip.until("c0.data256", 5)` sets a breakpoint.
 - For a line unit write its Verilog in the folder and give it to the board, as in [SPI](examples/spi/spi.v):
   `board.line_unit(0, fabric=Path(__file__).with_name("spi.v"), ...)`. The [compiler](../../sw/FABRIC.md) makes the 39 words and
   the bench loads them through the host port, the same way in the model, the RTL and the netlist.

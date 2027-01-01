@@ -14,17 +14,17 @@ Four threads, one instruction per thread every four clocks. [Spec](../docs/spec.
         li     r0, BIT
         hi     TX          ; idle is high
 next:   waite  MAIL0       ; wait for the host
-        ld     osr, [1]    ; byte: word 1 of my page
+        ld     osr, [1]    ; word 1 of my page
         sync   r0          ; deadline = now + one bit
         lo     TX, t       ; start bit, at the deadline
         li     r1, 8
 bit:    waitt  r0          ; wait, then deadline += r0
-        out    TX, t       ; next bit of osr
+        out    TX, t       ; next bit
         djnz   r1, bit
         waitt  r0
         hi     TX, t       ; stop bit
         waitt  r0
-        waitt  r0          ; the stop bit ends
+        waitt  r0          ; it ends
         notify 1           ; host event 0: sent
         jmp    next
 ```
@@ -107,13 +107,13 @@ signal mask   signalx mask (other cluster)   notify mask (1, 2)
 `interrupts(events, errors)` adds up. `page(t)`: its data.
 
 Change one protocol while others run: `new = board.copy()`, `new.drop_thread(0)`, `new.thread(...)`,
-`new.plan(previous=board).apply(link)`.
+`new.plan(previous=board).apply(link, longest=16)`: 16-word writes let other tasks use `link`.
 
 On a MicroPython host copy `quartet/__init__.py isa.py link.py board.py`; give `thread()` the loaded `--json`
 dictionary.
 
 ## Watch out
 
-- Registers and memory hold old or unknown values: set what you read.
+- Registers and memory start unknown: set what you read.
 - Finish with `jmp` or `ret`.
 - Run-time errors (`late lost deny illegal`): four bits per thread in `ERR`.
