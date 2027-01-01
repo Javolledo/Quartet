@@ -36,6 +36,7 @@ Complete hashes: `setup.sh`.
 - `librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `src/pdn_cfg.tcl`: from ttihp-cmos5l-sram-example `15ac9bc`, unchanged.
 - `librelane_plugin_sram_ir.py`, `odb_sram_obs.py`: IR drop check with the SRAM obstruction cut to
   the metal its GDS has. With the LEF alone OpenROAD stops (PSM-0069).
+- `librelane_plugin_sram_buf.py`, `odb_sram_buf.py`: buffers at the memory inputs.
 - `trial1/`, `trial2/`: test loads of one and two clusters.
 
 ## Moving the memories
@@ -49,9 +50,9 @@ Complete hashes: `setup.sh`.
 
 ## State
 
-Setup in the slow corner after routing, 60 MHz: one cluster +2.27 ns; two clusters +0.97 ns, but -0.13 ns
-through configuration latches. What decides, in `src/config.json`: `LAYERS_RC`, `GRT_ADJUSTMENT`,
-`PL_TIMING_DRIVEN`, and no cells or signals between or over the memories.
+Slow corner setup, routed, 60 MHz: one cluster +2.27 ns; two clusters +0.98 ns. What decides, in
+`src/config.json`: `LAYERS_RC`, `GRT_ADJUSTMENT`, `PL_TIMING_DRIVEN`, the buffers at the memory
+inputs, and no cells or signals between or over the memories.
 
 ## Waived or not run
 
