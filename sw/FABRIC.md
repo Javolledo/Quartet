@@ -58,7 +58,7 @@ to a constant. Use the pin matrix for tristate. For zero hold, register the data
 
 Simple zero-reset increments of two to four bits can use the counter, including
 enable and wrap at a constant. Other arithmetic uses LUTs. For saturation or
-conditional clear, request the single counter explicitly as in [CAN](fabric/can_crc.v).
+conditional clear, write the module `fabric_counter`, as in [CAN](fabric/can_crc.v).
 Its ports are `clk, rst_n, en, clr, q[3:0], tc`. At LIMIT (default 15), tc is high.
 On enable it wraps, or holds with SAT=1. Clear wins and requires enable only
 with CLR_EN=1.

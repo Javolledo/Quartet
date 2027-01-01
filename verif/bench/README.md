@@ -67,7 +67,8 @@ async def send_zero(dut):
 - Map physical names to wires 0–18. Reuse a number to connect two pins. Omitted pins get private
   wires. Use `chip.wire("ui3", 0)` for a device driver (0–3), omit the number for a listener.
   Its `.used` says who drives the wire now: bits 0–3 are those devices, and bits 4–17 the pins of the chip.
-  Call `chip.pull("uio1", rise_ns=20)` before entering the context. Timeouts use ns.
+  Call `chip.pull("uio1", rise_ns=20)` before entering the context. Timeouts use ns. A wire that keeps its last level
+  (a bus keeper) is a pull so slow that it never arrives: `rise_ns=1e9`.
 - The chip defaults to 60 MHz. Set `hz`, `ppm`, `host_hz` or `clusters` in the constructor. Each word of the host takes 2 us at the default
   `host_hz` of 8 MHz, also on the model, where `host_hz=None` is a host without delay.
   Model-only `aperture_ps=100, seed=7` lets samples within 100 ps of an edge move by one clock.
