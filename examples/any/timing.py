@@ -1,12 +1,12 @@
 """Longest runs, bit timer and chip clock for a drawn protocol."""
-from dataclasses import dataclass
 from math import ceil, floor
 
-from linecode import chips_of, clocked, ends_by_silence
+from linecode import chips_of, clocked, ends_by_clock, ends_by_silence, takes_clock
 
 RUN_LIMIT = 2300                    # chips: more than the longest frame has
 FASTEST = 60_000_000
 SLOWEST = 1_000_000
+STOPPED = 1.35                      # cycles without an edge of CLK, until the clock of the device has stopped
 DIV_MOST = 4096                     # written as 0
 
 
@@ -22,21 +22,6 @@ def register(div):
     """DIV as the line unit wants it: 12 bits, and 4096 is written as 0."""
     assert 1 <= div <= DIV_MOST, f"DIV {div}"
     return 0 if div == DIV_MOST else div
-
-
-@dataclass(frozen=True)
-class Fraction:
-    """A bit timer with a fraction: a bit lasts DIV clocks, and one more when the accumulator overflows. A restart clears the accumulator.
-    own_sender: the transmit timer has one too. If not, a sender takes the receive timer with TXSYNC."""
-    bits: int = 4
-    own_sender: bool = True
-
-
-def fraction_steps(clocks, fraction):
-    """(DIV, numerator) around a period in clocks."""
-    size = 1 << fraction.bits if fraction else 1
-    near = floor(clocks * size)
-    return [divmod(n, size) for n in (near, near + 1)]
 
 
 def _next_stuff(mode, n, state, bit):
@@ -78,19 +63,32 @@ def _encode(spec, line, bit):
 
 def longest_run(spec):
     """Most equal chips in a row in any legal frame. For return-to-zero, most bits from one pulse to the next."""
-    kind, idle = spec["line_code"]["kind"], spec["wires"]["idle"]
-    mode, n = spec["stuffing"]["mode"], spec["stuffing"]["n"]
+    kind = spec["line_code"]["kind"]
     if kind == "ppm4":
         return 6
-    if kind in ("pwm", "pdm"):
-        return 1
+    return 1 if kind in ("pwm", "pdm") else _longest(spec, lambda length, chip, level: length + 1 if chip == level else 1)
+
+
+def longest_quiet(spec):
+    """Most bits in a row at the idle level between two other levels of a frame, or after the last one."""
+    kind, idle = spec["line_code"]["kind"], spec["wires"]["idle"]
+    if kind in ("pwm", "pdm", "ppm4"):
+        return {"pwm": 1, "pdm": 1, "ppm4": 3}[kind]
+    if kind == "rz":
+        return longest_run(spec) - spec["line_code"]["duty_pct"] / 100
+    return _longest(spec, lambda length, chip, level: length + 1 if chip == idle else 0) / chips_of(spec)
+
+
+def _longest(spec, count):
+    """Largest count over the chips of any legal frame. count(before, chip, the chip before it)."""
+    idle, mode, n = spec["wires"]["idle"], spec["stuffing"]["mode"], spec["stuffing"]["n"]
     header = spec["frame"]["preamble_bits"] + spec["frame"]["start_bits"]
-    pulses = kind == "rz"
+    pulses = spec["line_code"]["kind"] == "rz"
 
     def step(line, run, chips):
         best, (level, length) = 0, run
         for chip in chips:
-            length = (1 if chip else length + 1) if pulses else (length + 1 if chip == level else 1)
+            length = (1 if chip else length + 1) if pulses else count(length, chip, level)
             level = chip
             best = max(best, length)
         return line, (level, length), best
@@ -128,13 +126,13 @@ def chip_ns(spec):
     return 1e9 / spec["rate_bps"] / chips_of(spec)
 
 
-def receive_window(spec, hz, run, fraction=None):
+def receive_window(spec, hz, run):
     """(div, mid) that find every bit, or None. Both fit their registers: 4096 clocks at most."""
-    found = _receive_window(spec, hz, run, fraction)
+    found = _receive_window(spec, hz, run)
     return found if found and found[0] <= DIV_MOST and found[1] < DIV_MOST else None
 
 
-def _receive_window(spec, hz, run, fraction):
+def _receive_window(spec, hz, run):
     """Values of DIV and MID that find every bit, for any payload, phase, clock error and jitter: (div, mid), or None.
 
     Distances are in clocks from the first sample after an edge, and the next edge is `count` chips later."""
@@ -150,26 +148,30 @@ def _receive_window(spec, hz, run, fraction):
         return (max(ceil(1.5 * chip / clock), last(chip) + 2), mid) if mid is not None else None
     if kind == "pwm":
         mid = _between(last(code["w0_pct"] / 100 * chip + rise), first(code["w1_pct"] / 100 * chip - rise))
-        div = _between(last(code["w1_pct"] / 100 * chip + rise), first((1.25 if bad else 2) * chip - rise), wanted=round(0.87 * chip / clock))
+        div = _between(last(code["w1_pct"] / 100 * chip + rise), first(((1 if clocked(spec) else 1.25) if bad else 2) * chip - rise), wanted=round(0.87 * chip / clock))
         return (div, mid) if mid is not None and div is not None and div > mid else None
     if kind == "pdm":
         div = _between(last(chip * 2 / 3), first(chip * 4 / 3))
         mid = _between(last(chip / 3 + rise), first(chip - rise)) if bad else 1
         return (div, mid) if div is not None and mid is not None and mid < div else None
-    if clocked(spec) and kind != "ppm4":
+    if takes_clock(spec):
+        if first(min_half_period(spec)) < 2:
+            return None
+        if ends_by_clock(spec):                     # a cycle and a part of the next one
+            return max(round(STOPPED * chip / clock), last(chip) + 2), 0
         if kind == "rz" and bad:
             mid = _between(last(code["duty_pct"] / 100 * chip + rise), first(chip - rise))
             return None if mid is None else (4095, mid)
-        return (1, 0) if first(min_half_period(spec)) >= 2 else None
+        return 1, 0
     skew = 0 if kind == "rz" else rise
-    size = 1 << fraction.bits if fraction else 1
-    for div, part in sorted(fraction_steps(chip / clock, fraction), key=lambda t: abs(t[0] + t[1] / size - chip / clock)):
+    near = floor(chip / clock)
+    for div in sorted((near, near + 1), key=lambda d: abs(d - chip / clock)):
         if not 2 <= div <= DIV_MOST:
             continue
         low, high = 0, div - 1
         for count in range(1, run + 1):
-            high = min(high, first(count * chip - skew) - 1 - (count - 1) * div - (count - 1) * part // size)
-            low = max(low, last(count * chip + skew) - count * div - count * part // size)
+            high = min(high, first(count * chip - skew) - 1 - (count - 1) * div)
+            low = max(low, last(count * chip + skew) - count * div)
         if kind == "rz" and bad:
             low = max(low, last(code["duty_pct"] / 100 * chip + rise))
         if low <= high:
@@ -204,6 +206,37 @@ def receive_clock(spec):
         if found:
             return hz, *found, True
     return None
+
+
+def both_clocks(spec, ticks, most=FASTEST):
+    """(hz, div, mid, div of the second unit): clocks of the chip that receive this, and give ticks periods in a bit to the other unit, which
+    sends or makes CLK. The fastest first."""
+    run, rate, error = longest_run(spec), spec["rate_bps"] * ticks, spec["clock"]["ppm"] * 1e-6
+    div = round(most / rate)
+    if most == FASTEST and 1 <= div <= DIV_MOST and abs(most / div / rate - 1) <= error:
+        window = receive_window(spec, most, run)
+        if window:
+            yield most, *window, div
+    for div in range(min(int(most / rate), DIV_MOST), 0, -1):
+        if div * rate < SLOWEST:
+            return
+        window = receive_window(spec, round(div * rate), run)
+        if window:
+            yield round(div * rate), *window, div
+
+
+def slower_clocks(spec, clock, ticks, wanted):
+    """Of both_clocks(), for a rehearsal: with about so many clocks in a bit, and slower than this clock."""
+    found, run = [], longest_run(spec)
+    for clocks in wanted:
+        for more in (1, 1.3, 1.6, 2, 3, 5):
+            div = round(clocks * more / ticks)
+            hz = round(div * ticks * spec["rate_bps"])
+            window = div and hz < clock[0] and receive_window(spec, hz, run)
+            if window:
+                found.append((hz, *window, div))
+                break
+    return found
 
 
 def why_no_clock(spec):

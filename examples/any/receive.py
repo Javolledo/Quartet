@@ -14,6 +14,7 @@ from quartet import isa
 from quartet.asm import assemble
 from quartet.fabric import FabricError, cached_words
 
+import clockwire
 import frame as wire
 import linecode
 import rehearse
@@ -21,6 +22,7 @@ import timing
 from timing import NoFit
 
 HEAD, TAIL, LOST, ON, ON_LAST, INVERT, LISTEN = 0, 1, 2, 3, 4, 5, 7      # words of the page
+NOT_LISTENING = 12                  # CTRL of a second unit that makes CLK, while nobody receives
 SNAPSHOTS = 32                      # CRC register, or parity, after each byte: two words
 REVERSED = 128                      # lengths by their reversed bits, without the last one
 SLOTS, SLOT_WORDS = 3, 80           # one of them is being filled
@@ -33,7 +35,10 @@ SOON = 64                           # with fewer clocks per bit, the program can
 CRC_READ = 8                        # clocks from the last bit of a word until the program has read the high half of the CRC register, at most
 FAR = 32767                         # longest wait of one instruction
 RXEN, MSB, HUNT, CRCSYNC, FABEN = 2, 4, 8, 16, 0x80
+OFF = HUNT                          # CTRL of a unit that rests. With 0, its eFPGA would see one clock without rx_hunt when it starts
 RXNB_SHIFT = 8
+TXSYNC = clockwire.TXSYNC
+CLOCK_STOPS = 1.3                   # cycles: CLK ends its last one, and data goes to its idle level
 NO_PIN = 15
 FLAG_RXF, FLAG_EV1 = 2, 8           # of the own unit. The other one: 16 times more
 
@@ -73,16 +78,18 @@ class Shape:
         self.keeps = dict(zip(("on", "zero"), spare))
 
 
-def program(s, data_pin, ring):
+def program(s, pins, ring):
     """The assembly of the thread. ring: address of the slots."""
     text = [f".equ HEAD, {HEAD}", f".equ TAIL, {TAIL}", f".equ LOST, {LOST}", f".equ ON, {ON}", f".equ ON_LAST, {ON_LAST}",
             f".equ LISTEN, {LISTEN}", f".equ INVERT, {INVERT}", f".equ REVERSED, {REVERSED - 256}", f".equ ODD, {s.odd}",
-            f".equ RING, {ring}", f".equ RING_END, {ring + SLOTS * SLOT_WORDS}", f".pin DATA, {data_pin}",
-            f".equ SNAPSHOTS, {SNAPSHOTS}", f".equ SLOT, {SLOT_WORDS}",
+            f".equ RING, {ring}", f".equ RING_END, {ring + SLOTS * SLOT_WORDS}", f".pin DATA, {pins[0]}", f".pin CLK, {pins[1]}",
+            f".equ SNAPSHOTS, {SNAPSHOTS}", f".equ SLOT, {SLOT_WORDS}", f".equ NOT_LISTENING, {NOT_LISTENING}",
             "; r4: slot being filled, r1: next word in it, r5 and r6: CRC register after the payload",
             "        ldi r0, 0", "        st r0, [HEAD]", "        li r4, RING"]
     text += [f"        ld {s.keeps['on']}, [ON]"] if "on" in s.keeps else []
-    text += [f"        ldi {s.keeps['zero']}, 0"] if "zero" in s.keeps else []
+    text += [f"        ldi {s.keeps['zero']}, {OFF}"] if "zero" in s.keeps else []
+    if clockwire.makes_clock(s.spec):
+        text += ["        ld r0, [NOT_LISTENING]", "        st r0, LUX.CTRL", f"        ldi r0, {clockwire.LISTEN}", "        st r0, LUX.TXC"]
     text += s.off + s.on                            # the first frame finds the unit as any other one
     text += ["frame:"] + (_listen_late(s) if s.early else [])
     text += _open_ended(s) if s.open else _counted(s)
@@ -129,22 +136,34 @@ def _rearm(s):
     """(off, on). The eFPGA forgets everything while it is off. It may not see the end of this frame as the start of the next one."""
     free = "r3" if s.kind != "parity" and not s.open else "r7"
     zero, on = s.keeps.get("zero", free), s.keeps.get("on", "r7")
-    off = ([] if "zero" in s.keeps else [f"        ldi {zero}, 0"]) + [f"        st {zero}, {unit}.CTRL" for unit in s.units]
+    own, stops = clockwire.makes_clock(s.spec), clockwire.makes_clock(s.spec) and not clockwire.free_running(s.spec)
+    off = [] if "zero" in s.keeps else [f"        ldi {zero}, {OFF}"]
+    off += [f"        st {zero}, {unit}.CTRL" for unit in s.units if unit == "LU" or not own]
+    off += ["        ld r0, [NOT_LISTENING]", "        st r0, LUX.CTRL"] if own and "LUX" in s.units else []       # CLK goes on
     kind, chips, rest = s.spec["line_code"]["kind"], linecode.chips_of(s.spec), 0
     if s.mode != "end_of_signal":
         if kind == "invented" or (kind.startswith("biphase") and s.open):
             rest = (chips - 1) * s.bit / chips      # the symbol may go on after the chip that tells what it is
         if s.stuffed and not s.open:
             rest += s.bit * (1.5 if kind == "ppm4" else 1)      # the last bits may ask for a stuffed one after them
-    text = [] if s.reply else _pause(rest - 2 * CLOCKS, "r0")
-    text += [f"        waitp DATA, {s.spec['wires']['idle']}"] + ([] if "on" in s.keeps else [f"        ld {on}, [ON]"])
-    return off, text + [f"        st {on}, {unit}.CTRL" for unit in s.units]
+    s.rest = _pause(rest - 2 * CLOCKS, "r0")
+    text = [] if s.reply else list(s.rest)
+    if stops:                                       # CLK ends its cycle, and data may not start it again before it has come to rest
+        text += [f"        st {zero}, LUX.TXC"] + _pause(CLOCK_STOPS * clockwire.cycle_bits(s.spec) * s.bit + 8 - 2 * CLOCKS, "r0")
+    else:
+        text += [f"        waitp DATA, {s.spec['wires']['idle']}"]
+    again = ([] if "on" in s.keeps else [f"        ld {on}, [ON]"]) + [f"        st {on}, {unit}.CTRL" for unit in s.units]
+    clock = [f"        ldi r0, {clockwire.LISTEN}", "        st r0, LUX.TXC"]
+    # after an answer: the other unit makes CLK for the device again
+    s.back = ([] if "LUX" in s.units else ["        ld r0, [NOT_LISTENING]", "        st r0, LUX.CTRL"]) + again + clock
+    return off, text + again + (clock if stops else [])
 
 
 def _listen_late(s):
     """The start pattern also comes earlier in the header: the receiver looks for it only after that."""
     header, first = s.spec["frame"]["preamble_bits"] + s.spec["frame"]["start_bits"], 0.0
-    first = wire.edges(s.spec, bytes(s.fixed or 1))[0][0][0]            # the first edge, in bits from the start of the frame
+    # the first edge that the receiver looks at, in bits from the start of the frame
+    first = clockwire.cycle_bits(s.spec) / 2 if linecode.takes_clock(s.spec) and clockwire.follows_clock(s.spec) else wire.edges(s.spec, bytes(s.fixed or 1))[0][0][0]
     wait = ((s.early - 8 + len(header) - 8) / 2 + 0.75 - first) * s.bit - 11
     if wait < 40:
         raise NoFit("early pattern", 40, round(wait), f"{wait:.0f} clocks from the first edge until the receiver has to look, and it needs 40")
@@ -339,6 +358,7 @@ class Receiver:
     thread: int = 0
     ring: int = 0
     units: list = field(default_factory=list)       # Verilog
+    other_div: int = 1              # of the second unit, if it makes CLK
 
     @property
     def turned(self):
@@ -356,24 +376,28 @@ def polynomials(spec, way):
     return [mix if taps and way == "whole" else crc]
 
 
-def build(spec, way, units, clock, thread=0, cluster=0, pin="uio0", reply=None, turn=0):
-    """The program and the registers for one way. clock: (hz, div, mid). reply, turn: see answer.py."""
-    hz, div, mid = clock
+def build(spec, way, units, clock, thread=0, cluster=0, pins=("uio0", "uio1"), reply=None, turn=0):
+    """The program and the registers for one way. clock: (hz, div, mid), and div of the second unit if it makes CLK. reply, turn: see answer.py."""
+    hz, div, mid, *other = clock
     s = Shape(spec, hz / spec["rate_bps"], way, units.tail, reply)
     _in_time_for_crc(s, hz)
     s.off, s.on = _rearm(s)
-    s.arm = s.off + ([f"        li r0, {turn}", "        sync r0"] if reply else s.on)
+    last = s.rest + ["        ldi r0, 0", "        st r0, LUX.TXC"] if clockwire.makes_clock(spec) else []       # CLK stops for the answer
+    times = max(ceil(turn / FAR), 1)
+    s.arm = s.off + (last + [f"        li r0, {ceil(turn / times)}", "        sync r0"] if reply else s.on)
+    s.waits = [f"        li r0, {ceil(turn / times)}"] * (times > 1) + ["        waitt r0"] * (times - 1)      # the rest of a long wait
     ring = isa.data_address(thread ^ 1)
     header = spec["frame"]["preamble_bits"] + spec["frame"]["start_bits"]
-    code = assemble(program(s, pin, ring), "receive.s")
-    listen = RXEN | FABEN | HUNT | CRCSYNC | (MSB if s.msb else 0)
+    code = assemble(program(s, pins, ring), "receive.s")
+    listen = RXEN | FABEN | HUNT | CRCSYNC | (MSB if s.msb else 0) | (TXSYNC if clockwire.makes_clock(spec) else 0)
     pattern = header[-8:] if s.msb else header[:-9:-1]
     first = listen & ~RXEN if s.early else listen
     data = {HEAD: 0, TAIL: 0, LOST: 0, ON: first | 7 << RXNB_SHIFT, ON_LAST: listen | s.last - 1 << RXNB_SHIFT, INVERT: s.invert >> 16,
-            INVERT + 1: s.invert & 0xFFFF, LISTEN: listen | 7 << RXNB_SHIFT}
+            INVERT + 1: s.invert & 0xFFFF, LISTEN: listen | 7 << RXNB_SHIFT, NOT_LISTENING: FABEN | TXSYNC | HUNT}
     if s.mode == "in_frame" and s.turned:
         data |= {REVERSED + n: int(f"{2 * n:08b}"[::-1], 2) for n in range(128)}
-    return Receiver(code, s, way, hz, div, mid, data, int("".join(map(str, pattern)), 2), polynomials(spec, way), cluster, thread, ring, list(units))
+    return Receiver(code, s, way, hz, div, mid, data, int("".join(map(str, pattern)), 2), polynomials(spec, way), cluster, thread, ring, list(units),
+                    *other[:1])
 
 
 def compiled(text):
@@ -397,13 +421,15 @@ def flip_flops(text):
 
 
 def ways(spec, drive=None):
-    """(way, units, configuration words) that the compiler accepts, the cheapest first. One for each way."""
+    """(way, units, configuration words) that the compiler accepts, the cheapest first. One for each way. drive(design): what the second unit
+    does besides, see send.drive()."""
     if linecode.ends_by_silence(spec) and not linecode.ways_to_end(spec):
         raise NoFit("end of the frame", *linecode.unclear_end(spec))
     reason = "every variant needs more flip-flops than an eFPGA has"
     for way, variants in linecode.receivers(spec, drive):
         for units in [u for u in variants if max(map(flip_flops, u)) <= FULL][:TRIES]:
             try:
+                units = linecode.Units([*units, linecode.alone(drive)], units.tail) if drive and len(units) == 1 else units
                 yield way, units, [compiled(text) for text in units]
                 break
             except FabricError as error:
@@ -413,17 +439,21 @@ def ways(spec, drive=None):
 
 def receiver(spec):
     """(Receiver, configuration words of its units), rehearsed, or NoFit with the limit."""
-    if linecode.clocked(spec):
-        raise NoFit("not written", 0, 0, "a clock wire: not written yet")
-    clock = timing.receive_clock(spec)
+    drive = None
+    if clockwire.makes_clock(spec):
+        clear_end(spec)
+        drive, clock = lambda d: clockwire.own_clock(spec, d, True, sends=False), next(timing.both_clocks(spec, 1 / clockwire.cycle_bits(spec)), None)
+    else:
+        clock = timing.receive_clock(spec)
+        clock = clock and clock[:3]
     if not clock:
         raise timing.why_no_clock(spec)
     reasons = []
     try:
-        for way, units, words in ways(spec):
+        for way, units, words in ways(spec, drive):
             try:
-                found = build(spec, way, units, clock[:3])
-                rehearse.receiving(spec, lambda s, c: build(s, way, units, c), clock[:3])
+                found = build(spec, way, units, clock)
+                rehearse.receiving(spec, lambda s, c: build(s, way, units, c), clock)
                 return found, words
             except NoFit as error:
                 reasons.append(error)
@@ -432,10 +462,18 @@ def receiver(spec):
     raise min(reasons, key=lambda r: (r.key == "eFPGA", r.need / max(r.have, 1e-9)))
 
 
+def clear_end(spec):
+    """Raises NoFit if a frame can look finished in its middle. Only for a frame that does not stop CLK at its end."""
+    quiet = clockwire.unclear_end(spec)
+    if quiet:
+        raise NoFit("end of the frame", round(quiet, 2), wire.QUIET, f"data can be at rest for {quiet:.3g} bits inside a frame, CLK goes on, and "
+                    f"{wire.QUIET} bits of silence are the end")
+
+
 def selects(pins):
     """PSEL of the first and of the second unit: the pins and the two crossed lines."""
-    inputs = [isa.READ_PINS.index(p) for p in pins]
-    return [inputs[0] | inputs[1] << 4 | 13 << 8 | 14 << 12, 13 | 14 << 4 | NO_PIN << 8 | NO_PIN << 12]
+    data, clock = (isa.READ_PINS.index(p) for p in pins)
+    return [data | clock << 4 | 13 << 8 | 14 << 12, 13 | 14 << 4 | data << 8 | clock << 12]
 
 
 def add(board, spec, *, cluster=0, thread=0, unit=0, group=0, pins=("uio0", "uio1"), found=None):
@@ -444,12 +482,16 @@ def add(board, spec, *, cluster=0, thread=0, unit=0, group=0, pins=("uio0", "uio
     if thread // 2 != unit:
         raise ValueError("the line unit has to be the one of the thread")
     found, words = found or receiver(spec)
-    r = build(spec, found.way, linecode.Units(found.units, found.shape.tail), (found.hz, found.div, found.mid), thread, cluster, pins[0])
+    r = build(spec, found.way, linecode.Units(found.units, found.shape.tail), (found.hz, found.div, found.mid, found.other_div), thread, cluster,
+              pins)
     board.thread(thread, r.program, data=r.data, group=group, cluster=cluster)
     board.memory(r.ring, size=SLOTS * SLOT_WORDS, group=group, cluster=cluster)
-    for number, (cfg, (poly, seed)) in enumerate(zip(words, r.curves)):
-        board.line_unit(unit ^ number, group=group, cluster=cluster, cfg=cfg, ctrl=0, div=timing.register(r.div), mid=r.mid,
+    for number, (cfg, (poly, seed)) in enumerate(zip(words, r.curves + [(0, 0)])):
+        div, mid = (r.other_div, r.other_div // 2) if number and clockwire.makes_clock(spec) else (r.div, r.mid)
+        board.line_unit(unit ^ number, group=group, cluster=cluster, cfg=cfg, ctrl=0, div=timing.register(div), mid=mid,
                         sync=r.sync, psel=selects(pins)[number], poly=poly, seed=seed)
+    if clockwire.makes_clock(spec):
+        board.pin(pins[1], enable="always", idle=0, line=(unit ^ 1, 1), group=group, cluster=cluster)
     return r
 
 

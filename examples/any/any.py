@@ -16,6 +16,8 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parents[1] / "sw"), str(HERE)]
 
 import answer  # noqa: E402
+import clockwire  # noqa: E402
+import linecode  # noqa: E402
 import receive  # noqa: E402
 import send  # noqa: E402
 from timing import NoFit  # noqa: E402,F401
@@ -49,9 +51,9 @@ def fit(spec):
         return Fit(spec, found, found.hz, 1, 1, len(found.program.words))
     if mode == "only_speak":
         return Fit(spec, found, found[0].hz, 1, len(found[1]), len(found[0].program.words))
-    way, units, clock, turn = found[0]
+    way, units, clock, turn, shape = found[0]
     longest = [bytes(spec["frame"]["fixed_length"] or 1)] * 4
-    return Fit(spec, found, clock[0], 1, 2, len(answer.build(spec, way, units, clock, longest, turn).receiver.program.words))
+    return Fit(spec, found, clock[0], 1, 2, len(answer.build(spec, way, units, clock, longest, turn, shape).receiver.program.words))
 
 
 def add(board, spec, *, answers=None, cluster=0, thread=0, group=0, pins=("uio0", "uio1"), found=None):
@@ -82,11 +84,13 @@ def host_limit(spec, payload):
 
 
 def describe(*, rate_bps, mode, start, preamble="10101010", wires="single", idle=0, line_code="nrz", stuffing=("none", 0), taps=(),
-             bit_order="msb_first", length="in_frame", check=("none",), ppm=100, jitter_ns=2.0, rise_ns=0, response_max_ns=None,
-             min_gap_bits=None):
+             bit_order="msb_first", length="in_frame", check=("none",), ppm=100, jitter_ns=2.0, rise_ns=0, response_ns=None,
+             min_gap_bits=4, clk_edge="rising", data_delay_ns=0):
     """The dictionary of a protocol, for a person who writes it by hand.
 
     line_code: a name, or a dictionary with its numbers. length: "in_frame", "illegal_symbol", "end_of_signal" or a number of bytes.
+    wires: "single", "open_drain", "diff", or with a clock wire: "clk_chip" if the chip makes CLK, and "clk_dev" if the other device does.
+    clk_edge: the one that samples. data_delay_ns: of the data after CLK, with "clk_chip". response_ns: (shortest, longest) time to an answer.
     check: ("none",), ("parity", odd) or ("crc", width, polynomial, first value, inverted at the end). taps: of the scrambler."""
     fixed = length if isinstance(length, int) else None
     checks = {"none": lambda: {}, "parity": lambda odd: {"odd": bool(odd)},
@@ -103,12 +107,17 @@ def describe(*, rate_bps, mode, start, preamble="10101010", wires="single", idle
         "frame": {"preamble_bits": bits(preamble), "start_bits": bits(start), "bit_order": bit_order,
                   "length_mode": "fixed" if fixed else length, "fixed_length": fixed},
         "check": {"kind": check[0]} | checks[check[0]](*check[1:]),
-        "conversation": {"mode": mode} | ({"response_max_ns": response_max_ns} if mode == "cmd_resp" else {}),
+        "conversation": {"mode": mode},
     }
-    if min_gap_bits:
-        spec["frame"]["min_gap_bits"] = min_gap_bits
+    spec["frame"]["min_gap_bits"] = min_gap_bits
+    if wires in linecode.CLOCKED:
+        quarter = round(0.25e9 * clockwire.cycle_bits(spec) / rate_bps, 2)
+        spec["wires"] |= {"clk_edge": clk_edge} | ({"data_delay_ns": data_delay_ns} if wires == "clk_chip" else
+                                                   {"setup_ns": quarter, "hold_ns": quarter})
     if len(preamble + start) < 8:
         raise ValueError("the receiver looks for 8 bits: preamble and start pattern together are shorter")
-    if mode == "cmd_resp" and not response_max_ns:
-        raise ValueError("commands and answers need response_max_ns")
+    if mode == "cmd_resp":
+        if not response_ns:
+            raise ValueError("commands and answers need response_ns")
+        spec["conversation"] |= dict(zip(("response_min_ns", "response_max_ns"), response_ns))
     return spec

@@ -5,7 +5,7 @@ bits more. This module follows the decoder from every state in which a frame can
 """
 from dataclasses import dataclass
 
-from linecode import chips_of
+from linecode import chips_of, marks_end
 
 FAR = 64                            # chips of silence after which the end is taken as not visible
 
@@ -53,9 +53,9 @@ def _states(spec):
 
 
 def _symbols(spec, line, places):
-    """Bits that the decoder reads from the last pulse and the silence, one by one: (bit, legal, chips so far)."""
+    """Bits that the decoder reads from the pulse at the end, if there is one, and the silence, one by one: (bit, legal, chips so far)."""
     kind, (state, level), idle = spec["line_code"]["kind"], line, spec["wires"]["idle"]
-    size, wire = chips_of(spec), [1 - idle] + [idle] * FAR
+    size, wire = chips_of(spec), [1 - idle] * marks_end(spec) + [idle] * FAR
     for start in range(0, FAR - size, size):
         chips, done = wire[start:start + size], start + size
         if kind == "nrz":
@@ -102,7 +102,7 @@ def silence(spec, places=None, strict=False):
         return Tail(0 if stuffed else 1, 2, 3.5)    # a bit that fills the last symbol, and the first bit of an empty one
     if kind == "rz":
         n = spec["stuffing"]["n"]
-        return Tail(n - 1, n + 1, n + 1.5) if strict and spec["stuffing"]["mode"] == "equal" else None
+        return Tail(n - 1, n + 1, n + 1.5) if marks_end(spec) and strict and spec["stuffing"]["mode"] == "equal" else None
     found = [_follow(spec, line, run, places, strict) for line, run in _states(spec)]
     if None in found:
         return None

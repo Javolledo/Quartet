@@ -22,7 +22,7 @@ sys.path[:0] = [str(ROOT / "verif" / "draw")]
 from draw import draw_protocols  # noqa: E402
 
 LIMIT = 2400                        # seconds for one protocol: at 10 kbit/s the simulation is long
-CASES = {"only_speak": 2, "only_listen": 1, "cmd_resp": 2}
+CASES = {"only_speak": 2, "only_listen": 2, "cmd_resp": 2}
 
 
 def test(seed, count, spec):
@@ -38,7 +38,8 @@ def test(seed, count, spec):
         return "no fit", refused[1]
     mode = spec["conversation"]["mode"]
     verdicts = re.findall(rf"\*\* protocol\.{mode}\S*\s+(PASS|FAIL)", text)
-    if verdicts == ["PASS"] * CASES[mode] and text.count(f" {spec['id']} speaks") == CASES[mode]:
+    ran = 1 if mode == "only_listen" and spec["wires"]["kind"] != "clk_dev" else 2
+    if verdicts == ["PASS"] * CASES[mode] and text.count(f" {spec['id']} speaks") == ran:
         return "speaks", ""
     errors = re.findall(r"^\s+(\w*(?:Error|Exception): .*)", text, re.M)
     return "fails", (errors or ["it did not run to its end"])[0][:200]

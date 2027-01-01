@@ -2,9 +2,13 @@
 
 It is written from the text of the description and shares nothing with the devices that test the chip.
 """
+from math import ceil
+
 from linecode import chips_of, clocked, illegal_word
 
 SILENCE = {"ppm4": 4.5, "manchester_01": 3, "manchester_10": 3, "biphase_mark": 3, "biphase_space": 3, "pwm": 3, "pdm": 3}
+
+QUIET = 2.5                         # bits without data that end a frame, if CLK goes on
 
 
 def min_gap_bits(spec):
@@ -65,12 +69,12 @@ def stuffed(spec, bits):
 
 
 def frame_bits(spec, payload, bad=False):
-    """bad: a bit of the payload is wrong, and the check does not know it."""
+    """bad: the bit in the middle is wrong, as in the drawing engine, and with it the number of stuffed bits may change."""
     frame = spec["frame"]
     data = bytes([len(payload)]) + payload if frame["length_mode"] == "in_frame" else payload
     body = byte_bits(data, frame["bit_order"] == "msb_first")
     checked = body + check_bits(spec, body)
-    checked[len(body) - 3] ^= bad
+    checked[len(checked) // 2] ^= bad
     return frame["preamble_bits"] + frame["start_bits"] + stuffed(spec, scrambled(spec, checked))
 
 
@@ -106,7 +110,8 @@ def symbols(spec, bits):
         return [one if bit else zero for bit in bits] + [[(1, high)]] * illegal + [one] * pulse
     if kind == "pwm":
         width = [code["w0_pct"] / 100, code["w1_pct"] / 100]
-        return [[(width[bit], high), (1 - width[bit], idle)] for bit in bits] + [[(1.25, high)]] * illegal
+        long = 1 if clocked(spec) else 1.25
+        return [[(width[bit], high), (1 - width[bit], idle)] for bit in bits] + [[(long, high)]] * illegal
     if kind == "pdm":
         return [[(1 / 3, high), (1 if bit else 1 / 3, idle)] for bit in bits] + [[(1 if illegal else 1 / 3, high)]]
     if kind == "ppm4":
@@ -147,3 +152,60 @@ def edges(spec, payload, bad=False):
     if level != spec["wires"]["idle"]:
         out.append((now, spec["wires"]["idle"]))
     return out, now
+
+
+def patience(spec):
+    """Bits without an edge after which the checker of the engine gives a frame up, whatever it has read. Without a clock wire."""
+    kind, stuff = spec["line_code"]["kind"], spec["stuffing"]
+    silent = spec["frame"]["length_mode"] == "end_of_signal"
+    if kind == "ppm4":
+        return 4.5
+    if kind in ("pwm", "pdm") or kind.startswith(("manchester", "biphase")):
+        return 2.0 if kind == "pdm" and not silent else 3.0
+    if stuff["mode"] != "equal":
+        return 12.0 if silent else 40.0
+    return max(len(spec["frame"]["start_bits"]) + 3.0, stuff["n"] + 2.5) - (1 if silent else 0)
+
+
+def rest_bits(spec, still):
+    """Bits without an edge that the checker needs to see the end of a frame. still: how many of them the frame has itself, after its last edge.
+    If the symbol that tells the end is at rest, and the one before it too, the checker recognises it late."""
+    late = spec["frame"]["length_mode"] == "illegal_symbol" and spec["line_code"]["kind"] not in ("rz", "pwm", "pdm", "ppm4") and still >= 1.1
+    return patience(spec) if late else 2.0
+
+
+def seen_gap(spec, payload):
+    """Shortest silence after this frame with which the checker does not take the next one for a part of it."""
+    times, end = edges(spec, payload)
+    still = end - times[-1][0]
+    rest = min_gap_bits(spec) if spec["frame"]["length_mode"] == "end_of_signal" else rest_bits(spec, still)
+    return rest - still + 0.05 + 2 * spec["clock"]["jitter_ns"] * spec["rate_bps"] * 1e-9
+
+
+def cycles(spec, payload, bad=False):
+    """Periods of CLK in a frame."""
+    count = len(symbols(spec, frame_bits(spec, payload, bad)))
+    return count if spec["line_code"]["kind"] in ("rz", "pwm", "ppm4") else count * chips_of(spec)
+
+
+def clock_edges(spec, payload, more=0, bad=False):
+    """[(time in bits, level)] of the clock wire, with some more cycles at the end. Each period begins low if data is sampled at the rising edge."""
+    from clockwire import cycle_bits, rising
+    size, out = cycle_bits(spec), []
+    for number in range(cycles(spec, payload, bad) + more):
+        out += [((number + 0.5) * size, 1), ((number + 1) * size, 0)] if rising(spec) else [(number * size, 1), ((number + 0.5) * size, 0)]
+    return out
+
+
+def quiet_cycles(spec):
+    """Periods of CLK that a device goes on giving after a frame that only ends in silence, until it is sure of the end."""
+    from clockwire import cycle_bits, follows_clock
+    ends = spec["frame"]["length_mode"] == "end_of_signal" and follows_clock(spec)
+    return ceil(QUIET / cycle_bits(spec)) if ends else 0
+
+
+def gap_bits(spec):
+    """Silence after a frame that a device takes on its clock: it cannot ask for the next one while it still listens to the end of the last."""
+    from clockwire import cycle_bits
+    quiet = quiet_cycles(spec) * cycle_bits(spec)
+    return max(min_gap_bits(spec), quiet + 0.5 if quiet else 0)

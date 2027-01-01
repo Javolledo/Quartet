@@ -15,10 +15,10 @@ out.send(b"hello")
 back.receive()                      # [(b"hello", True)]
 ```
 
-`mode` says what the other device does: it only listens, only speaks, or sends commands (`cmd_resp`). Then `add(..., answers=[...])` takes four payloads, and the chip answers without the host. The two low bits of the first byte of a command choose. A command with a wrong check gets no answer.
+`mode` is what the other device does: it only listens, only speaks, or sends commands (`cmd_resp`). Then `add(..., answers=[...])` takes four payloads, and the chip answers without the host: the two low bits of the first byte choose. A wrong check gets no answer.
 
-`describe()` takes 12 kinds of line code, bit stuffing, a scrambler, parity or CRC, and four ways to end a frame.
+`describe()` takes 12 line codes, stuffing, a scrambler, parity or CRC, four ways to end a frame, and a clock wire that the chip (`clk_chip`) or the device (`clk_dev`) drives.
 
-`protocol.py` tests drawn protocols (`verif/draw`) against the devices of the draw. `many.py SEED N -j J` does it for a whole draw, with one line for each: `speaks`, `no fit` or `fails`.
+`protocol.py` tests drawn protocols (`verif/draw`). `many.py SEED N -j J` tests a whole draw: `speaks`, `no fit` or `fails`.
 
-Missing: wires with a separate clock.
+Two draws that nobody had seen, 600 protocols: 566 speak, 34 do not fit, none fails. Most refusals have a clock wire and a silence as the end of the frame, and that silence can also come inside it.

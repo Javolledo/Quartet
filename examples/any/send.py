@@ -10,6 +10,7 @@ from quartet import isa
 from quartet.asm import assemble
 
 import frame as wire
+import clockwire
 import linecode
 import rehearse
 import timing
@@ -25,6 +26,8 @@ MORE, RAW = 1 << 10, 1 << 4         # TXC: a word follows without a gap. Tag 0: 
 NO_PIN = 15
 FAR = 32767
 FEW_TICKS = 16
+SOONEST, USUAL = 28, 44             # clocks of a follower around the wait before a frame: the end is seen, and the first word is in the unit
+RELAXED_CYCLE = 100                 # the same, in a cycle of CLK
 RELAXED = 25                        # clocks in a tick, for the rehearsal of slow protocols
 EDGE_ERROR = 0.025                  # of a bit: a pulse may be this much longer or shorter than the description says
 
@@ -42,7 +45,22 @@ def pwm_ticks(spec):
 def ticks_per_bit(spec):
     """Periods of the line unit in each bit."""
     kind = spec["line_code"]["kind"]
+    if linecode.clocked(spec) and kind in clockwire.PULSES:
+        return pulses(spec)[0]
     return {"rz": 1, "pdm": 3, "ppm4": 2}.get(kind) or (pwm_ticks(spec)[0] if kind == "pwm" else linecode.chips_of(spec))
+
+
+def pulses(spec):
+    found = clockwire.pulse_ticks(spec)
+    if not found:
+        raise NoFit("pulse", 20, FEW_TICKS, "the widths of the pulses need more than 16 steps")
+    return found
+
+
+def given_per_bit(spec):
+    """Bits that the program hands over for each bit of the frame, at most."""
+    kind = spec["line_code"]["kind"]
+    return {"rz": 1, "pwm": 1, "pdm": 4, "ppm4": 2}.get(kind, linecode.chips_of(spec))
 
 
 def pieces(spec, payload, release=False):
@@ -50,8 +68,10 @@ def pieces(spec, payload, release=False):
     release: the wire is free after the frame, so its last tick takes it to the idle level."""
     kind, bits = spec["line_code"]["kind"], wire.frame_bits(spec, payload)
     illegal, high = spec["frame"]["length_mode"] == "illegal_symbol", 1 - spec["wires"]["idle"]
+    if linecode.clocked(spec) and kind in clockwire.PULSES:
+        return [(bits, 0)] + [([1], 1)] * illegal       # a pulse as long as a bit
     if kind == "rz":
-        return [(bits + [1] * linecode.ends_by_silence(spec), 0)] + [([1] + [0] * release, 1)] * illegal
+        return [(bits + [1] * linecode.marks_end(spec), 0)] + [([1] + [0] * release, 1)] * illegal
     if kind == "pwm":
         return [(bits, 0)] + [([1] * round(1.25 * pwm_ticks(spec)[0]) + [0] * release, 1)] * illegal
     ticks, size = [], ticks_per_bit(spec)
@@ -84,15 +104,38 @@ def words_of(spec, payload, release=False):
 def slot(spec, payload, hz, div, size, gap=None, release=False):
     """The words of a slot. gap: bits of silence after the frame."""
     whole, tail = words_of(spec, payload, release)
-    bits = (tail[-1][0] & 15) + 1
-    ticks = 1 if tail[-1][0] & RAW or spec["line_code"]["kind"] != "pwm" else pwm_ticks(spec)[0]
-    silence = wire.min_gap_bits(spec) if gap is None else gap
-    pause = ceil(bits * ticks * div + silence * hz / spec["rate_bps"]) + 8
-    times = ceil(pause / FAR)
+    quiet = wire.min_gap_bits(spec) if gap is None else gap
+    if clockwire.follows_clock(spec):               # the program sees the end. If the device begins each cycle, it also keeps the silence
+        pause = ceil(_rest(spec, hz)) + 1
+    else:
+        pause = ceil(_last_ticks(spec, tail) * div + quiet * hz / spec["rate_bps"]) + 8
+    times = max(ceil(pause / FAR), 1)
     out = [len(whole), len(tail), ceil(pause / times), times, *whole] + [word for pair in tail for word in pair]
     if len(out) > size:
         raise ValueError(f"the frame needs {len(out)} words and there are {size}")
     return out
+
+
+def _rest(spec, hz):
+    """Clocks from the end that the program sees, on the clock of the device, until it may give the next frame. 0: at once."""
+    bit, cycle = hz / spec["rate_bps"], clockwire.cycle_bits(spec) * hz / spec["rate_bps"]
+    if clockwire.shows_start(spec):                 # the chip begins
+        return cycle / 2 + wire.gap_bits(spec) * bit
+    quiet = wire.quiet_cycles(spec)
+    if not quiet:
+        return 0
+    # the device begins. After its last sample of the silence, and before it asks for the next frame
+    seen = 0 if clockwire.has_shape(spec) else cycle * (0.5 if clockwire.rising(spec) else 0.5 - clockwire.FOLLOW_HOLD)
+    first, last = (quiet - 0.5) * cycle + 6, wire.gap_bits(spec) * bit
+    return max(first + seen - SOONEST, (first + last) / 2 + seen - USUAL, 1)
+
+
+def _last_ticks(spec, tail):
+    """Ticks that the last word lasts."""
+    bits, kind = (tail[-1][0] & 15) + 1, spec["line_code"]["kind"]
+    if linecode.clocked(spec):
+        return bits * (pulses(spec)[0] if kind in clockwire.PULSES else 1)
+    return bits * (1 if tail[-1][0] & RAW or kind != "pwm" else pwm_ticks(spec)[0])
 
 
 def slot_words(spec, longest=LONGEST):
@@ -102,14 +145,17 @@ def slot_words(spec, longest=LONGEST):
     body = 8 * ((frame["fixed_length"] or longest) + (frame["length_mode"] == "in_frame")) + check
     body += body // {"none": 1 << 30, "ones": n, "equal": max(n - 1, 1)}[spec["stuffing"]["mode"]]
     bits = len(frame["preamble_bits"] + frame["start_bits"]) + body + 4
-    kind = spec["line_code"]["kind"]
-    return ceil(bits * {"pwm": 1, "pdm": 4}.get(kind, ticks_per_bit(spec)) / WORD) + FIRST + 8
+    return ceil(bits * given_per_bit(spec) / WORD) + FIRST + 8
 
 
 # ---------------------------------------------------------------- what runs in the chip
-def drive(spec, d):
-    """Adds the sending to a design. line[0]: 1 while the wire is not at its idle level. line[1]: 1 while a frame leaves.
-    tag[0]: the bits are ticks of the line."""
+def drive(spec, d, shape=None, answers=False):
+    """Adds the sending to a design. line[0]: 1 while the wire is not at its idle level. line[1]: 1 while a frame leaves, or CLK if the chip
+    makes it. tag[0]: the bits are ticks of the line. shape: see clockwire.follow_shape(). answers: the other unit receives."""
+    if clockwire.makes_clock(spec):
+        return clockwire.own_clock(spec, d, answers)
+    if clockwire.follows_clock(spec):
+        return clockwire.follow(spec, d, shape, 3 if answers else 1)
     kind = spec["line_code"]["kind"]
     d.assigns["line[1]"] = "tx_act"
     if kind == "rz":
@@ -127,13 +173,32 @@ def drive(spec, d):
         d.assigns["line[0]"] = "tx_act & tx_bit"
 
 
-def fabric(spec):
+def fabric(spec, shape=None, answers=False):
     d = linecode.Design()
-    drive(spec, d)
+    drive(spec, d, shape, answers)
     return d.text("Sends")
 
 
-def program(slots, size):
+SILENCE = """\
+        ld r0, [r4+{PAUSE}]     ; {text}
+        sync r0
+        ld r7, [r4+{TIMES}]
+pause:  waitt r0
+        djnz r7, pause
+"""
+OVER = """\
+over:   ld r0, LU.STAT          ; the device gives the clock, so nobody knows when the last word ends
+        andi r0, 3
+        bnz over
+"""
+
+
+def silence(text):
+    return SILENCE.format(PAUSE=PAUSE, TIMES=TIMES, text=text)
+
+
+def program(slots, size, before="", after=""):
+    """before: what the thread does when the next frame is ready to leave. after: what it does when the last word of a frame is in the unit."""
     return f""".equ HEAD, {HEAD}
 .equ SENT, {SENT}
 .equ SLOT, {size}
@@ -154,6 +219,7 @@ next:   ld r0, [HEAD]
         addi r1, {FIRST}
         ld r3, [r4+{TAIL}]
         ld r2, [r4+{FULL}]
+{before}\
         cmpi r2, 0
         bz k_tail
 k_send: ld r0, [r1]
@@ -168,11 +234,7 @@ k_tail: ld r0, [r1]
         addi r1, 2
         waite LU.TXE
         djnz r3, k_tail
-        ld r0, [r4+{PAUSE}]     ; the last word, and the silence after the frame
-        sync r0
-        ld r2, [r4+{TIMES}]
-pause:  waitt r0
-        djnz r2, pause
+{after}\
         ld r0, [SENT]
         addi r0, 1
         st r0, [SENT]
@@ -196,6 +258,7 @@ class Sender:
     mid: int
     size: int                       # words of a slot
     slots: int
+    ctrl: int = TXEN | FABEN
     units: list = field(default_factory=list)
     cluster: int = 0
     thread: int = 0
@@ -207,8 +270,8 @@ class Sender:
 
 def sender(spec):
     """Sender, or NoFit with the limit."""
-    if linecode.clocked(spec):
-        raise NoFit("not written", 0, 0, "a clock wire: not written yet")
+    if clockwire.follows_clock(spec):
+        return _follower(spec)
     clock = timing.send_clock(spec, ticks_per_bit(spec))
     if not clock:
         raise NoFit("clock, send", 0, 0, "no clock of the chip makes this rate")
@@ -220,16 +283,73 @@ def sender(spec):
     return found
 
 
+def _follower(spec):
+    from receive import clear_end
+    clear_end(spec)
+    in_time(spec, timing.FASTEST)
+    found = build(spec, (timing.FASTEST, None, None))
+    cycle = clockwire.cycle_bits(spec) / spec["rate_bps"]
+    slow = min(timing.FASTEST, round(RELAXED_CYCLE / cycle))
+    for hz in {timing.FASTEST if cycle * timing.FASTEST < 2 * RELAXED_CYCLE else slow, slow}:
+        _asked(spec, hz)
+    return found
+
+
+def _asked(spec, hz):
+    """Rehearses a sender that follows a clock. Raises NoFit, with the shortest silence that the program can do."""
+    def problem(gap):
+        slower = spec | {"frame": spec["frame"] | {"min_gap_bits": gap}}
+        trial = build(slower, (hz, None, None))
+        try:
+            rehearse.following(slower, trial, lambda payload: slot(slower, payload, hz, trial.div, trial.size))
+        except NoFit as error:
+            return error
+    gap = wire.min_gap_bits(spec)
+    error = problem(gap)
+    if error:
+        longer = rehearse.smallest([g for g in rehearse.GAPS if g > gap] or [gap], lambda g: not problem(g))
+        raise error if not longer else NoFit("gap", longer, gap, f"the next frame is ready {longer} bits after the last one, and the device may "
+                                             f"ask for it after {gap:.3g}")
+
+
+def in_time(spec, hz):
+    """Raises NoFit if data changes too late after an edge of CLK."""
+    setup = spec["wires"].get("setup_ns", clockwire.SETUP * 1e9 / spec["rate_bps"] * clockwire.cycle_bits(spec))
+    bits, clock = clockwire.cycle_bits(spec), spec["clock"]
+    need = (clockwire.REACTION + 2 * clockwire.has_shape(spec)) * 1e9 / hz + setup
+    half = lambda rate: bits * 5e8 / rate / (1 + clock["ppm"] * 1e-6) - 2 * clock["jitter_ns"]
+    if clockwire.spare(spec, hz) < 0 and not clockwire.steps(spec, hz):
+        per_bit = setup * spec["rate_bps"]          # the setup time is a part of the bit
+        rate = round((bits * 5e8 / (1 + clock["ppm"] * 1e-6) - per_bit) / (need - setup + 2 * clock["jitter_ns"]))
+        raise NoFit("rate", spec["rate_bps"], rate, f"data has to be ready {setup:.0f} ns before the edge that takes it and changes up to "
+                    f"{need - setup:.0f} ns after the other edge, of {half(spec['rate_bps']):.0f} ns between them: it keeps about {rate} bit/s")
+
+
 def build(spec, clock, thread=0, cluster=0):
+    """clock: (hz, DIV, _). With the clock of the device only hz counts."""
     hz, div, _ = clock
+    shape, ctrl, follows = None, TXEN | FABEN, clockwire.follows_clock(spec)
+    if follows:
+        shape = clockwire.follow_shape(spec, hz) if clockwire.has_shape(spec) else None
+        if clockwire.has_shape(spec) and not shape:
+            raise NoFit("clock, send", 0, 0, "the chip is too slow for the pulses inside a cycle of CLK")
+        div, mid, more = clockwire.follow_timer(spec, hz, shape)
+        ctrl |= more
     size = slot_words(spec)
     slots = min(SPACE // size, 16)
     if not slots:
         raise NoFit("memory", size, SPACE, f"a frame needs {size} words of data")
-    if WORD * div < 28:             # k_send, and one instruction of patience
-        raise NoFit("rate", 28, WORD * div, f"a word lasts {WORD * div} clocks and the loop needs 28")
-    mid = round(div * spec["line_code"].get("duty_pct", 50) / 100)
-    return Sender(spec, assemble(program(slots, size), "send.s"), hz, div, mid, size, slots, [fabric(spec)], cluster, thread)
+    word = WORD * hz / spec["rate_bps"] / given_per_bit(spec)
+    if word < 28:                   # k_send, and one instruction of patience
+        raise NoFit("rate", 28, round(word), f"a word lasts {word:.0f} clocks and the loop needs 28")
+    if not follows:
+        mid = div // 2 if linecode.clocked(spec) else round(div * spec["line_code"].get("duty_pct", 50) / 100)
+    if follows:                     # the next frame is ready as soon as the wire is free, because the device may ask for it at once
+        order = dict(before=OVER + (silence("the silence after the last frame") if _rest(spec, hz) else ""))
+    else:
+        order = dict(after=silence("the last word, and the silence after the frame"))
+    code = assemble(program(slots, size, **order), "send.s")
+    return Sender(spec, code, hz, div, mid, size, slots, ctrl, [fabric(spec, shape)], cluster, thread)
 
 
 def add(board, spec, *, cluster=0, thread=0, unit=0, group=0, pins=("uio0", "uio1"), found=None):
@@ -241,8 +361,8 @@ def add(board, spec, *, cluster=0, thread=0, unit=0, group=0, pins=("uio0", "uio
     s = build(spec, (found.hz, found.div, None), thread, cluster)
     board.thread(thread, s.program, data={HEAD: 0, SENT: 0}, group=group, cluster=cluster)
     board.memory(s.ring + isa.PAGE_WORDS - RING, size=isa.PAGE_WORDS, group=group, cluster=cluster)
-    board.line_unit(unit, group=group, cluster=cluster, cfg=compiled(s.units[0]), ctrl=TXEN | FABEN, div=timing.register(s.div), mid=s.mid,
-                    psel=NO_PIN * 0x1111)
+    board.line_unit(unit, group=group, cluster=cluster, cfg=compiled(s.units[0]), ctrl=s.ctrl, div=timing.register(s.div), mid=s.mid,
+                    psel=NO_PIN * 0x1101 | isa.READ_PINS.index(pins[1]) << 4 if clockwire.follows_clock(spec) else NO_PIN * 0x1111)
     outputs(board, spec, pins, unit, group, cluster, "always")
     return s
 
@@ -257,6 +377,8 @@ def outputs(board, spec, pins, unit, group, cluster, enable):
     board.pin(pins[0], enable=enable, idle=rest(idle), invert=bool(idle), **where)
     if kind == "diff":
         board.pin(pins[1], enable=enable, idle=rest(1 - idle), invert=not idle, **where)
+    if kind == "clk_chip":
+        board.pin(pins[1], enable="always", idle=0, **where | dict(line=(unit, 1)))
 
 
 class Port:
@@ -281,6 +403,9 @@ class Port:
     def flush(self):
         """Returns when the last frame has left."""
         self._until(lambda: self._sent() == self.head)
+        if clockwire.follows_clock(self.s.spec):
+            status = isa.lu_address(self.s.thread // 2, "STAT")
+            self._until(lambda: not self.link.read_word(self.s.cluster, status) & 3)
 
     def _until(self, done):
         high = isa.sys_address("TIMEH")

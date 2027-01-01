@@ -93,6 +93,11 @@ module rehearse;
    parameter TXC = 0, TWO = 1, WATCH = 0, DIV1 = DIV, MID1 = MID;
    // The second unit answers on the wire. A change with bit 4 waits until the answer is over, and all that follow start from there
    parameter ANSWER = 0, IDLE = 0, DRAIN = 0, PATIENCE = 100000;
+   // The second unit makes CLK on its line 1 for a device. A change with bit 6 waits for the edge that begins a cycle, as with bit 4. Bit 7
+   // forgets an edge that came before. EDGE: the level of CLK after that edge
+   parameter ASKED = 0, EDGE = 0; reg asks = 0, was_clk = 0;
+   // Bit 8 waits until CLK has not moved for STILL clocks. With an answer the thread enables the pin of data
+   parameter STILL = 0; reg [31:0] moved = 0; reg held = 0;
    reg [31:0] offset = 0, quiet = 0; reg was_on = 0, gone = 0;
    reg [15:0] prog [0:1023], data [0:1023]; reg [47:0] wave [0:N-1];
    reg [3:0] shown = 4'hx;
@@ -108,18 +113,24 @@ module rehearse;
       #18 start = 0;
    end
    wire on = line1[1];
-   wire data_wire = ANSWER == 0 ? level[0] : DRAIN ? level[0] & ~line1[0] : on ? line1[0] ^ IDLE[0] : level[0];
+   wire [3:0] seen1 = {line1[3:1], line1[0] & (held | ~ASKED[0])};
+   wire shows = ANSWER ? line1[0] : line0[0];                     // the chip has a first level on the wire. A change with bit 5 waits for it
+   wire data_wire = ANSWER == 0 ? level[0] : DRAIN ? level[0] & ~line1[0] : (ASKED ? held : on) ? line1[0] ^ IDLE[0] : level[0];
    always @(posedge clk) begin
-      now <= now + 1; first <= {level[3:1], data_wire}; pins <= first; cross0 <= line0[3:2]; cross1 <= line1[3:2];
+      now <= now + 1; first <= {level[3:2], ASKED ? line1[1] : level[1], data_wire}; pins <= first; cross0 <= line0[3:2]; cross1 <= line1[3:2];
       was_on <= on; if (was_on & ~on) gone = 1;
-      while (at < N && (wave[at][4] ? gone : wave[at][47:16] + offset <= now)) begin
-         if (wave[at][4]) begin offset = now - wave[at][47:16]; gone = 0; $display("resume %0d", now); end
+      if (ASKED && ANSWER && held && level[0] != IDLE[0]) $display("error 2: two drivers at %0d", now);
+      was_clk <= line1[1]; if (line1[1] != was_clk) moved = now; if (ASKED && line1[1] != was_clk && line1[1] == EDGE) asks = 1;
+      while (at < N && (wave[at][4] ? gone : wave[at][6] ? asks : wave[at][8] ? wave[at][47:16] + offset <= now && now - moved > STILL : wave[at][47:16] + offset <= now && (~wave[at][5] | shows))) begin
+         if (wave[at][7]) asks = 0;
+         if (wave[at][6]) begin offset = now - wave[at][47:16]; asks = 0; $display("cycle %0d", now); end
+         else if (wave[at][4] | wave[at][5] | wave[at][8]) begin offset = now - wave[at][47:16]; gone = 0; $display("resume %0d", now); end
          else level = wave[at][3:0];
          at = at + 1; quiet = now;
       end
       if (WATCH && !start && line0 !== shown) begin $display("line %0d %b", now, line0); shown <= line0; end
-      if (ANSWER && !start && line1 !== shown) begin $display("line %0d %b", now, line1); shown <= line1; end
-      if ((at >= N && now >= LAST + offset) || (ANSWER && now - quiet > PATIENCE)) begin $display("end"); $finish; end
+      if (ANSWER && !start && seen1 !== shown) begin $display("line %0d %b", now, seen1); shown <= seen1; end
+      if ((at >= N && now >= LAST + offset) || ((ANSWER || WATCH || ASKED) && now > LAST + PATIENCE && now - quiet > PATIENCE)) begin $display("end"); $finish; end
    end
    // ---- the thread of this clock
    wire [1:0] t = now[1:0]; wire run = RUN[t] & ~start;
@@ -174,6 +185,7 @@ module rehearse;
                4: if (~neg[t]) pc[t] <= jump;  5: if (is_due) pc[t] <= jump;  6: if (~is_due) pc[t] <= jump;  7: pc[t] <= s[9:0];
             endcase
             5: if (y != 0) pc[t] <= jump;
+            8: if (ins[11:8] == 0) held <= ins[6];
             9: if (level_now == ins[7] | ins[5] | (ins[6] & is_due)) begin z[t] <= level_now != ins[7]; neg[t] <= 0; end
                else pc[t] <= pc[t];
             10: case (ins[8:7])
@@ -199,7 +211,7 @@ module rehearse;
        .addr(address[3:0]), .wd(d), .clear(taken0[3:0]), .flag(flag0), .q(q0));
    generate if (TWO) begin : g_two
    unit #(.U(1), .DIV(DIV1), .MID(MID1), .SYNC(SYNC), .POLY(POLY1), .SEED(SEED1), .CTRL(CTRL), .TXC(TXC)) b
-      (.clk(clk), .start(start), .now(now[15:0]), .pin({2'b00, cross0}), .line(line1), .wr(st & address[11:8] == 5), .rd(ld & address[11:8] == 5),
+      (.clk(clk), .start(start), .now(now[15:0]), .pin({pins[1:0], cross0}), .line(line1), .wr(st & address[11:8] == 5), .rd(ld & address[11:8] == 5),
        .addr(address[3:0]), .wd(d), .clear(taken1[3:0]), .flag(flag1), .q(q1));
    end else begin : g_one
       assign line1 = 0; assign flag1 = 0; assign q1 = 0;

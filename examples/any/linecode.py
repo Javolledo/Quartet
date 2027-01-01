@@ -17,10 +17,11 @@ CHIPS = {"nrz": 1, "nrzi_1": 1, "nrzi_0": 1, "manchester_01": 2, "manchester_10"
 WIDTH = {"pin": 4, "pin_q": 2, "tag": 4, "line": 4, "ev": 2}
 INPUTS = ("pin", "pin_q", "tx_bit", "tx_end", "tx_half", "tx_act", "rx_mid", "rx_end", "crc_msb", "rx_hunt", "rx_last", "tag")
 OUTPUTS = ("line", "rx_bit", "rx_valid", "tx_stall", "restart", "ev", "crc_bit", "crc_valid", "rx_cut")
+CLOCKED = ("clk_dev", "clk_chip")  # who makes CLK
 
 
 def clocked(spec):
-    return spec["wires"]["kind"] in ("clk_dev", "clk_chip")
+    return spec["wires"]["kind"] in CLOCKED
 
 
 def chips_of(spec):
@@ -39,8 +40,8 @@ class Design:
     def text(self, title):
         body = [f"   {w}" for w in self.wires]
         if self.counter:
-            enable, clear, limit, name = self.counter
-            body.append(f"   fabric_counter #(.LIMIT({limit}), .CLR_EN(1)) u_{name} (.clk(clk), .rst_n(rst_n), .en({enable}), "
+            enable, clear, limit, name, *free = self.counter      # free: 0 if the clear does not wait for the enable
+            body.append(f"   fabric_counter #(.LIMIT({limit}), .CLR_EN({free[0] if free else 1})) u_{name} (.clk(clk), .rst_n(rst_n), .en({enable}), "
                         f".clr({clear}), .q({name}_q), .tc({name}_end));")
         for name, (width, step) in self.regs.items():
             size = f"[{width - 1}:0] " if width > 1 else ""
@@ -127,11 +128,18 @@ def front(spec, design, choice=None, hard_phase=False):
     now = "pin_q[0]"
     d, regs = design, design.regs
     edge = "(pin[1] & ~pin_q[1])" if spec["wires"].get("clk_edge") == "rising" else "(~pin[1] & pin_q[1])"
-    needs_busy = not (clocked(spec) and kind not in ("ppm4", "pdm", "pwm")) and kind != "pwm"
-    tick = "rx_mid"
+    by_clock, stopping = takes_clock(spec), ends_by_clock(spec)
+    needs_busy = listens_to_line(spec)
+    tick = edge if by_clock else "rx_mid"
+    if stopping:                                    # the timer begins again at each edge of CLK, and only the end lets it finish
+        d.assigns["restart"] = edge
+        regs["going"] = (1, f"going <= {edge} | (going & ~rx_end);")
+    stopped = "rx_end & going" if stopping else None
+    if by_clock and not needs_busy and not stopping and early_pattern(spec):
+        regs["going"] = (1, f"going <= going | {edge};")
     if needs_busy:
         regs["busy"] = (1, f"busy <= busy | {active};" if kind != "pdm" else f"busy <= busy | {rise};")
-        tick = "rx_mid & busy"
+        tick += " & busy" if kind != "rz" or not by_clock else ""
 
     if kind == "pwm":                               # the level in the middle between the two widths, once after each edge
         d.assigns["restart"] = rise
@@ -147,25 +155,28 @@ def front(spec, design, choice=None, hard_phase=False):
         end = "rx_end & late & busy" if silent else f"rx_mid & {held} & busy"
         return f"busy & {rise}", "late", end if wants_bad else None
     if kind == "rz":                                # was there a pulse in this bit?
-        d.assigns["restart"] = rise
         if clocked(spec):
             regs["seen"] = (1, f"seen <= {rise} | (seen & ~{edge});")
-            return edge, "seen", f"rx_mid & {held}" if wants_bad else None
+            if not wants_bad:                       # a silence after many zeros looks like more zeros: see tail.py
+                return edge, "seen", stopped
+            d.assigns["restart"] = rise             # a pulse is known to be a legal one after the edge, so each bit leaves at the next one
+            regs["begun"] = (1, f"begun <= begun | {edge};")
+            regs["prior"] = (1, f"if ({edge}) prior <= seen;")
+            return f"{edge} & begun", "prior", f"rx_mid & {held}"
+        d.assigns["restart"] = rise
         regs["seen"] = (1, f"seen <= {rise} | (seen & ~rx_mid);")
         return tick, "seen", f"{tick} & {held}" if wants_bad and not silent else None
 
-    if clocked(spec) and kind != "ppm4":
-        tick = edge
-    else:
+    if not by_clock:
         d.assigns["restart"] = "pin[0] ^ pin_q[0]"
     if kind == "nrz":
-        return tick, now, None
+        return tick, now, stopped
     if kind in ("nrzi_1", "nrzi_0"):
         regs["last"] = (1, f"if ({tick}) last <= {now};")
         if idle:                                    # a flip-flop starts at 0, the line at 1
             regs["last"] = (1, f"if ({tick}) last <= ~{now};")
         toggles = f"({now} ^ last)" if not idle else f"({now} ~^ last)"
-        return tick, toggles if kind == "nrzi_1" else f"(~{toggles})", None
+        return tick, toggles if kind == "nrzi_1" else f"(~{toggles})", stopped
 
     size = {"ppm4": 4}.get(kind, chips_of(spec))
     phase = phase_counter(design, size, tick, needs_busy, hard_phase, first_edge(spec) % size)
@@ -173,14 +184,14 @@ def front(spec, design, choice=None, hard_phase=False):
         if wants_bad:
             regs["last"] = (1, f"if ({tick}) last <= {now};")
         value = now if kind == "manchester_10" else f"(~{now})"
-        return f"{tick} & {phase(1)}", value, f"{tick} & {phase(1)} & (last ~^ {now})" if wants_bad else None
+        return f"{tick} & {phase(1)}", value, f"{tick} & {phase(1)} & (last ~^ {now})" if wants_bad else stopped
     if kind.startswith("biphase"):
         flip = "~" if idle else ""
         regs["last"] = (1, f"if ({tick}) last <= {flip}{now};")
         change = f"({now} ^ last)" if not idle else f"({now} ~^ last)"
         still = f"~{change}" if not silent else f"~last & {'' if idle else '~'}{now}"       # last: the level was not the idle one
         return (f"{tick} & {phase(1)}", change if kind == "biphase_mark" else f"(~{change})",
-                f"{tick} & {phase(0)} & {still}" if wants_bad else None)
+                f"{tick} & {phase(0)} & {still}" if wants_bad else stopped)
     if kind == "ppm4":
         # The first bit is known after two slots and the second one at the end, so they leave in the slots 2 and 3.
         regs["early"] = (1, f"if ({tick} & ~({phase('high')})) early <= {held} | (early & {phase('low')});")
@@ -191,14 +202,15 @@ def front(spec, design, choice=None, hard_phase=False):
             regs["blank"] = (1, f"if ({tick}) blank <= ({phase(0)} | blank) & ~{held};".replace("~~", ""))
             bad = f"{tick} & {phase(3)} & blank & ~{held}".replace("~~", "")
         return f"{tick} & {phase('high')}", value, bad
-    return invented(spec, design, choice, tick, phase, now, wants_bad)
+    valid, value, bad = invented(spec, design, choice, tick, phase, now, wants_bad)
+    return valid, value, bad or stopped
 
 
 def first_edge(spec):
-    """Chips, or slots, from the start of a frame to its first edge: the receiver begins to count there."""
+    """Chips, or slots, from the start of a frame to its first edge: the receiver begins to count there, or at the first edge of CLK."""
     from frame import edges
     size = {"ppm4": 2}.get(spec["line_code"]["kind"], chips_of(spec))
-    return round(edges(spec, bytes(spec["frame"]["fixed_length"] or 1))[0][0][0] * size) if not clocked(spec) else 0
+    return round(edges(spec, bytes(spec["frame"]["fixed_length"] or 1))[0][0][0] * size) if not (takes_clock(spec) and spec["wires"]["kind"] == "clk_dev") else 0
 
 
 def phase_counter(design, size, tick, needs_busy, hard, skipped=0):
@@ -304,6 +316,8 @@ def registered(design, valid, bit, bad):
 def without_illegal(spec, valid, bad):
     """In some codes the illegal symbol is found at the place where a bit would count. It is not a bit."""
     kind = spec["line_code"]["kind"]
+    if ends_by_clock(spec):
+        return valid
     same_time = kind.startswith(("manchester", "invented")) or (kind == "rz" and not clocked(spec)) or (kind == "ppm4" and ends_by_silence(spec))
     return f"{valid} & ~({bad})" if bad and same_time else valid
 
@@ -316,6 +330,21 @@ def finish(design, valid, bit, bad):
 
 
 def ends_by_silence(spec):
+    """Nothing but a quiet line shows the end to a receiver. If the device stops CLK, that shows it."""
+    return spec["frame"]["length_mode"] == "end_of_signal" and not ends_by_clock(spec)
+
+
+def takes_clock(spec):
+    """The receiver samples data with CLK. The codes with a shape inside a cycle show their own time."""
+    return clocked(spec) and spec["line_code"]["kind"] not in ("pwm", "ppm4")
+
+
+def ends_by_clock(spec):
+    return spec["frame"]["length_mode"] == "end_of_signal" and spec["wires"]["kind"] == "clk_dev" and takes_clock(spec)
+
+
+def marks_end(spec):
+    """One more pulse follows the last bit, so that the silence has a beginning."""
     return spec["frame"]["length_mode"] == "end_of_signal" and not clocked(spec)
 
 
@@ -323,26 +352,6 @@ def early_pattern(spec):
     """Where the last 8 bits of the header also end earlier in it, or 0. The program then turns the receiver on in the middle."""
     header = spec["frame"]["preamble_bits"] + spec["frame"]["start_bits"]
     return max([i for i in range(8, len(header)) if header[i - 8:i] == header[-8:]], default=0)
-
-
-def send_chips(spec, design):
-    """Line 0 data, line 1 clock. With a clock the host gives two chips each time, data and clock."""
-    if not clocked(spec):
-        design.assigns["line[0]"] = "tx_act & tx_bit" if not spec["wires"]["idle"] else "~tx_act | tx_bit"
-        return
-    if has_plain_clock(spec):
-        design.assigns["line[0]"] = "tx_act & tx_bit" if not spec["wires"]["idle"] else "~tx_act | tx_bit"
-        design.assigns["line[1]"] = "tx_act & ~tx_half" if spec["wires"]["clk_edge"] == "rising" else "tx_act & tx_half"
-        return
-    design.regs["odd_chip"] = (1, "odd_chip <= tx_act & (odd_chip ^ tx_end);")
-    design.regs["keep"] = (1, "if (~odd_chip) keep <= tx_bit;")
-    design.regs["both"] = (2, "if (~tx_act) both <= %s; else if (odd_chip) both <= {tx_bit, keep};" % ("2'b01" if spec["wires"]["idle"] else "2'b00"))
-    design.assigns["line[0]"], design.assigns["line[1]"] = "both[0]", "both[1]"
-
-
-def has_plain_clock(spec):
-    """One period of the clock per chip."""
-    return spec["line_code"]["kind"] not in ("rz", "pwm", "pdm", "ppm4")
 
 
 class Units(list):
@@ -382,7 +391,7 @@ def receivers(spec, drive=None):
     """Candidates for receiving: (way, [Units]), the cheapest first. drive(design) makes the second unit send, too."""
     code = spec["line_code"]
     ends = [(*end, stops) for end in ways_to_end(spec)
-            for stops in ((True, False) if ends_open(spec) and spec["line_code"]["kind"] != "pwm" else (False,))]
+            for stops in ((True, False) if ends_open(spec) and listens_to_line(spec) else (False,))]
     stuffed, mixed = spec["stuffing"]["mode"] != "none", bool(spec["scrambling"]["taps"])
     has_crc = spec["check"]["kind"] == "crc"
     simple = code["kind"] != "invented"
@@ -409,7 +418,7 @@ def receivers(spec, drive=None):
         if stops:
             quiet(d, either(bad, wrong))
         if early_pattern(spec):
-            d.assigns["ev[0]"] = "busy" if "busy" in d.regs else "open"
+            d.assigns["ev[0]"] = next(name for name in ("busy", "going", "open") if name in d.regs)
         if (mixed and not in_flops) or has_crc:
             d.assigns["crc_bit"], d.assigns["crc_valid"] = plain, valid
         if to_other:
@@ -438,7 +447,7 @@ def receivers(spec, drive=None):
             if end[3]:
                 quiet(d, bad)
         if early_pattern(spec):
-            d.assigns["ev[0]"] = "busy" if "busy" in d.regs else "open"
+            d.assigns["ev[0]"] = next(name for name in ("busy", "going", "open") if name in d.regs)
         if has_crc:
             watch(d, "pin[2]", "pin[3]")
         return d.text("Finds the bits")
@@ -461,7 +470,15 @@ def receivers(spec, drive=None):
 
 def ends_open(spec):
     """The end of the frame comes from the wire and not from a length."""
-    return spec["frame"]["length_mode"] == "illegal_symbol" or ends_by_silence(spec)
+    return spec["frame"]["length_mode"] in ("illegal_symbol", "end_of_signal")
+
+
+def listens_to_line(spec):
+    """The receiver waits for the first active level of the line: front() has a register for it."""
+    kind, waits = spec["line_code"]["kind"], spec["wires"]["kind"] == "clk_chip"
+    if takes_clock(spec) and kind == "rz":          # only to know when the header comes
+        return waits and bool(early_pattern(spec))
+    return kind != "pwm" and (waits or not takes_clock(spec))
 
 
 def watch(design, bit, valid):
@@ -470,105 +487,16 @@ def watch(design, bit, valid):
         design.assigns[f"{name}_bit"], design.assigns[f"{name}_valid"] = bit, valid
 
 
+def alone(drive):
+    """A second unit that only has the work of drive(design)."""
+    d = Design()
+    drive(d)
+    return d.text("Sends, or makes CLK")
+
+
 def adder(drive):
     d = Design()
     watch(d, "pin[0]", "pin[1]")
     if drive:
         drive(d)
     return d.text("CRC of the other unit")
-
-
-def sender(spec):
-    d = Design()
-    send_chips(spec, d)
-    return d.text("Sends chips that the host prepared")
-
-
-def full_sender(spec, hard_phase, registered_line):
-    """Line code, stuffing and scrambling from the plain bits, for the codes made of chips. tag[0]: the word is after the start pattern.
-
-    The host can prepare all this, so no protocol needs it. It shows what the chip could send without the host."""
-    d, code, idle = Design(), spec["line_code"], spec["wires"]["idle"]
-    kind, size = code["kind"], chips_of(spec)
-    mode, n = spec["stuffing"]["mode"], spec["stuffing"]["n"]
-    stuffed, mixed = mode != "none", bool(spec["scrambling"]["taps"])
-    if size > 1:
-        phase = phase_counter(d, size, "tx_end & tx_act", False, hard_phase and not stuffed)
-        end = phase(size - 1)
-    else:
-        phase, end = None, "1'b1"
-    bit = "(tx_bit ^ (crc_msb & tag[0]))" if mixed else "tx_bit"
-    if stuffed:
-        bit = f"(run_end ? {'~newest' if mode == 'equal' else chr(49) + chr(39) + 'b0'} : {bit})"
-    d.wires.append(f"wire code_bit = {bit};")
-    step = f"tx_end & {end}"
-    if mode == "equal":
-        d.regs["newest"] = (1, f"if ({step}) newest <= code_bit;")
-        d.regs["first"] = (1, f"if ({step}) first <= ~tag[0];")
-        d.counter = (step, "(code_bit ^ newest) | first", n - 1, "run")
-    elif mode == "ones":
-        d.counter = (step, "~code_bit | ~tag[0]", n, "run")
-    stall = ([f"~({end})"] if size > 1 else []) + (["run_end"] if stuffed else [])
-    if stall:
-        d.assigns["tx_stall"] = " | ".join(stall)
-    if mixed:
-        d.assigns["crc_bit"] = "tx_bit"
-        d.assigns["crc_valid"] = f"{step} & tag[0]" + (" & ~run_end" if stuffed else "")
-    level = sent_level(spec, d, phase, step)
-    rest = "1'b1" if idle else "1'b0"
-    if registered_line:
-        d.regs["wire_level"] = (1, f"wire_level <= tx_act ? {level} : {rest};" if not idle else f"wire_level <= tx_act ? ~{level} : 1'b0;")
-        d.assigns["line[0]"] = "~wire_level" if idle else "wire_level"
-    else:
-        d.assigns["line[0]"] = f"tx_act ? {level} : {rest}"
-    if clocked(spec):
-        tick = "tx_act & ~tx_half" if spec["wires"]["clk_edge"] == "rising" else "tx_act & tx_half"
-        if registered_line:
-            d.regs["wire_clock"] = (1, f"wire_clock <= {tick};")
-        d.assigns["line[1]"] = "wire_clock" if registered_line else tick
-    return d.text("Sends plain bits")
-
-
-def sent_level(spec, d, phase, step):
-    """Level of the wire now, from code_bit and the state of the line code."""
-    code, idle, kind = spec["line_code"], spec["wires"]["idle"], spec["line_code"]["kind"]
-    if kind == "nrz":
-        return "code_bit"
-    if kind.startswith("manchester"):
-        return f"(code_bit ^ {phase(1)})" if kind == "manchester_01" else f"(code_bit ~^ {phase(1)})"
-    if kind.startswith(("nrzi", "biphase")):        # last: is the level the one that is not idle?
-        turn = "code_bit" if kind in ("nrzi_1", "biphase_mark") else "~code_bit"
-        d.regs["last"] = (1, f"if ({step}) last <= last ^ {'' if kind.startswith('nrzi') else '~'}({turn});")
-        now = f"(last ^ ({turn}))" if kind.startswith("nrzi") else f"({phase(1)} ? ~last ^ ({turn}) : ~last)"
-        return f"(~{now})" if idle else now
-    bits = 1 if code["states"] == 2 else 2
-    names = ["code_bit"] + ([f"state[{b}]" for b in range(bits)] if bits > 1 else ["state"])
-    rows = {(b,) + tuple(s >> i & 1 for i in range(bits)): row[b] for s, row in enumerate(code["table"]) for b in (0, 1)}
-    new = [table_expression({key: way["next"] >> i & 1 for key, way in rows.items()}, names) for i in range(bits)]
-    d.regs["state"] = (bits, f"if ({step}) state <= {{{', '.join(reversed(new))}}};")
-    return "(" + " | ".join(f"({phase(c)} & {table_expression({key: way['out'][c] for key, way in rows.items()}, names)})"
-                            for c in range(code["chips"])) + ")"
-
-
-def shape_sender(spec, ticks, places, middle):
-    """Pulses of return-to-zero and pulse-width codes, from plain bits. The hard counter divides the bit in ticks.
-
-    places: (end of the pulse of a 0, end of the pulse of a 1), in ticks. middle: the tick of the edge of the clock."""
-    d, idle = Design(), spec["wires"]["idle"]
-    d.counter = ("tx_end", "1'b0", ticks - 1, "tick")
-    d.assigns["tx_stall"] = "~tick_end"
-    d.regs["pulse"] = (1, f"pulse <= tx_act & (tx_bit ? tick_q < {places[1]} : tick_q < {places[0]});")
-    d.assigns["line[0]"] = "~pulse" if idle else "pulse"
-    if clocked(spec):
-        d.regs["wire_clock"] = (1, f"wire_clock <= tx_act & (tick_q {'>=' if spec['wires']['clk_edge'] == 'rising' else '<'} {middle});")
-        d.assigns["line[1]"] = "wire_clock"
-    return d.text("Sends pulses")
-
-
-def slot_sender(spec):
-    """4-PPM with a clock: the host prepares the slots, and the clock changes in the middle of each four."""
-    d, idle = Design(), spec["wires"]["idle"]
-    d.counter = ("tx_end", "1'b0", 3, "slot")
-    d.assigns["line[0]"] = "~tx_act | tx_bit" if idle else "tx_act & tx_bit"
-    d.assigns["line[1]"] = "tx_act & " + ("slot_q[1]" if spec["wires"]["clk_edge"] == "rising" else "~slot_q[1]")
-    return d.text("Sends slots")
