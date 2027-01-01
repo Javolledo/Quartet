@@ -1,6 +1,7 @@
 """10BASE-T: eth10.py against the independent station of verif/devices/eth10."""
 import os
 import random
+from binascii import crc32
 
 import cocotb
 from cocotb.simtime import get_sim_time
@@ -42,6 +43,7 @@ class Rig:
         self.board.interrupts(events=3 << 2 * thread)
         self.net = eth10.Ethernet(None, self.port)
         self.time = Timebase(ppm, jitter, seed=1)
+        self.dropped = 0                        # what the chip had counted at the last look
 
     async def __aenter__(self):
         for pin in self.chip.routes:
@@ -122,7 +124,7 @@ async def both_directions(dut):
         await exchange(rig, (64, 65) if RTL else (64, 65, 66, 67, 127, 128))
         await quiet_end(rig)
         words = len(rig.board._threads[0, 0]["words"])
-        print(f"RESOURCES eth10: 1 thread, 1 line unit, 7 LUTs, {words} program words, 256 data words, 10000000 bit/s", flush=True)
+        print(f"RESOURCES eth10: 1 thread, 1 line unit, 15 LUTs, {words} program words, 256 data words, 10000000 bit/s", flush=True)
 
 
 @cocotb.test()
@@ -303,20 +305,63 @@ async def limits(dut):
 
 @cocotb.test(**MODEL_ONLY)
 async def link_pulses(dut):
-    """Without frames there is a pulse every 16 ms, and the chip tells whether the other end sends them too."""
+    """Without frames there is a pulse every 11 ms, and the chip tells whether the other end sends them too."""
     async with Rig(dut) as rig:
         assert not (await rig.host("status")).link
         pulses = rig.chip.spawn(rig.station.link())
         await delay(17e6)
         assert (await rig.host("status")).link
         await rig.host("send", message(64)[:-4])
-        await delay(34e6)
+        await delay(25e6)
         ours = [start for side, start in rig.checker.pulses if side == 1]
-        assert len(ours) == 3 and all(14e6 < b - a < 18e6 for a, b in zip(ours, ours[1:])), ours
+        assert len(ours) == 3 and 10e6 < ours[2] - ours[1] < 12e6, ours         # the first two have a frame in between
         rig.chip.report.clean()
         pulses.cancel()
         await delay(7 * 16e6)
         assert not (await rig.host("status")).link
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+async def pulses_while_receiving(dut):
+    """Frames that come in slow the program down. The pulses stay within 8 to 24 ms, here with a 20th of the looks between them."""
+    async with Rig(dut) as rig:
+        looks = rig.port.page + eth10.PULSE_LOOKS
+        await rig.chip.write(0, looks, (await rig.chip.read(0, looks)) // 20)
+        await delay(12e6)
+        seen = len(rig.checker.pulses)
+        for _ in range(30):
+            await put(rig, message(200))                        # too long, so they need no host
+        ours = [start for side, start in rig.checker.pulses[seen:] if side == 1]
+        assert len(ours) > 2 and all(8e6 < 20 * (b - a) < 24e6 for a, b in zip(ours, ours[1:])), ours
+        print(f"PULSES eth10: {20 * max(b - a for a, b in zip(ours, ours[1:])) / 1e6:.1f} ms while receiving", flush=True)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(pause=(0, 10))
+async def link_lost(dut, pause):
+    """The other end is silent, and the chip sends without pause or every 10 ms. The link lasts 50 to 150 ms more."""
+    async with Rig(dut, pages=3, longest_send=1518, longest_receive=64) as rig:
+        await rig.station.send(message(64))
+        end = get_sim_time("ns")
+        frame = message(1518, 2, THEIRS, OURS)[:-4]
+        await delay(100 * BIT)
+        if not pause:
+            # 100 ms full of frames take minutes here, so the time stamp of the chip goes 78 units of 2^16 clocks back.
+            stamp = rig.port.page + eth10.HEARD
+            await rig.chip.write(0, stamp, (await rig.chip.read(0, stamp) - 78) % 65536)
+            end -= 78 * 65536 * 1000 / 60
+        while (await rig.host("status")).link:
+            assert get_sim_time("ns") - end < 150e6
+            await rig.host("send", frame)
+            await delay(1 + pause * 1e6)
+        silent = (get_sim_time("ns") - end) / 1e6
+        assert 50 < silent < 150, silent
+        print(f"LINK eth10: lost after {silent:.0f} ms", flush=True)
+        await rig.station.send(message(64))
+        await delay(100 * BIT)
+        assert (await rig.host("status")).link
         await rig.healthy()
 
 
@@ -333,8 +378,7 @@ async def damaged_frames(dut):
     """What the station can damage. The chip drops the frame, counts it and receives the next one."""
     good = message(80, 5)
     cases = [("FCS", dict(fault="FCS"), good, 1), ("MANC", dict(fault="MANC"), good, 0), ("PRE", dict(fault="PRE"), good, 0),
-             ("SFD", dict(fault="SFD"), good, None), ("SIZE", {}, message(130, 6), 1), ("SIZE", {}, good[:50], None),
-             ("SIZE", {}, eth10.with_crc(good[:60])[:40], None)]
+             ("SFD", dict(fault="SFD"), good, None), ("SIZE", {}, message(130, 6), 1), ("SIZE", {}, good[:50], 1)]
     async with Rig(dut) as rig:
         for rule, settings, frame, damaged in cases:
             before = (await rig.host("status")).damaged
@@ -352,6 +396,229 @@ async def damaged_frames(dut):
             await delay(500 * BIT)
             rig.chip.report.violations.clear()
             await alive(rig)
+        await rig.healthy()
+
+
+def short(size, seed=0):
+    """What a collision leaves, but with a good CRC."""
+    data = random.Random(seed).randbytes(size - 4)
+    return data + crc32(data).to_bytes(4, "little")
+
+
+async def put(rig, frame, extra=(), gap=96):
+    """A frame with some bits after its last byte, as repeaters and transceivers add them."""
+    station = rig.station
+    await delay(max(1, station.end + gap * BIT - get_sim_time("ns")))
+    stream = [(55 - i) % 2 for i in range(56)] + device.bits(b"\xd5" + frame) + list(extra)
+    start = get_sim_time("ns")
+    for i, bit in enumerate(stream):
+        for half in (0, 1):
+            device.drive(station.tx, 1 if bit == half else -1)
+            await delay(start + (2 * i + half + 1) * BIT / 2 - get_sim_time("ns"))
+    station.end = get_sim_time("ns")
+    device.drive(station.tx, 1)
+    await delay(300)
+    device.drive(station.tx, 0)
+
+
+async def counted(rig, frames, damaged):
+    """The chip has these frames and no other, and has counted so many more that it dropped."""
+    got = await rig.taken()
+    assert got == [frame[:-4] for frame in frames], ([len(frame) for frame in got], [len(frame) for frame in frames])
+    total = (await rig.host("status")).damaged
+    assert total - rig.dropped == damaged, (total - rig.dropped, damaged)
+    rig.dropped = total
+
+
+def values(extra):
+    return [[value >> i & 1 for i in range(extra)] for value in range(1 << extra)]
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(size=(64, 65, 66, 127, 128), part=range(2))
+async def extra_bits(dut, size, part):
+    """Up to 7 bits after the last byte do not belong to the frame: it is good if its CRC is, and it is bad if its CRC is. So frames end
+    at every bit of a word. All values of the extra bits, with the shortest gap."""
+    cases = [bits for extra in range(8) for bits in values(extra)][part::2 if size < 66 else 5]
+    async with Rig(dut) as rig:
+        for n in range(0, len(cases), 2):
+            pair = [message(size, n), message(size, n + 1)]
+            bad = bytearray(pair[0])
+            bad[n % size] ^= 1 << n % 8
+            bits = cases[n:n + 2]
+            await put(rig, pair[0], bits[0])
+            await put(rig, bytes(bad), bits[0])
+            await put(rig, pair[1], bits[-1])
+            await counted(rig, pair, 1)
+        await rig.healthy()
+
+
+@cocotb.test()
+async def extra_bits_short(dut):
+    """One value for each number of extra bits, and a frame whose CRC is only right with four of them."""
+    async with Rig(dut) as rig:
+        for extra in (1, 4, 7) if RTL else range(8):
+            pair = [message(64 + extra % 2, extra), message(64, 9)]
+            await put(rig, pair[0], [1] * extra)
+            await put(rig, pair[1])
+            await counted(rig, pair, 0)
+        stream = [1] + [0] * 483
+        state = 0xFFFFFFFF
+        for bit in stream:
+            state = state >> 1 ^ (0xEDB88320 if (state ^ bit) & 1 else 0)
+        stream += [~state >> i & 1 for i in range(32)]
+        await put(rig, b"", stream)
+        await put(rig, pair[1])
+        await counted(rig, [pair[1]], 1)
+        await rig.healthy()
+
+
+@cocotb.test()
+async def short_frames(dut):
+    """Every length under 64 bytes, with a good CRC. They take no buffer, and the frame after two of them is there."""
+    async with Rig(dut) as rig:
+        for size in (5, 36, 63) if RTL else range(5, 64):
+            good = message(64 + size % 3, size)
+            await put(rig, short(size), [1] * (size % 8))
+            await put(rig, short(64 - size % 50, size) if size % 50 else short(20))
+            await put(rig, good)
+            await counted(rig, [good], 2)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+async def longest_frames(dut):
+    """The longest frame passes, also with extra bits, and one byte more is too long, whether the limit is even or odd."""
+    for longest in (64, 65, 66, 127, 128):
+        async with Rig(dut, longest_receive=longest) as rig:
+            for extra in ([], [1], [0] * 7, [1] * 7):
+                for more in range(1, 6):
+                    good = message(longest, more)
+                    await put(rig, message(longest + more, more), extra)
+                    await put(rig, good, extra)
+                    await counted(rig, [good], 1)
+                    if longest > 64:
+                        await put(rig, message(longest - 1, more), extra)
+                        await counted(rig, [message(longest - 1, more)], 0)
+            await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(part=range(3))
+async def after_a_dropped_one(dut, part):
+    """Frames with the shortest gap while the chip sends its longest one. Between good ones there are short, long and wrong ones, and
+    extra bits. The program has the least time then. The start of our frame moves."""
+    async with Rig(dut, pages=3, longest_send=1518, longest_receive=64) as rig:
+        rig.chip.spawn(rig.station.run())
+        ours = message(1518, 1, THEIRS, OURS)
+        for phase in range(part, 24, 3):
+            good = [message(64, n) for n in range(6)]
+            wrong = good[0][:-1] + bytes([good[0][-1] ^ 1])
+            bad = [short(20), wrong, message(70), short(63), message(65), wrong]
+            await rig.host("send", ours[:-4])
+            await delay(20_000 + phase * 1000 * 4 / 60 * 1.1)
+            for n in range(6):
+                await put(rig, bad[(n + phase) % 6], [n & 1] * ((n + phase) % 8))
+                await put(rig, good[n], [1] * ((3 * n + phase) % 8))
+            await rig.sent()
+            await counted(rig, good, 6)
+            assert rig.station.received == [ours], phase
+            rig.station.received.clear()
+        await rig.healthy()
+
+
+@cocotb.test()
+async def shrunk_gap(dut):
+    """Repeaters can leave 47 bits of the gap. They are half duplex, so nothing is being sent then."""
+    async with Rig(dut) as rig:
+        for n in range(2 if RTL else 48):
+            good = [message(64, n), message(65, n)]
+            await delay(1 + n * 77)
+            for before, frame in zip((message(140), short(40)), good):
+                await put(rig, before, [1] * (n % 8), gap=47)
+                await put(rig, frame, [0] * (n % 8), gap=47)
+            await counted(rig, good, 2)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+async def freed_in_a_frame(dut):
+    """With every buffer full the receiver is off. The host frees one in any moment of a frame: that frame is lost, and the next one is not."""
+    async with Rig(dut) as rig:
+        for phase in range(0, 90, 3):
+            full, lost, good = [message(64, n) for n in range(2)], message(64, phase), message(66, phase)
+            for frame in full:
+                await put(rig, frame)
+            await delay(100 * BIT)
+            first = rig.chip.spawn(put(rig, lost))
+            await delay(1 + phase * 8 * BIT - 10_000 if phase > 12 else 1 + phase * 100)
+            got = await rig.host("receive")
+            assert got == full[0][:-4]
+            await first
+            await put(rig, good)
+            rest = await rig.taken()
+            # If the buffer was free before the start pattern, both frames came, and there was no room for the second one.
+            assert rest in ([full[1][:-4], good[:-4]], [full[1][:-4], lost[:-4]]), (phase, [len(frame) for frame in rest])
+            assert phase < 24 or rest[1] == good[:-4], phase
+        await rig.healthy()
+
+
+@cocotb.test()
+@cocotb.parametrize(part=range(1 if RTL else 6))
+async def restarts(dut, part):
+    """The host stops the thread in any moment of a frame that arrives and of one of ours, and starts it again. The next frames pass,
+    also the one that was waiting."""
+    async with Rig(dut, pages=1, longest_send=400) as rig:
+        rig.chip.spawn(rig.station.run())
+        run = isa.sys_address("RUN")
+        ours, queued, last = [message(size, 1, THEIRS, OURS) for size in (400, 90, 75)]
+        for phase in (40,) if RTL else [*range(0, 128, 6), *range(128, 136)][part::6]:
+            for pause in (0, 7) if not RTL else (7,):
+                await rig.host("send", ours[:-4])
+                await rig.host("send", queued[:-4])
+                theirs = rig.chip.spawn(rig.station.send(message(120, int(phase))))
+                await delay(1 + phase * 8 * BIT)
+                await rig.chip.write(0, run, 0)
+                await delay(1 + pause * 1000)
+                await rig.chip.write(0, run, 1)
+                # What came while nobody looked is lost, and the unit says so. From the start on there is no error.
+                await rig.chip.write(0, ERR2, 0xFFFF)
+                await theirs
+                await rig.sent()
+                assert rig.station.received[-1] == queued, phase
+                await rig.taken()
+                rig.chip.report.violations.clear()
+                rig.station.received.clear()
+                await rig.host("send", last[:-4])
+                await rig.sent()
+                assert rig.station.received == [last], phase
+                await put(rig, last)
+                assert await rig.taken() == [last[:-4]], phase
+                rig.chip.report.clean()
+                await rig.healthy()
+
+
+@cocotb.test()
+async def stopped_between_buffers(dut):
+    """The thread has given a frame to the host, and a stop comes before it goes to the next buffer. Host and chip meet again."""
+    async with Rig(dut) as rig:
+        run = isa.sys_address("RUN")
+        for read_first in (False, True):
+            head = rig.port.page + eth10.HEAD
+            before = await rig.chip.read(0, head)
+            frames = [message(64, n) for n in range(4)]
+            await put(rig, frames[0])
+            await delay(200 * BIT)
+            await rig.chip.write(0, run, 0)
+            await rig.chip.write(0, head, before)
+            if read_first:
+                assert await rig.taken() == [frames[0][:-4]]
+            await rig.chip.write(0, run, 1)
+            if not read_first:
+                assert await rig.taken() == [frames[0][:-4]]
+            for frame in frames[1:]:
+                await put(rig, frame)
+                assert await rig.taken() == [frame[:-4]]
         await rig.healthy()
 
 

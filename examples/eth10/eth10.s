@@ -5,22 +5,25 @@
 ; piece, a piece can have 11 instructions if both directions may be busy, 15 with the receiver off and 17 with nothing to send.
 ;
 ; r1 where the next received word goes. r2 next word to send. r3 words that still have to start, 0 = nothing to send.
-; r4 room for received words, 0 = receiver off. r5 where the other work goes on. osr ticks until the next link pulse.
+; r4 room for received words, 0 = receiver off. r5 where the other work goes on. osr looks at the request until the next link pulse.
 
-; Page of the thread. Written once by the host, except HEAD
+; Page of the thread. Written once by the host, except HEAD, STATE and HEARD
 .equ HEAD, 0                ; address of the buffer that is being filled
 .equ LIST, 1                ; address of the list: TXC of the first word, and the words
 .equ ROOM, 2                ; words of the longest frame, plus 1
-.equ TICK, 3                ; clocks between two looks at the request. See `start`
-.equ PULSES, 4              ; ticks between two link pulses
-.equ GOOD_L, 5              ; CRC register after a good frame
-.equ GOOD_H, 6
-.equ C_ON, 7                ; CTRL with and without the receiver
-.equ C_OFF, 8
-.equ REQUEST, 9             ; address of the request: words of LIST, less the first one. Cleared when they start
+.equ PULSES, 3              ; looks at the request between two link pulses
+.equ GOOD_L, 4              ; CRC register after a good frame
+.equ GOOD_H, 5
+.equ C_ON, 6                ; CTRL with the receiver, and without it
+.equ C_IDLE, 7
+.equ C_STEP, 8              ; C_IDLE without HUNT. Each change between both gives the CRC one bit more, see eth10.v
+.equ SPAN, 9                ; lengths that a frame can have
+.equ REQUEST, 10            ; address of the request: words of LIST, less the first one. Cleared when they start
+.equ STATE, 11              ; STAT at the end of the frame
+.equ HEARD, 12              ; when the other end was heard, in units of 2^16 clocks
 ; State for the host
-.equ DAMAGED, 10            ; frames that were dropped
-.equ LINK, 11               ; 0 when the other end was silent for LINK_LIFE pulses of ours
+.equ DAMAGED, 13            ; frames that were dropped
+.equ LINK, 14               ; 0 when the other end has been silent for LINK_LIFE
 ; Then one word for each buffer: 0 = free, or the address after its last byte, in bytes. And then the request, because the host
 ; reads all of it in one burst, and what comes last is the newest.
 
@@ -31,38 +34,45 @@
 
 .equ RAW, 0x1F              ; TXC: 16 bits, and tag 0
 .equ MANCHESTER, 0x0F
-.equ RAW_WORDS, 5           ; at the end of the list: end of the frame and most of the gap
+.equ RAW_WORDS, 6           ; at the end of the list: end of the frame and most of the gap
 .equ PULSE, 1               ; one positive bit of a raw word
-.equ LINK_LIFE, 6
+.equ LINK_LIFE, 92          ; 100 ms. The standard asks for 50 to 150
+.equ SHORTEST, 64           ; bytes of a frame
 
 .equ F_TXE, 1
 .equ F_RXF, 2
 .equ S_HUNT, 4              ; STAT: no frame has started
 .equ S_SILENT, 0x10         ; STAT: no carrier
-.equ S_BYTE, 8              ; high byte of STAT: 8 bits came after the last whole word
+.equ S_BYTE, 8              ; high byte of STAT: bits after the last whole word. A byte, and up to 7 that do not count
 
         ldi   r3, 0
         ldi   r4, 0
+        st    r3, [LINK]
         ld    osr, [PULSES]
-        ld    r0, [TICK]
-        sync  r0
-        teste LU.EV0                ; the silence before the start says nothing about the other end
+        ld    r0, [C_IDLE]          ; the last run can have ended in the middle of a frame
+        st    r0, LU.CTRL
+        ld    r0, LU.RXD            ; and nobody has read its last word
+        teste LU.EV0 | LU.TXE       ; the silence before the start says nothing about the other end
 
-; The other work
+; The other work. With nothing to send it looks for the end of a frame every 15 instructions, because the next one can come after
+; 47 bits if there is a repeater in between
+rest:   jal   r5, loop
 work:   teste LU.EV0                ; the end of a frame, or of a link pulse
         bnz   end
         addi  r4, 0
-        bnz   on
-        ld    r1, [HEAD]            ; the receiver waits until the host has read this buffer
-        ld    r0, [r1+FULL]
-        ld    r0, [r0]
-        addi  r0, 0
-        bz    arm
+        bz    free
 on:     addi  r3, 0
         bnz   rest
-        ld    r0, [TICK]
-        sync  r0
-        jal   r5, loop
+        nowh  r0
+        ld    isr, [HEARD]
+        sub   r0, isr
+        cmpi  r0, LINK_LIFE
+        bn    heard
+        ldi   r0, 0
+        st    r0, [LINK]
+heard:  jal   r5, loop
+        teste LU.EV0
+        bnz   end
         ld    r2, [REQUEST]
         ld    r3, [r2]
         addi  r3, 0
@@ -75,14 +85,10 @@ on:     addi  r3, 0
         st    r0, LU.TXD
         waite LU.TXE                ; at once, because nothing else is being sent
         ld    osr, [PULSES]
-        ld    r0, [LINK]
-        addi  r0, -1
-        bn    rest
-        st    r0, [LINK]
-rest:   jal   r5, loop
-        jmp   work
+        jmp   rest
 
-; The last word of the frame before started more than a TICK ago. So it has ended, and with the rest of TICK the gap is complete.
+; The last of the RAW_WORDS has started 30 instructions ago or more, so it has ended. The gap is its 96 bits, less the 3 positive ones
+; of the first word, and the time until the first TXD.
 ; From here on the host may write the next list over this one: a word of the host never takes less than a word of the line.
 start:  ld    r0, [LIST]
         ld    r0, [r0]
@@ -102,32 +108,64 @@ start:  ld    r0, [LIST]
         addi  r2, 3
         jmp   rest
 
+told:   notify 1
+        ldi   r4, 0
+free:   ld    r1, [HEAD]            ; the receiver waits until the host has read this buffer
+        ld    r0, [r1+FULL]
+        ld    r0, [r0]
+        addi  r0, 0
+        bz    arm
+        jal   r5, loop
+        ld    r0, [C_IDLE]          ; HUNT also tells `end` that no frame has started
+        st    r0, LU.CTRL
+        jmp   on
+
 arm:    jal   r5, loop
         addi  r1, WORDS
         ld    r4, [ROOM]
-        st    r0, LU.CRCL           ; the seed
         ld    r0, [C_ON]
         st    r0, LU.CTRL
+        st    r0, LU.CRCL           ; the seed. Not earlier, because C_ON can change HUNT
         jmp   rest
 
-end:    ldi   r0, LINK_LIFE
-        st    r0, [LINK]
-        jal   r5, loop              ; the last whole word may have come with it
-        ld    r0, LU.STAT
+pulse:  nowh  r0
+        st    r0, [HEARD]
+        st    r5, [LINK]            ; anything but 0
+        jmp   rest
+
+; From here to `check` every instruction counts. The last whole word may have come just now, so r1 and r4 are in use until `loop` has
+; stored it.
+end:    ld    r0, LU.STAT
         tsti  r0, S_SILENT
         bz    rest                  ; the silence was a fault in a preamble, and the frame goes on
         tsti  r0, S_HUNT
-        bnz   rest
-        ld    r4, LU.RXS            ; the last byte, if their number is odd
-        st    r4, [r1]
-        ld    r4, [C_OFF]
-        st    r4, LU.CTRL
-        add   r1, r1                ; from words to bytes
-        swap  r0, r0
-        tsti  r0, S_BYTE
-        bz    whole
-        addi  r1, 1
-whole:  jal   r5, loop
+        bnz   pulse
+; The CRC waits 7 bits before the end, and the frame ends `r4 mod 8` bits before it. So it needs 7 - r4 mod 8 bits more, and it
+; needs them before the next preamble.
+        st    r0, [STATE]           ; before RXEN = 0 clears the number of bits
+        ld    r0, [C_STEP]
+        st    r0, LU.CTRL
+        jal   r5, loop
+        ld    r4, [STATE]
+        swap  r4, r4                ; bits after the last whole word
+        ld    r0, [C_IDLE]
+        ld    isr, [C_STEP]
+        tsti  r4, 4
+        bnz   two
+        st    r0, LU.CTRL
+        st    isr, LU.CTRL
+        st    r0, LU.CTRL
+        st    isr, LU.CTRL
+two:    tsti  r4, 2
+        bnz   one
+        st    r0, LU.CTRL
+        st    isr, LU.CTRL
+one:    jal   r5, loop
+        ld    r0, [C_IDLE]
+        tsti  r4, 1
+        bnz   check
+        st    r0, LU.CTRL
+check:
         ld    r0, LU.CRCL
         ld    isr, [GOOD_L]
         cmp   r0, isr
@@ -136,23 +174,42 @@ whole:  jal   r5, loop
         ld    isr, [GOOD_H]
         cmp   r0, isr
         bnz   bad
+        ld    r0, LU.RXS            ; the last byte, if their number is odd
+        st    r0, [r1]
         jal   r5, loop
+        add   r1, r1                ; from words to bytes
+        nowh  r0
+        st    r0, [HEARD]
+        st    r5, [LINK]
+        tsti  r4, S_BYTE
+        bz    whole
+        addi  r1, 1
+whole:  jal   r5, loop
+        mov   r0, r1
         ld    r4, [HEAD]
+        sub   r0, r4
+        sub   r0, r4
+        addi  r0, 0 - 2 * WORDS - SHORTEST
+        ld    isr, [SPAN]
+        cmp   r0, isr               ; without sign, so this finds the short ones too
+        bnn   bad
+        jal   r5, loop
         ld    r0, [r4+FULL]
         st    r1, [r0]
         ld    r4, [r4+NEXT]
         st    r4, [HEAD]
         jmp   told
 bad:    jal   r5, loop
+        nowh  r0
+        st    r0, [HEARD]
+        st    r5, [LINK]
         ld    r0, [DAMAGED]
         addi  r0, 1
         st    r0, [DAMAGED]
-told:   notify 1
-        ldi   r4, 0
-        jmp   rest
+        jmp   told
 
 ; The words. A word to send has to be there 24 instructions after TXE, and a received one is lost 24 after RXF.
-loop:   waite LU.TXE | LU.RXF, get, to
+loop:   teste LU.TXE | LU.RXF, get
         bz    other
         tsti  isr, F_RXF
         bz    next

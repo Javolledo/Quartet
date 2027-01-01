@@ -15,18 +15,18 @@ HERE = Path(__file__).parent
 
 BIT = 6                                         # clocks: eth10.v counts them
 HZ = 10_000_000 * BIT
-TICK = 32 * BIT                                 # clocks between two looks at a request to send. RAW_WORDS counts on them
-WORK = 80                                       # and clocks of each look, about
-PULSES = 16 * HZ // 1000 // (TICK + WORK)       # 16 ms. The standard asks for 8 to 24
+LOOK = 26 * 4                                   # clocks between two looks at a request to send, when nothing happens
+PULSES = 11 * HZ // 1000 // LOOK                # 11 ms. With frames coming in it takes up to twice as long. The standard asks for 8 to 24
 
 # Page of the thread, as in eth10.s. After TABLE, with a word for each buffer, come the request, the list to send and the buffers.
-HEAD, CONSTANTS, DAMAGED, LINK, TABLE = 0, 1, 10, 11, 12
+HEAD, CONSTANTS, PULSE_LOOKS, STATE, HEARD, DAMAGED, TABLE = 0, 1, 3, 11, 12, 13, 15
 NEXT, FULL, WORDS = range(3)
 
 PREAMBLE = b"\x55" * 7 + b"\xd5"
-RAW_WORDS = [0b111, 0, 0, 0, 0]                 # 3 positive bits end a frame. The gap of 96 bits is the first 4 words and TICK
+RAW_WORDS = [0b111, 0, 0, 0, 0, 0]              # 3 positive bits end a frame. The rest is the gap, see `start` in eth10.s
 MANCHESTER, MANCHESTER_BYTE = 15, 7             # TXC
 SHORTEST, LONGEST = 64, 1518                    # bytes, with the CRC
+SEED = 0x65224FA9                               # of the CRC: all ones after the last 7 bits of the start pattern, see eth10.v
 
 Port = namedtuple("Port", "cluster page list longest buffers")
 Status = namedtuple("Status", "link damaged")
@@ -41,7 +41,7 @@ def _list_words(size):
 
 
 def _room(size):
-    return (size + 1) // 2 + 1                  # one more, to notice the frames that are too long
+    return size // 2 + 1                        # the last one has the byte of an odd length, or shows that a frame is too long
 
 
 def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("ui3", "uio0", "uio1"), hz=HZ, pages=0,
@@ -74,7 +74,8 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("ui3", "uio
     on = isa.CTRL_TXEN | isa.CTRL_FABEN | isa.CTRL_HUNT | 15 << isa.CTRL_RXNB_SHIFT
     memory = [0] * (end - page)                 # all of it, because the host may read a word that nobody wrote
     memory[HEAD] = buffers[0]
-    memory[CONSTANTS:DAMAGED] = [to_send, room, TICK, PULSES, 0xDD7B, 0xC704, on | isa.CTRL_RXEN, on, request]
+    memory[CONSTANTS:STATE] = [to_send, room, PULSES, 0xDD7B, 0xC704, on | isa.CTRL_RXEN, on, on & ~isa.CTRL_HUNT,
+                                longest_receive - SHORTEST + 1, request]
     for i, buffer in enumerate(buffers):
         memory[buffer - page + NEXT] = buffers[(i + 1) % count]
         memory[buffer - page + FULL] = page + TABLE + i
@@ -84,7 +85,7 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("ui3", "uio
     if pages:
         board.memory(page + isa.PAGE_WORDS, memory[isa.PAGE_WORDS:], group=group, cluster=cluster)
     board.line_unit(own, group=group, cluster=cluster, fabric=HERE / "eth10.v", ctrl=on, div=BIT, mid=BIT // 2,
-                    sync=PREAMBLE[-1], psel=0xFFF0 | isa.READ_PINS.index(receive), poly=0x04C11DB7, seed=0xFFFFFFFF)
+                    sync=PREAMBLE[-1], psel=0xFFF0 | isa.READ_PINS.index(receive), poly=0x04C11DB7, seed=SEED)
     for line, pin in enumerate((plus, minus)):
         board.pin(pin, line=(own, line), cluster=cluster, enable="always", idle=0)
     return Port(cluster, page, to_send, longest_send, buffers)
@@ -156,6 +157,10 @@ class Ethernet:
         for _ in range(reads):
             if not self.full[self.next]:
                 self._look()
+                # The chip fills the buffers in order. If this one is free and another is not, a stop of the thread came
+                # between the end of a frame and the step to the next buffer.
+                count = len(self.full)
+                self.next = next((i % count for i in range(self.next, self.next + count) if self.full[i % count]), self.next)
             if self.full[self.next]:
                 frame = self._take()
                 if frame:
@@ -165,7 +170,7 @@ class Ethernet:
     def _take(self):
         start = self.port.buffers[self.next] + WORDS
         size = self.full[self.next] - 2 * start - 4
-        words = self._read(start, (size + 1) // 2) if size + 4 >= SHORTEST else []
+        words = self._read(start, (size + 1) // 2)
         self._write(self.port.page + TABLE + self.next, 0)
         self.full[self.next] = 0
         self.next = (self.next + 1) % len(self.full)

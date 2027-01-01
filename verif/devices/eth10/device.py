@@ -120,14 +120,17 @@ class Burst:
     end: float = 0
 
 
+SKEW = 2                            # ns, between the two wires of a pair, much less than half a bit (50 ns)
+
+
 async def capture(pair, begin=None):
-    """Collect transitions until both pins go low. Sample after both writes settle."""
+    """Collect transitions until both pins go low. The two wires of an edge may move SKEW apart: the first one counts."""
     while not sense(pair):
         await First(pair[0].change(), pair[1].change())
-        await Timer(1, "ps")
-    burst = Burst(now() - .001, [])
+        await Timer(SKEW, "ns")
+    burst = Burst(now() - SKEW, [])
     while True:
-        t, level = now() - .001, sense(pair)
+        t, level = now() - SKEW, sense(pair)
         if level == 0:
             burst.stop = t
             return burst
@@ -135,7 +138,7 @@ async def capture(pair, begin=None):
         if begin and len(burst.edges) == 2:
             begin(burst)  # A single positive link pulse cannot collide.
         await First(pair[0].change(), pair[1].change())
-        await Timer(1, "ps")
+        await Timer(SKEW, "ns")
 
 
 def _fit_timing(pts, period):

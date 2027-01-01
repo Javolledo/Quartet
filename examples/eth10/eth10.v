@@ -20,13 +20,23 @@ module fabric (
    wire middle = change & since[2];
    fabric_counter #(.LIMIT(7), .SAT(1)) u_since (.clk(clk), .rst_n(rst_n), .en(1'b1), .clr(middle), .q(since), .tc(silent));
 
-   reg valid;
+   // After a frame there can be up to 7 bits that do not belong to it. So the CRC gets every bit 7 bits late, and in the silence
+   // after the frame the program lets it have the rest of the last whole byte: one bit for each change of HUNT. The first 7 bits
+   // that it gets are the end of the start pattern, and the seed takes them into account.
+   reg valid, hunt;
+   reg [6:0] late;
+   wire more = hunt ^ rx_hunt;
    always @(posedge clk or negedge rst_n)
-      if (!rst_n) valid <= 0;
-      else        valid <= middle & ~silent;
+      if (!rst_n) begin
+         valid <= 0; hunt <= 0; late <= 0;
+      end else begin
+         valid <= middle & ~silent;
+         hunt  <= rx_hunt;
+         if (valid | silent & more) late <= {late[5:0], pin_q[0]};
+      end
 
    assign rx_bit = pin_q[0], rx_valid = valid;
-   assign crc_bit = pin_q[0], crc_valid = valid & ~rx_hunt;       // from the first bit after the start pattern
+   assign crc_bit = late[6], crc_valid = silent ? more : valid & ~rx_hunt;
    // It does not end the last word: a byte alone would come only 57 clocks after the word before it. The program finds it in RXS.
    assign ev = {1'b0, silent};
 endmodule
