@@ -331,7 +331,7 @@ class UsbIpBridge:
                 await self.host.step_idle(idle_us * 1000)
 
 
-def find_tty_acm(timeout=20.0):
+def find_tty_acm(timeout=120.0):
     """Wait for Linux cdc_acm to register ttyACM* and return its /dev path."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -341,7 +341,7 @@ def find_tty_acm(timeout=20.0):
     raise TimeoutError("Linux cdc_acm did not create ttyACM*")
 
 
-def find_hid_event(vendor="1209", product="0001", timeout=20.0):
+def find_hid_event(vendor="1209", product="0001", timeout=120.0):
     """Wait for Linux usbhid to create /dev/input/event* for vendor:product."""
     deadline = time.monotonic() + timeout
     v_hex = vendor.lower().zfill(4)

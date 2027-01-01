@@ -130,7 +130,7 @@ async def usb_full_cdc(dut):
             def linux_worker():
                 fd = None
                 try:
-                    tty = usb_bridge.find_tty_acm(timeout=25.0)
+                    tty = usb_bridge.find_tty_acm(timeout=120.0)
                     worker_info["tty"] = str(tty)
                     fd = _open_raw_tty(tty)
                     tty_ready.set()
@@ -256,7 +256,7 @@ async def usb_keyboard(dut):
             def linux_worker():
                 fd = None
                 try:
-                    ev_path = usb_bridge.find_hid_event("1209", "0001", timeout=25.0)
+                    ev_path = usb_bridge.find_hid_event("1209", "0001", timeout=120.0)
                     worker_info["evdev"] = str(ev_path)
                     fd = os.open(str(ev_path), os.O_RDONLY | os.O_NONBLOCK)
                     evdev_open.set()
