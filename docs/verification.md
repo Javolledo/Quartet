@@ -51,11 +51,15 @@ When they differ, one of the two is wrong or the text can be read in two ways. A
 | A thread that read its own program counter saw the next one | Model | The counter moved before the access |
 | The second of two writes of the host was served two clocks later than the model expected | The text | It did not say when the next request may start. Now it does |
 
-One minute on a laptop compares 160 million clocks. The long runs, five hours on two laptops, compared 70,656 million, from 590,125 random programs on chips of one and two clusters, without a difference. (2,712 of them stop early: they turn on an eFPGA in the middle of its configuration, and the specification does not say what it does then.) The random programs reach every branch of the RTL (300 of 300), 201 of 204 lines and 1,463 of 1,463 functional cases (each instruction with each result of its
+One minute on a laptop compares 160 million clocks. The long runs, five hours on two laptops, compared 70,656 million, from 590,125 random programs on chips of one and two clusters, without a difference. (2,712 of them stop early: they turn on an eFPGA in the middle of its configuration, and the specification does not say what it does then.) The random programs reach every branch of the RTL (306 of 306), 201 of 204 lines and 1,464 of 1,464 functional cases (each instruction with each result of its
 flags, each pair of actions on the same pin in the same clock, and so on).
 
-**Is it able to see an error?** A script makes 278 copies of the RTL with one change each: an inverted condition, an exchanged operand, a missing term. The comparison catches 277. The last one
-only makes a memory read more often than needed, and nobody uses what it reads. One more had escaped at first: a read of the host answered so late that its place in the SPI frame has passed. It has its own test now.
+**Is it able to see an error?** A script makes 649 copies of the RTL with one change each: an inverted condition, an exchanged operand, a missing term. The comparison catches 647. The other two change nothing that
+can be seen. One makes a memory read more often than needed, and nobody uses what it reads. The other copies the number of the cluster of a request one clock earlier, when it has had its final value for a long time.
+
+The first version of the script took at most 15 places of each file, made 278 copies and caught 277. With all the places, two changes in the priority between the threads on a pin escaped: the random programs almost never
+made several threads move the same pin in the same clock to different levels. Now two more cases do it 120 times each. The RTL passed them as it was. Another change had escaped before, a read of the host
+answered so late that its place in the SPI frame has passed. It has its own test too.
 
 ## 4. A proof for each function of the eFPGA
 

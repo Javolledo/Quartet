@@ -2,7 +2,7 @@ struct Counts {
     using Count=uint64_t;
     Count options[16][16]{}, err[16]{}, err2[6]{};
 #define BINS(X) \
- X(pin_collision) X(priority_now) X(priority_pending) X(raise_clear) X(stale) X(stale_due) \
+ X(pin_collision) X(priority_now) X(priority_pending) X(priority_level) X(raise_clear) X(stale) X(stale_due) \
  X(fire) X(replace) X(drop_sync) X(drop_at) X(halt_pending) X(deny_pending) X(exact) X(schedule) X(late) \
  X(wait) X(grant_at_deadline) X(late_grant) X(late_after_drop) X(host_busy) X(host_bypass) X(cancel) X(drop) X(timeout) X(herr) X(abort) \
  X(div_active) X(div_idle) X(div_rx) X(div_txsync) X(div_on_end) \
@@ -72,7 +72,7 @@ struct Counts {
         int raised=RTL_mail_set|RTL_signal_set|RTL_cross|(RTL_lu_raise<<8);
         int clear=RTL_flags_clear|RTL_mail_taken|(RTL_lu_taken<<8)|((RTL_rxd_read&1)<<9)|((RTL_rxd_read&2)<<12);
         raise_clear+=!!(raised&clear);
-        int used=0;
+        int used=0, high=0, driven=0;
         if(RTL_pending)for(int j=0;j<4;j++) if(a.t[j].pending.valid) {
             int p=a.t[j].pending.pin;
             if(RTL_fire>>j&1) {
@@ -82,6 +82,10 @@ struct Counts {
                 else {
                     if(used&bit) {++priority_pending;++pin_collision;}
                     if((RTL_now_mask>>(16*c))&bit) {++priority_now;++pin_collision;}
+                    // The one that loses would leave a mark if the two were joined.
+                    const auto &act=a.t[j].pending;
+                    if((used&bit)&&((act.level&&!(high&bit))||(act.enable&&!(driven&bit)))) ++priority_level;
+                    if(!(used&bit)) {high|=act.level?bit:0;driven|=act.enable?bit:0;}
                     used|=bit;
                 }
             } else if(t==j&&RTL_act_set) ++replace;

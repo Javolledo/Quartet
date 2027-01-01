@@ -33,6 +33,29 @@ Script generate(unsigned seed) {
         for(int t=0;t<4;t++)wr(0x800+256*t,code);
         wr(0x600,{15});rd(0x609,2);s.back().delay=132000;return s;
     }
+    if(seed==1000015 || seed==1000016){
+        // The four threads act on the pins in the same clock, 120 times, each with its own level and enable.
+        // Two pins whose numbers are the complement of each other are as likely as the same pin.
+        const int c=seed==1000016 ? NC-1 : 0;
+        wr(0x7010,Words(14,W(4*c)));
+        Words code[4];
+        for(int t=0;t<4;t++){
+            code[t]={W(0x1028-t),0x1220};
+            if(t) code[t].push_back(0xf001);        // thread 0 starts them all
+            else code[t].insert(code[t].end(),{0,0,0,0,0,0,0x0154});
+            code[t].push_back(0xa080);
+        }
+        for(int i=0;i<120;i++){
+            const int p=rnd()%14;
+            for(int t=0;t<4;t++){
+                const U x=rnd()>>8;
+                const int pin=x%4==0 ? int(x>>2)%16 : x%4==1 ? 15-p : p;
+                code[t].insert(code[t].end(),{W(0x8020|(pin<<8)|(x>>8&0xc0)),0xa200});
+            }
+        }
+        for(int t=0;t<4;t++){code[t].push_back(0x4000);wr(c*4096+0x800+256*t,code[t]);}
+        wr(c*4096+0x600,{15});rd(0x600,2);s.back().delay=4500;return s;
+    }
     if(seed==1000005 || seed==1000006){
         // Grant on the next read's first bit or on the last bit of a new command.
         for(int i=0;i<4;i++) wr(0x800+i*256,Words(seed==1000005?50:74,0xb180));

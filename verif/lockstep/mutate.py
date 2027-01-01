@@ -1,4 +1,5 @@
 """One selected edit at a time. Never modify production RTL."""
+import os
 import re
 from pathlib import Path
 src = Path('../../src')
@@ -60,7 +61,7 @@ for name in (src/'files.f').read_text().splitlines():
             alt = '~('+rhs+')'
         edits.append((i,m.span(3),rhs,alt,'invert' if alt.startswith('~(') else 'constant' if "2'b01" in rhs else 'operator'))
     # Sample across each file, in source order. Each generated assignment is one source site.
-    n = min(len(edits),15)
+    n = min(len(edits), int(os.getenv('SITES', 15)))       # SITES=999 takes them all
     for k in range(n):
         i,(lo,hi),old,new,kind = edits[round(k*(len(edits)-1)/max(1,n-1))]
         idx = len(manifest)+1

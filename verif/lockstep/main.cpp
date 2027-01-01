@@ -279,7 +279,7 @@ int main(int argc,char **argv){
     unsigned ran=0;
     int failed=0,unsafe=0;
     bool suite=getenv("SUITE")!=nullptr&&!getenv("REPLAY");
-    unsigned directed[]={0,1,2,1000001,1000002,1000003,1000004,1000005,1000006,1000007,1000008,1000009,1000014,
+    unsigned directed[]={0,1,2,1000001,1000002,1000003,1000004,1000005,1000006,1000007,1000008,1000009,1000014,1000015,1000016,
 #ifdef ALT
         1000010,1000011,1000012,1000013,
 #endif

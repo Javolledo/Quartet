@@ -1,9 +1,10 @@
 // Each run starts with a fresh model, DUT and pin generator.
 // Check all controls before scoring any mutant.
 static int campaign(unsigned total) {
-    std::vector<unsigned> seeds={0,1000001,1000004,1000003,3,1000002,1000009,1,2,4,5,6,7,9,10,16,24,32,1000014};
+    std::vector<unsigned> seeds={0,1000001,1000004,1000003,3,1000002,1000009,1,2,4,5,6,7,9,10,16,24,32,1000014,1000015,1000016};
     unsigned caught=0;
-    for(unsigned id=0;id<=total;id++) {
+    const char *from=getenv("CAMPAIGN_FROM");
+    for(unsigned id=0;id<=total;id=id?id+1:from?std::stoul(from):1) {
         quiet=id!=0;
         auto start=clocks;
         bool hit=false;
