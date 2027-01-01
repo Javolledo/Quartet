@@ -21,6 +21,9 @@ for code, ok in keyboard.receive(3):
 Keyboard role: `Ps2Keyboard(link).type(codes)` and `.commands()`, the last 64. The thread answers every command and
 value; the computer types 0xAA 300 to 500 ms after 0xFF, and the set number after 0xF0 0x00.
 
+Not here: a call of the host to stop the keyboard for a time (the thread does it when its memory is full), and the
+overflow code 00 or FF of the keyboard: `type` waits until there is room.
+
 Measured: keyboard clocks 2.8 to 83 kHz (the host's 2 us filter), pull-ups rising in 1.5 us, chip ±100 ppm. A pulse
 inside a frame restarts it: `ok` is False, then the code comes again.
 
