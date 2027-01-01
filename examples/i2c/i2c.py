@@ -21,6 +21,7 @@ REGISTERS = 128
 MODES = (("standard", 100_000, 4700, 4000), ("fast", 400_000, 1300, 600), ("fast_plus", 1_000_000, 500, 260))
 PINS = {"controller": ("uio0", "uio1"), "target": ("uio2", "uio3")}
 TARGET_THREAD_SPEED = 400_000       # the fastest rate of the target without a line unit
+STRETCH_OVERHEAD = 32               # clocks of controller.s between the first wait for SCL and the counted ones
 
 Timing = namedtuple("Timing", "low high period")        # clocks of the chip
 
@@ -69,6 +70,10 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=None, role="
     if sda not in isa.DRIVE_PINS[:8] or scl not in isa.DRIVE_PINS[:8] or sda == scl:
         raise ValueError("SDA and SCL are two different pins of uio0 to uio7")
     names = {"SDA": sda, "SCL": scl}
+    if speed <= 0:
+        raise ValueError("speed is a rate in bit/s")
+    if role == "controller" and unit is not None:
+        raise ValueError("the controller takes no line unit")
 
     if role == "controller":
         program = assemble_file(str(HERE / "controller.s"), pins=names)
@@ -98,18 +103,22 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=None, role="
 
 
 def _controller_data(speed, hz, ppm, stretch_us, free_us, busy_us, retries):
+    if not (0 < stretch_us and 0 <= busy_us and 0 <= retries <= 0xFFFF and (free_us is None or 0 < free_us)):
+        raise ValueError("stretch_us, free_us, busy_us or retries out of range")
     low, high, period = timing(speed, hz, ppm)
-    # The program guarantees this much of the high time by the instructions after it has seen SCL high.
-    after_seen = 6
-    detect = max(high - after_seen + 2, 12)
+    # From finding SCL high at the last moment to the end of the high time: the program guarantees some of it by the
+    # instructions that follow, and a bit that is read has two looks at SDA in them.
+    detect = max(high - 4, 12)
     pause = low + 4                             # not below any setup or hold time of START and STOP, nor tBUF
     free = pause if free_us is None else round(free_us * hz / 1e6)
-    stretch = round(stretch_us * hz / 1e6)
+    # A bit waits B for SCL before the program starts to count the limit: the two together are stretch_us.
+    release = period - detect - low
+    stretch = max(round(stretch_us * hz / 1e6) - release - STRETCH_OVERHEAD, 4)
     chunks = max(-(-stretch // 32000), 1)
     busy = round(busy_us * hz / 1e6) // 65536 + 1
-    data = {DONE: 0, A: low - 24, B: period - detect - low, C: detect, PAUSE: pause, FREE: free,
+    data = {DONE: 0, A: low - 24, B: release, C: detect, PAUSE: pause, FREE: free,
             CHUNK: -(-stretch // chunks), NCHUNK: chunks, RETRIES: retries, BUSY: busy}
-    if not (stretch > 0 and chunks <= 0xFFFF and 0 < free <= 32767 and 0 <= busy <= 0xFFFF and 0 <= retries <= 0xFFFF):
+    if not (chunks <= 0xFFFF and free <= 32767 and busy <= 0xFFFF):
         raise ValueError("stretch_us, free_us, busy_us or retries out of range")
     return data
 
@@ -158,7 +167,10 @@ class I2cController:
     controller won before this one got through."""
 
     def __init__(self, link, *, thread=0, cluster=0, patience=1000):
-        """patience: longest wait for the thread, in units of 65536 clocks of the chip (1.1 ms at 60 MHz)."""
+        """patience: longest wait for the thread, in units of 65536 clocks of the chip (1.1 ms at 60 MHz).
+
+        After a TimeoutError the next call first waits for the thread to end the old list, and leaves the page alone
+        if it does not."""
         self.link, self.cluster, self.patience, self.thread = link, cluster, patience, thread
         self.page = isa.data_address(thread)
         self.number = self._get(DONE)
@@ -170,17 +182,35 @@ class I2cController:
     def _time(self):
         return self.link.read_word(self.cluster, isa.sys_address("TIMEH"))
 
+    def _timer(self):
+        """A function that returns the units of 65536 clocks since this call. TIMEH wraps: call it more than once per
+        turn of its 16 bits."""
+        passed, last = 0, self._time()
+
+        def since():
+            nonlocal passed, last
+            now = self._time()
+            passed, last = passed + (now - last & 0xFFFF), now
+            return passed
+
+        return since
+
+    def _wait(self):
+        """Waits until the thread has ended the last list that it was given."""
+        since = self._timer()
+        while self._get(DONE) != self.number:
+            if since() > self.patience:
+                raise TimeoutError("the I2C thread does not answer: is it running?")
+
     def _run(self, commands):
         """Runs a list of commands after a START. Returns the words of the list as the thread leaves them."""
         if len(commands) > LIST_SIZE:
             raise ValueError("this transfer needs %d commands and there is room for %d" % (len(commands), LIST_SIZE))
+        self._wait()                    # a call that timed out may have left the thread at work on the page
         self.link.write(self.cluster, self.page + LIST, commands)
         self.number = (self.number + 1) & 0xFFFF
         self.link.write(self.cluster, isa.sys_address("MAIL"), 1 << 2 * self.thread)
-        since = self._time()
-        while self._get(DONE) != self.number:
-            if (self._time() - since) & 0xFFFF > self.patience:
-                raise TimeoutError("the I2C thread does not answer: is it running?")
+        self._wait()
         result, at, self.lost, recovered = self.link.read(self.cluster, self.page + RESULT, 4)
         self.recovered = bool(recovered)
         place = (at & 0xFF) - LIST
@@ -245,13 +275,13 @@ class Eeprom24C02:
 
     def wait_ready(self):
         """Acknowledge polling: it does not answer to its address while it writes."""
-        since = self.i2c._time()
+        since = self.i2c._timer()
         while True:
             try:
                 self.i2c.transfer(self.address)
                 return
             except Nack:
-                if (self.i2c._time() - since) & 0xFFFF > self.write_cycle:
+                if since() > self.write_cycle:
                     raise
 
     def read(self, offset, count):
@@ -278,9 +308,12 @@ class I2cSensor:
             raise ValueError("registers 0 to 255")
 
     def set(self, register, value):
-        """16 bits into the registers register (high byte) and register + 1. register is even."""
+        """16 bits into the registers register (high byte) and register + 1. register is even. value: 0 to 65535, or
+        down to -32768 as two's complement."""
         if register & 1:
             raise ValueError("a value of two bytes starts at an even register")
+        if not -0x8000 <= value <= 0xFFFF:
+            raise ValueError("a value of 16 bits")
         self.write(register, bytes([value >> 8 & 0xFF, value & 0xFF]))
 
     def write(self, register, data):

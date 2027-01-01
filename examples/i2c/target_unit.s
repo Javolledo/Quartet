@@ -19,6 +19,7 @@
 .equ NINES, 0x08C7          ; CTRL: while sending, nine bits: the last one is the answer of the controller
 .equ ACKNOWLEDGE, 0x10      ; TXC: one bit, tag 1
 .equ DATA, 0x28             ; TXC: nine bits, tag 2
+.equ LOOK, 200               ; clocks between two looks for a STOP while SCL stays high
 .equ TXE, 1
 .equ RXF, 2
 .equ START, 4
@@ -54,11 +55,11 @@ started:
         cmpi r7, RXF
         bnz condition
         ld r1, LU.RXD
-        mov r2, r1
-        andi r2, 0xFE
-        cmp r2, r3
+        xor r1, r3
+        andi r1, 0xFE
         bnz idle
         st r4, LU.TXD               ; acknowledge: the line unit drives it while SCL is low
+        ld r1, LU.RXD
         tsti r1, 1
         bnz sending
 
@@ -103,22 +104,30 @@ byte:   waite LU.RXF | LU.EV0 | LU.EV1, get
         cmpi r7, RXF
         bnz condition
         st r4, LU.TXD
-        waitp SCL, 0
+        ldi r1, LOOK
+eighth: sync r1                     ; a STOP leaves SCL high: without the limit it would only be seen at the next START
+        waitp SCL, 0, to
+        bnz fallen
+        teste LU.EV0 | LU.EV1, get
+        bz eighth
+        jmp condition
+fallen: waitp SCL, 0                ; a second look: a spike is over by now
         teste LU.EV0 | LU.EV1, get
         bnz condition
         ld r7, LU.RXD
         ret
 
-; The address was acknowledged.
+; The address was acknowledged. Everything that does not drive the wire is set up while its eighth clock ends.
 sending:
-        waitp SCL, 0                ; as in byte
-        teste LU.EV0 | LU.EV1, get
-        bnz condition
         ldi r1, DATA
         st r1, LU.TXC
         li r1, NINES
         st r1, LU.CTRL
-        teste LU.TXE                ; the next one is the load of this byte
+        teste LU.TXE                ; the acknowledge has been loaded: the next one is the load of this byte
+        waitp SCL, 0                ; as in byte
+        waitp SCL, 0
+        teste LU.EV0 | LU.EV1, get
+        bnz condition
         st r6, LU.TXD
         addi r0, 1
         andi r0, 0xFF

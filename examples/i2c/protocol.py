@@ -692,6 +692,171 @@ async def wrong_constant(dut):
         print("caught:", chip.report.violations[0].rule, chip.report.violations[0].text, flush=True)
 
 
+# --------------------------------------------------------------------------------------------- spikes, cuts and the host
+
+async def spike(line, clock, after_ns, ns=45):
+    """Pulls line = (SCL, wire to pull) low for ns, after_ns after the rise number `clock` of SCL from now."""
+    scl, pin = line
+    for _ in range(clock + 1):
+        await scl.rising()
+    await delay(after_ns)
+    pin.drive(0)
+    await delay(ns)
+    pin.release()
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(speed=[400_000, 1_000_000])
+async def controller_spikes(dut, speed):
+    """UM10204 table 10: a pulse of up to 50 ns is not there. One of 45 ns on SDA at every time of the high time of a bit
+    that the controller writes as 1 (no lost arbitration), of one that it reads and of its NACK."""
+    high_ns = 600 if speed == 400_000 else 260
+    async with Chip(dut, ROUTES) as chip:
+        bench = Bench(chip, speed, rise_ns=0, check=False, retries=0)
+        bench.sensor(registers={3: 0xFF, 4: 0xFF})
+        await bench.load()
+        line = chip.wire(SCL), chip.wire(SDA, 3)
+        for clock in (0, 15, 28, 45):                   # address, register number, data read, NACK
+            for after in range(0, high_ns, 15):
+                task = chip.spawn(spike(line, clock, after))
+                assert await write_then_read(bench) == b"\xff\xff", (clock, after)
+                assert not bench.i2c.lost, (clock, after)
+                await task
+        assert await chip.read(0, isa.sys_address("ERR"), 2) == [0, 0]
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(mode=["fast", "fast_plus"])
+async def target_spikes(dut, mode):
+    """The same for the target, on SCL (no second clock) and on SDA (no START or STOP): at every time of the high time of
+    an address bit, of the two acknowledges around it and of a data bit, and on the idle bus."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, mode, rise_ns=0, check=False)
+        await bench.load()
+        written = 0
+        for wire in (TSCL, TSDA):
+            line = bench.scl, chip.wire(wire, 3)
+            for clock in (0, 8, 17, 18):
+                for after in range(0, int(bench.master.timing.high) - 50, 15):
+                    line[1].drive(0)                    # on the idle bus
+                    await delay(45)
+                    line[1].release()
+                    await delay(1_000)
+                    task = chip.spawn(spike(line, clock, after))
+                    r = await bench.transfer(SENSOR, [6, 0xAB, 0xF5])
+                    await task
+                    written += 2
+                    assert r.acks == [True] * 4, (wire, clock, after, r.acks)
+                    assert await bench.host("read", 6, 2) == b"\xab\xf5", (wire, clock, after)
+                    assert await bench.host("written") == written, (wire, clock, after)
+                    await bench.host("write", 6, b"\0\0")
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(mode=["fast", "fast_plus"])
+async def target_acknowledged_is_stored(dut, mode):
+    """A STOP at every bit after an acknowledged byte: the host has the byte at once, without a new START."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, mode, check=False, registers=b"\x11\x22")
+        await bench.load()
+        master = bench.master
+        for bits in range(8):
+            master.clocks = 0
+            result = device.I2cResult()
+            await master._start()
+            for value in (SENSOR << 1, 0, 0xA0 + bits):
+                assert await master._send(value, result)
+            for _ in range(bits):
+                await master._clock(1)
+            await master._stop()
+            master.idle()
+            await delay(50_000)
+            assert await bench.host("written") == bits + 1, bits
+            assert await bench.host("read", 0, 2) == bytes([0xA0 + bits, 0x22]), bits
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(mode=["fast", "fast_plus"])
+async def target_shortest_high(dut, mode):
+    """SCL high and the free time between STOP and START at their minima, the rise at its maximum and the period at the
+    rate of the mode, the chip 100 ppm slow and fast."""
+    for ppm in (-100, 100):
+        async with Chip(dut, TROUTES, ppm=ppm) as chip:
+            bench = TargetBench(chip, mode, registers=bytes(range(256)))
+            await bench.load()
+            master = bench.master
+            master.slack = 0
+            t = master.timing
+            shortest_high = device.I2cErrorInjection(low=t.period - t.high - t.rise, high=t.high)
+            for i in range(10):
+                await delay(11 * i + 1)
+                w = await master.transfer(SENSOR, [2, 0xAA, 0x55], inject=shortest_high)
+                r = await master.transfer(SENSOR, [2], read=2, inject=shortest_high)
+                assert w.acks == [True] * 4 and r.acks == [True] * 3 and r.data == [0xAA, 0x55], (i, w, r)
+            await delay(5_000)
+            chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def host_gives_up(dut):
+    """A call that timed out leaves a list that the thread has still to run: the next call waits for it, and does not
+    write over the page before that. Nothing goes on the bus twice."""
+    async with Chip(dut, ROUTES) as chip:
+        bench = Bench(chip, 400_000)
+        sensor = bench.sensor()
+        await bench.load()
+        await chip.stop(0)
+        bench.i2c.patience = 0
+        await bench.fails(TimeoutError, SENSOR, [0, 0x11])
+        listed = await chip.read(0, bench.i2c.page + lib.LIST, 4)
+        await bench.fails(TimeoutError, SENSOR, [1, 0x22])
+        assert await chip.read(0, bench.i2c.page + lib.LIST, 4) == listed
+        await chip.start(0)
+        bench.i2c.patience = 200
+        await bench.transfer(SENSOR, [2, 0x33])
+        await delay(10_000)
+        assert sensor.registers[:3] == b"\x11\0\x33"
+        assert heads(bench.checker) == [[(SENSOR << 1, b"\0\x11", "AAA")], [(SENSOR << 1, b"\x02\x33", "AAA")]]
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def refused_values(dut):
+    """What the host does not accept, and a wait that is longer than the 16 bits of TIMEH."""
+    for settings in (dict(speed=0), dict(speed=-1), dict(role="target", speed=-1), dict(unit=0), dict(busy_us=-1),
+                     dict(stretch_us=0), dict(retries=-1)):
+        try:
+            lib.add(Board(), **settings)
+        except ValueError:
+            continue
+        raise AssertionError(settings)
+    for value in (0x10000, -0x8001):
+        try:
+            lib.I2cSensor(None).set(0, value)
+        except ValueError:
+            continue
+        raise AssertionError(value)
+
+    class Stopped:                                      # a chip whose thread does nothing, TIMEH one up at each read
+        reads = 0
+
+        def read_word(self, cluster, address):
+            if address != isa.sys_address("TIMEH"):
+                return 0
+            self.reads += 1
+            assert self.reads < 70_000, "the wait does not end"
+            return self.reads & 0xFFFF
+
+        def write(self, *args):
+            pass
+
+    try:
+        lib.I2cController(Stopped(), patience=65535).transfer(SENSOR)
+    except TimeoutError:
+        return
+    raise AssertionError("done, with the thread stopped")
+
+
 # --------------------------------------------------------------------------------------------- README and placing
 
 def readme_text():
@@ -935,6 +1100,13 @@ async def target_works(dut, timing, jitter_ns=25, rounds=12, rise_ns=100, **sett
         bench.master.timing = bench.master.bus and timing
         bench.master.time = Timebase(jitter_ns=jitter_ns, seed=5)
         await bench.load()
+        falls = []
+
+        async def watch():                              # the first write: its START and the 63 clocks of 7 bytes
+            while len(falls) < 64:
+                await bench.scl.falling()
+                falls.append(get_sim_time("ns"))
+        chip.spawn(watch())
         try:
             for i in range(rounds):
                 await delay(67 * i % 251)                   # every phase against the clock of the chip
@@ -945,49 +1117,54 @@ async def target_works(dut, timing, jitter_ns=25, rounds=12, rise_ns=100, **sett
                 assert bytes(r.data) == data and all(r.acks), r
                 r = await bench.transfer(SENSOR, [i], read=3)
                 assert bytes(r.data) == pattern(32, 2)[i:i + 3], r
+            MEASURED["target"] = 63e6 / (falls[-1] - falls[0])      # kbit/s on the wire, the rise times in it
         except (AssertionError, TimeoutError) as error:
             return str(error).split("\n")[0][:60]
 
 
 async def shortest(dut, name, values, timing, **settings):
-    """The last of the values, in the order given, up to which every transfer works."""
-    best = None
+    """The last of the values, in the order given, up to which every transfer works, and the rate measured there."""
+    best = rate = None
     for value in values:
         why = await target_works(dut, timing(value), **settings)
         if why:
             print("%s %d: %s" % (name, value, why), flush=True)
             break
-        best = value
-    return best
+        best, rate = value, MEASURED["target"]
+    return best, rate
 
 
 @cocotb.test(skip=model_only)
 async def target_fastest(dut):
-    """Case 2: the shortest times of a controller that the thread alone still follows, without stretching. Each of the
-    three is shortened alone: START hold and high time, low time (both with a period of 2.5 us), then the period."""
-    high = await shortest(dut, "START hold and high, ns", (600, 500, 450, 420, 400, 380, 350, 300),
-                          lambda t: custom(2500, 2500 - t - 100, t))
-    low = await shortest(dut, "low, ns", (1300, 1100, 900, 700, 600, 500, 400), lambda t: custom(2500, t, 2400 - t))
-    rate = await shortest(dut, "kbit/s", (400, 425, 450, 475, 500, 550, 600),
-                          lambda r: custom(1e6 / r, 0.58e6 / r, 0.42e6 / r))
-    print("thread: START hold and high >= %d ns, low >= %d ns, %d kbit/s" % (high, low, rate), flush=True)
-    assert high <= 450 and low <= 900 and rate >= 400
-    assert "up to %d kbit/s" % rate in readme_text(), rate
+    """Case 2: the shortest times of a controller that the thread alone still follows, without stretching, with the
+    slowest pull-up of Fast mode. Each is shortened alone: START hold and high time, low time (both with 2.5 us asked
+    for), then the period. The rate is what the wire does, not what the controller was asked for."""
+    slow = dict(rise_ns=300)
+    high, _ = await shortest(dut, "START hold and high, ns", (600, 580, 560, 540, 520, 500, 450, 400),
+                             lambda t: custom(2500, 2500 - t - 100, t), **slow)
+    low, _ = await shortest(dut, "low, ns", (1300, 1100, 900, 700, 600, 500, 400),
+                            lambda t: custom(2500, t, 2400 - t), **slow)
+    _, rate = await shortest(dut, "asked kbit/s", (375, 400, 425, 450, 475, 500, 550, 600, 650, 700),
+                             lambda r: custom(1e6 / r - 300, 0.58 * (1e6 / r - 300), 0.42 * (1e6 / r - 300)), **slow)
+    print("thread: START hold and high >= %d ns, low >= %d ns, %.0f kbit/s" % (high, low, rate), flush=True)
+    assert high <= 600 and low <= 1100 and rate >= 390
+    assert "up to %.0f kbit/s" % rate in readme_text(), rate
 
 
 @cocotb.test(skip=model_only)
 async def target_unit_fastest(dut):
-    """The same with the line unit, around the times of Fast-mode Plus."""
-    unit = dict(speed=1_000_000)
-    high = await shortest(dut, "START hold and high, ns", (260, 200, 160, 120),
-                          lambda t: custom(1000, 1000 - t - 100, t, hold=100), **unit)
-    low = await shortest(dut, "low, ns", (500, 400, 350, 300, 250), lambda t: custom(1000, t, 900 - t, hold=100),
-                         **unit)
-    rate = await shortest(dut, "kbit/s", (1000, 1100, 1200, 1300, 1400, 1500, 1700, 2000),
-                          lambda r: custom(1e6 / r, 0.55e6 / r, 0.45e6 / r, hold=100), **unit)
-    print("line unit: START hold and high >= %d ns, low >= %d ns, %d kbit/s" % (high, low, rate), flush=True)
-    assert high <= 260 and low <= 500 and rate >= 1000
-    assert "%d kbit/s with the line unit" % rate in readme_text(), rate
+    """The same with the line unit, around the times of Fast-mode Plus and with its slowest pull-up."""
+    unit = dict(speed=1_000_000, rise_ns=120)
+    high, _ = await shortest(dut, "START hold and high, ns", (260, 220, 200, 160, 120),
+                             lambda t: custom(1000, 1000 - t - 100, t, hold=100), **unit)
+    low, _ = await shortest(dut, "low, ns", (500, 450, 400, 350, 300, 250),
+                            lambda t: custom(1000, t, 900 - t, hold=100), **unit)
+    _, rate = await shortest(dut, "asked kbit/s", (900, 1000, 1050, 1100, 1150, 1200),
+                             lambda r: custom(1e6 / r - 120, 0.55 * (1e6 / r - 120), 0.45 * (1e6 / r - 120), hold=100),
+                             **unit)
+    print("line unit: START hold and high >= %d ns, low >= %d ns, %.0f kbit/s" % (high, low, rate), flush=True)
+    assert high <= 260 and low <= 500 and rate >= 990
+    assert "%.0f kbit/s with the line unit" % rate in readme_text(), rate
 
 
 @cocotb.test(skip=model_only)
@@ -1108,12 +1285,44 @@ async def resources(dut):
     unit = lib.add(Board(), role="target", speed=1_000_000)
     words = len(controller.words), len(target.words), len(unit.words)
     data = lib.LIST + lib.LIST_SIZE, 4 + lib.REGISTERS
-    print("resources: controller 1 thread, 0 line units, 0 LUTs, %d program words, %d data words, 937.5 kbit/s; target "
-          "1 thread, 0 line units, 0 LUTs, %d program words, %d data words, 475 kbit/s; target 1 thread, 1 line unit, "
-          "%d LUTs, %d program words, %d data words, 1300 kbit/s"
+    print("resources: controller 1 thread, 0 line units, 0 LUTs, %d program words, %d data words, 883.2 kbit/s; target "
+          "1 thread, 0 line units, 0 LUTs, %d program words, %d data words, 418 kbit/s; target 1 thread, 1 line unit, "
+          "%d LUTs, %d program words, %d data words, 1130 kbit/s"
           % (words[0], data[0], words[1], data[1], luts, words[2], data[1]), flush=True)
     text = readme_text()
     for claim in ("Controller: %d program words, %d data words" % (words[0], data[0]),
                   "Target: %d program words, %d data words" % (words[1], data[1]),
                   "%d LUTs, %d program words" % (luts, words[2])):
         assert claim in text, claim
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(speed=[100_000, 400_000, 1_000_000])
+async def stretch_limit(dut, speed):
+    """The limit counts from where the chip releases SCL, the same at every clock of a transfer: a microsecond less
+    than stretch_us passes, half a microsecond more does not."""
+    async with Chip(dut, ROUTES) as chip:
+        bench = Bench(chip, speed, rise_ns=0, stretch_us=20)
+        bench.sensor(registers={3: 0x96, 4: 15})
+        await bench.load()
+        other = Saboteur(chip)
+        edges = Edges(chip)
+        assert await write_then_read(bench) == b"\x96\x0f"
+        lows = [rise - fall for fall, rise in zip(edges.falls, edges.rises)]
+        assert len(lows) == 47, lows
+        wrong = []
+        for k, low in enumerate(lows):
+            for extra, over in ((19_000, False), (20_500, True)):
+                hold = chip.spawn(other.hold_at_clock(other.scl, k, low + extra))
+                try:
+                    assert await write_then_read(bench) == b"\x96\x0f"
+                    failed = False
+                except lib.SclHeld:
+                    failed = True
+                await hold
+                await delay(5_000)
+                if failed != over:
+                    wrong.append((k, extra))
+                if failed:  # no STOP was sent: one clean transfer, so that the next one starts on an idle bus
+                    assert await write_then_read(bench) == b"\x96\x0f"
+        assert not wrong, wrong

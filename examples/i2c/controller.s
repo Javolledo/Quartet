@@ -2,6 +2,9 @@
 ; mailbox; the thread makes the START, runs the list, and reports how it ended. Both wires are open drain (the pin
 ; matrix does it), so driving a 1 releases.
 ;
+; A bit that is read gets a second look at SDA four clocks or more after the first, and counts as low only if both were:
+; a spike of 50 ns (UM10204) covers one of them. SCL has no such look: a spike in its high time ends that bit early.
+;
 ; A bit takes 15 instructions at 1 MHz. SDA moves 16 clocks after SCL falls and SCL is released 32 clocks after, on every
 ; path, by counting instructions. The high time and the period hang on one deadline per bit:
 ;   D (waitt B)  last moment to find SCL high without making the period longer
@@ -27,7 +30,6 @@
 .equ T0, 14             ; TIMEH when the list started
 .equ SAVE, 15
 .equ COUNT, 16
-.equ PULSES, 17
 .equ LIST, 32           ; host: the commands. A read leaves its byte in bits 15:8 of its own word
 
 .equ OK, 1
@@ -93,10 +95,11 @@ one:    waitt r2
         bnz one_up
         call stretch
 one_up: in SDA, msb
+        in SDA, msb                 ; the second look
         waitt r3
         waitp SCL, 0, to            ; another controller may end the high time
         lo SCL
-        tsti isr, 1
+        tsti isr, 3
         bz sda_was_low
 nbit:   addi osr, 0                 ; n: the next bit. z: all nine have gone
         out SDA, msb
@@ -123,7 +126,7 @@ sda_was_low:
 
 ; ------------------------------------------------------------------ one byte in, and our ACK or NACK
 read:   tsti osr, 1
-        ldi osr, 0
+        ldi osr, 1                  ; bit 0: what a second look adds to a bit. Bit 15: the acknowledge
         bz read_go
         ldih osr, 0x80              ; NACK: released
 read_go:
@@ -138,7 +141,10 @@ rbit:   waitt r2
         call stretch
 read_up:
         in SDA, msb
-        waitt r3
+        tstp SDA, 1                 ; the second look
+        bz bit_in
+        or isr, osr
+bit_in: waitt r3
         waitp SCL, 0, to
         lo SCL
         djnz r4, rmore
@@ -153,16 +159,18 @@ read_up:
         bnz ack_up
         call stretch
 ack_up: in SDA, msb
+        in SDA, msb
         waitt r3
         waitp SCL, 0, to
         lo SCL
         hi SDA
-        tsti isr, 1
+        tsti isr, 3
         bnz keep
         ld r4, [r0]
         tsti r4, 1
         bnz lost                    ; we refused the byte and somebody else did not
-keep:   shr isr, isr                ; without the acknowledge
+keep:   shr isr, isr                ; without the two looks at the acknowledge
+        shr isr, isr
         swap isr, isr
         ld r4, [r0]
         andi r4, 3                  ; the command stays, so that the list can be run again
@@ -180,11 +188,13 @@ rmore:  nop                         ; as many instructions as on the way to nbit
 restart:
         hi SDA
         call pause
-        hi SCL
-        call stretch
+        call release
         call pause
         tstp SDA, 1
+        bnz released
+        tstp SDA, 1
         bz lost
+released:
         addi r0, 1
         jmp start
 
@@ -192,16 +202,11 @@ nacked: ldi r4, NACK
         jmp stop_up
 stop:   lo SDA
         call pause
-        hi SCL
         ldi r4, OK
 stop_up:
         st r4, [RESULT]
-        call stretch
-        call pause
-        hi SDA
-        call pause                  ; the rise of SDA, and the bus free time
-        tstp SDA, 1
-        bnz finish                  ; bnz: it is high
+        jal r7, stop_bus
+        bnz finish
         jmp lost                    ; somebody else holds it
 
 ; ------------------------------------------------------------------ how a list ends
@@ -259,8 +264,7 @@ clocked:
 
 ; SDA low. With SCL high all the time that the limit allows, a device is stuck.
 sda_low:
-        ld r4, [NCHUNK]
-        st r4, [COUNT]
+        ld r5, [NCHUNK]
 low1:   ld r4, [CHUNK]
         sync r4
 low2:   tstp SDA, 0
@@ -268,9 +272,7 @@ low2:   tstp SDA, 0
         tstp SCL, 1
         bz clocked
         bndue low2
-        ld r4, [COUNT]
-        addi r4, -1
-        st r4, [COUNT]
+        addi r5, -1
         bnz low1
 
 ; UM10204 3.1.16: up to nine clocks, until the device lets go, and then a STOP. Once per list. A target that was
@@ -280,37 +282,32 @@ low2:   tstp SDA, 0
         bnz sda_stuck
         ldi r4, 1
         st r4, [RECOVERED]
-        ldi r4, 9
-        st r4, [PULSES]
+        ldi r6, 9                   ; clocks left
 pulse:  lo SCL
         call pause
-        hi SCL
-        call stretch
+        call release
         call pause
         tstp SDA, 1
         bnz try_stop                ; bnz: it is high
-count:  ld r4, [PULSES]
-        addi r4, -1
-        st r4, [PULSES]
+count:  addi r6, -1
         bnz pulse
 try_stop:                           ; also after the ninth: a device lets go when SCL falls
         lo SCL
         call pause
         lo SDA
         call pause
-        hi SCL
-        call stretch
-        call pause
-        hi SDA
-        call pause
-        tstp SDA, 1
-        bnz free                    ; bnz: it is high, the STOP was made
-        ld r4, [PULSES]
-        cmpi r4, 0
+        jal r7, stop_bus
+        bnz free                    ; the STOP was made
+        cmpi r6, 0
         bnz count
         jmp sda_stuck
 
 ; ------------------------------------------------------------------ subroutines
+; Releases SCL and waits for it as long as a bit does, so that the stretch limit counts the same everywhere.
+release:
+        hi SCL
+        sync r2
+        waitp SCL, 1, to
 ; Waits until SCL is high, at most the stretch limit, and leaves the deadline at now. Keeps r4.
 stretch:
         st r4, [SAVE]
@@ -329,6 +326,18 @@ high:   ldi r4, 0
         sync r4
         ld r4, [SAVE]
         ret
+
+; Releases SCL and then SDA: a STOP. After it, bnz if SDA is high.
+stop_bus:
+        call release
+        call pause
+        hi SDA
+        call pause                  ; the rise of SDA, and the bus free time
+        tstp SDA, 1
+        bnz stopped
+        tstp SDA, 1
+stopped:
+        jr r7
 
 pause:  ld r4, [PAUSE]
         sync r4
