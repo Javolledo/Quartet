@@ -333,7 +333,7 @@ module still_regs (
    logic                    rst_n_q = 1'b0;
    logic [15:0]             data, kept_q, unused_rdata, unused_psel;
    logic [38:0]             fab_we;
-   logic                    we_div, we_mid, we_sync, we_psel, we_polyl, we_polyh, we_seedl, we_seedh, busy;
+   logic                    we_sync, we_polyl, we_polyh, we_seedl, we_seedh, busy;
    logic                    gate, gate_late_q;     // some gate is open now, or was in the clock before
    logic                    txd_we, crcl_we, rxd_read, lost;
    quartet_pkg::lu_ctrl_t   unused_ctrl;
@@ -347,11 +347,11 @@ module still_regs (
       .stat_i(stat), .cap_i(cap), .crc_i(crc), .txd_we_o(txd_we), .crcl_we_o(crcl_we), .rxd_read_o(rxd_read), .cfg_lost_word_o(lost),
       .ctrl_o(unused_ctrl), .txc_o(unused_txc), .div_o(unused_div), .mid_o(unused_mid), .sync_o(unused_sync), .psel_o(unused_psel),
       .poly_o(unused_poly), .seed_o(unused_seed), .fab_cfg_we_o(fab_we), .cfg_data_o(data),
-      .we_div_q(we_div), .we_mid_q(we_mid), .we_sync_q(we_sync), .we_psel_q(we_psel), .we_polyl_q(we_polyl), .we_polyh_q(we_polyh),
+      .we_sync_q(we_sync), .we_polyl_q(we_polyl), .we_polyh_q(we_polyh),
       .we_seedl_q(we_seedl), .we_seedh_q(we_seedh), .cfg_busy_q(busy)
    );
 
-   assign gate = (fab_we != '0) || we_div || we_mid || we_sync || we_psel || we_polyl || we_polyh || we_seedl || we_seedh;
+   assign gate = (fab_we != '0) || we_sync || we_polyl || we_polyh || we_seedl || we_seedh;
 
    always_ff @(posedge clk) begin
       rst_n_q     <= 1'b1;

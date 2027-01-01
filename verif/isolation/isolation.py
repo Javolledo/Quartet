@@ -27,9 +27,8 @@ PIN = "u_core.u_pins."
 # ---- Signals that isolation.sv looks at: name, path in the chip, what it is repeated over ----
 PROBES = [
     ("time_q", "u_core.u_timebase.time_q", ""),
-    ("group_word", CL + "u_regs.u_group.word_o", "c"),
+    ("group_word", CL + "u_regs.group_q", "c"),
     ("memgrp_word", CL + "u_regs.u_memgrp.word_o", "c"),
-    ("we_group", CL + "u_regs.we_group_q", "c"),
     ("we_memgrp", CL + "u_regs.we_memgrp_q", "c"),
     ("run", CL + "u_regs.run_q", "c"),
     ("x_run", CL + "u_seq.x_run_q", "c"),
@@ -54,9 +53,9 @@ PROBES = [
 # Of the whole chip, and equal in both copies always.
 COMMON = ["u_reset_sync.settle_q", "u_reset_sync.release_q", "u_input_sync.pin_q1[15:3]", "u_input_sync.pin_q2[15:3]",
           "u_core.u_timebase.time_q", "u_core.u_timebase.high_late_q"]
-COMMON_CLUSTER = [CL + "u_regs.u_group.word_o", CL + "u_regs.u_memgrp.word_o"]
+COMMON_CLUSTER = [CL + "u_regs.group_q", CL + "u_regs.u_memgrp.word_o"]
 # No write to the configuration is on its way.
-ZERO = [CL + "u_regs.we_group_q", CL + "u_regs.we_memgrp_q"]
+ZERO = [CL + "u_regs.we_memgrp_q"]
 # One slice for each thread, by its number: path and bits per thread.
 THREAD = [("u_regs.run_q", 1), ("u_seq.pc_q", 10), ("u_seq.u_timed.valid_q", 1), ("u_seq.u_timed.pin_q", 4),
           ("u_seq.u_timed.level_q", 1), ("u_seq.u_timed.enable_q", 1), ("u_flags.mail_q", 2), ("u_flags.hev_q", 2),

@@ -52,8 +52,9 @@ module cluster_regs (
    localparam int unsigned PC_SEL_W       = $clog2(quartet_pkg::N_THREAD);  // which of PC0 to PC3
 
    logic                             we_group, we_memgrp, we_irqen;
-   logic                             we_group_q, we_memgrp_q, we_irqen_q;  // gates of the configuration bits
-   logic [quartet_pkg::WORD_W-1:0]   group_word, memgrp_word;
+   logic                             we_memgrp_q, we_irqen_q;              // gates of the configuration bits
+   logic [quartet_pkg::WORD_W-1:0]   memgrp_word;
+   logic [quartet_pkg::WORD_W-1:0]   group_q;      // goes on to the pins: a latch, which opens late, would not arrive
    logic [IRQEN_W-1:0]               irqen;
    logic [quartet_pkg::N_THREAD-1:0] run_q;
    logic [ERR_W-1:0]                 err_q, err_raise, err_clear;
@@ -65,17 +66,7 @@ module cluster_regs (
    assign we_memgrp = we_i && waddr_i == quartet_pkg::SYS_MEMGRP;
    assign we_irqen  = we_i && waddr_i == quartet_pkg::SYS_IRQEN;
 
-   // ---- Configuration: written one clock late, when the strobe comes from a flip-flop. The data is still there ----
-   cfg_word #(
-      .W(quartet_pkg::WORD_W)
-   ) u_group (
-      .clk(clk),
-      .rst_n(rst_n),
-      .we_i(we_group_q),
-      .data_i(wdata_i),
-      .word_o(group_word)
-   );
-
+   // ---- Configuration in latches: written one clock late, when the strobe comes from a flip-flop ----
    cfg_word #(
       .W(quartet_pkg::WORD_W)
    ) u_memgrp (
@@ -96,9 +87,9 @@ module cluster_regs (
       .word_o(irqen)
    );
 
-   assign thread_group_o = group_word[0 +: 2*quartet_pkg::N_THREAD];     // waive L-08: two bits per group
-   assign lu_group_o     = group_word[GROUP_LU_LSB +: 2*quartet_pkg::N_LU];  // waive L-08: two bits per group
-   assign mail_open_o    = group_word[GROUP_OPEN_LSB +: quartet_pkg::N_THREAD];
+   assign thread_group_o = group_q[0 +: 2*quartet_pkg::N_THREAD];        // waive L-08: two bits per group
+   assign lu_group_o     = group_q[GROUP_LU_LSB +: 2*quartet_pkg::N_LU];  // waive L-08: two bits per group
+   assign mail_open_o    = group_q[GROUP_OPEN_LSB +: quartet_pkg::N_THREAD];
    assign block_group_o  = memgrp_word;
    assign run_o          = run_q;
 
@@ -118,16 +109,18 @@ module cluster_regs (
 
    always_ff @(posedge clk or negedge rst_n) begin : p_reg
       if (!rst_n) begin
-         we_group_q  <= 1'b0;
+         group_q     <= '0;
          we_memgrp_q <= 1'b0;
          we_irqen_q  <= 1'b0;
          run_q       <= '0;
          err_q       <= '0;
          err2_q      <= '0;
       end else begin
-         we_group_q  <= we_group;
          we_memgrp_q <= we_memgrp;
          we_irqen_q  <= we_irqen;
+         if (we_group) begin
+            group_q <= wdata_i;
+         end
          if (we_i && waddr_i == quartet_pkg::SYS_RUN) begin
             run_q <= wdata_i[quartet_pkg::N_THREAD-1:0];
          end

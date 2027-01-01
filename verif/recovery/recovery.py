@@ -33,7 +33,7 @@ PROOFS = {
 # Registers that the statements look at and that are not ports: recovery.sv connects them as if they were.
 INSIDE = {"lu_tx": "tbuf_q tctl_q tsh_q tpos_q tflip_q cnt_tx_bit_q tmore_q cnt_tx_clk_q", "lu_fabric": "elem_q cnt_q pin_q",
           "host_spi": "cnt_bit_q sck_q", "host_req": "state_q cluster_q",
-          "lu_regs": "we_div_q we_mid_q we_sync_q we_psel_q we_polyl_q we_polyh_q we_seedl_q we_seedh_q cfg_busy_q"}
+          "lu_regs": "we_sync_q we_polyl_q we_polyh_q we_seedl_q we_seedh_q cfg_busy_q"}
 
 # Proof that has to fail, file, text, what replaces it
 BROKEN = [

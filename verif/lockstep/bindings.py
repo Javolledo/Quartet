@@ -31,7 +31,7 @@ export('host_regs', 'core.u_host.u_regs', 'sum_q:sum herr_q:herr')
 export('host_req', 'core.u_host.u_req', 'ready_q:read_ready')
 export('pins', 'core.u_pins', 'cfg_group cfg_cluster cfg_source cfg_line cfg_mode cfg_invert')
 export('cluster',cl,'pc flags host_event:hev data_we data_addr prog_we prog_addr timed_fire_o:fire lu_raise flags_clear mail_set rxd_read')
-export('cluster_regs',cl+'.u_regs','err_q:err err2_q:err2 irqen group_word:group memgrp_word:memgrp run_q:run err_raise err2_raise')
+export('cluster_regs',cl+'.u_regs','err_q:err err2_q:err2 irqen group_q:group memgrp_word:memgrp run_q:run err_raise err2_raise')
 export('cluster_flags',cl+'.u_flags','lu_taken mail_taken signal_set other_set_i:cross')
 for mem in ['data','prog']:
     export('sram_1024x16',cl+'.u_'+mem+'_mem','mem:'+mem)

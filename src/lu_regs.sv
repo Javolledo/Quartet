@@ -54,13 +54,15 @@ module lu_regs #(
    quartet_pkg::lu_ctrl_t ctrl_q, ctrl_next;
    quartet_pkg::txc_t     txc_q, txc_next;
 
+   // These go through the eFPGA to the pins in the clock after the write: a latch, which opens late, would not arrive.
+   logic [DIV_W-1:0]      div_q, div_next;
+   logic [DIV_W-1:0]      mid_q, mid_next;
+   logic [WORD_W-1:0]     psel_q, psel_next;
+
    // One shared data register and one strobe per configuration word, so cfg_word latches see stable data while closing.
    logic [WORD_W-1:0]     cfg_data_q, cfg_data_next;
    logic                  cfg_busy_q, cfg_busy_next;
-   logic                  we_div_q, we_div_next;
-   logic                  we_mid_q, we_mid_next;
    logic                  we_sync_q, we_sync_next;
-   logic                  we_psel_q, we_psel_next;
    logic                  we_polyl_q, we_polyl_next;
    logic                  we_polyh_q, we_polyh_next;
    logic                  we_seedl_q, we_seedl_next;
@@ -70,8 +72,9 @@ module lu_regs #(
    logic [ADDR_W-1:0]     fab_cfg_off;
    logic [CFG_IDX_W-1:0]  fab_cfg_idx;
    logic                  is_reg_cfg, is_fab_cfg, is_cfg_addr, cfg_accept;
+   logic                  we_div, we_mid, we_psel;
 
-   logic [DIV_W-1:0]      cfg_data_div;
+   logic [DIV_W-1:0]      wdata_div;
    logic [SYNC_W-1:0]     cfg_data_sync;
    logic [WORD_W-1:0]     polyl_word, polyh_word, seedl_word, seedh_word;
    logic [CTRL_W-1:0]     wdata_ctrl;
@@ -81,8 +84,8 @@ module lu_regs #(
    assign fab_cfg_off   = addr_i - quartet_pkg::LU_CFG;
    assign fab_cfg_idx   = fab_cfg_off[CFG_IDX_W-1:0];
    assign is_fab_cfg    = (addr_i >= quartet_pkg::LU_CFG) && (fab_cfg_off < ADDR_W'(N_CFG));
-   assign cfg_data_div  = cfg_data_q[DIV_W-1:0];
    assign cfg_data_sync = cfg_data_q[SYNC_W-1:0];
+   assign wdata_div     = wdata_i[DIV_W-1:0];
    assign wdata_ctrl    = wdata_i[CTRL_W-1:0];
    assign wdata_txc     = wdata_i[TXC_W-1:0];
    assign crc_lo        = crc_i[WORD_W-1:0];
@@ -90,7 +93,7 @@ module lu_regs #(
 
    assign txd_we_o        = we_i && (addr_i == quartet_pkg::LU_TXD);
    assign crcl_we_o       = we_i && (addr_i == quartet_pkg::LU_CRCL);
-   assign div_we_o        = we_div_next;
+   assign div_we_o        = we_div;
    assign rxd_read_o      = re_i && (addr_i == quartet_pkg::LU_RXD);
    assign is_cfg_addr     = is_reg_cfg || is_fab_cfg;
    assign cfg_accept      = we_i && is_cfg_addr && !cfg_busy_q;
@@ -99,10 +102,10 @@ module lu_regs #(
    // Control path: write decode and configuration write timing.
    always_comb begin : p_ctrl_next
       is_reg_cfg      = 1'b0;
-      we_div_next     = 1'b0;
-      we_mid_next     = 1'b0;
+      we_div          = 1'b0;
+      we_mid          = 1'b0;
       we_sync_next    = 1'b0;
-      we_psel_next    = 1'b0;
+      we_psel         = 1'b0;
       we_polyl_next   = 1'b0;
       we_polyh_next   = 1'b0;
       we_seedl_next   = 1'b0;
@@ -111,20 +114,20 @@ module lu_regs #(
 
       case (addr_i)
          quartet_pkg::LU_DIV: begin
-            is_reg_cfg  = 1'b1;
-            we_div_next = cfg_accept;
+            is_reg_cfg = 1'b1;
+            we_div     = cfg_accept;
          end
          quartet_pkg::LU_MID: begin
-            is_reg_cfg  = 1'b1;
-            we_mid_next = cfg_accept;
+            is_reg_cfg = 1'b1;
+            we_mid     = cfg_accept;
          end
          quartet_pkg::LU_SYNC: begin
             is_reg_cfg   = 1'b1;
             we_sync_next = cfg_accept;
          end
          quartet_pkg::LU_PSEL: begin
-            is_reg_cfg   = 1'b1;
-            we_psel_next = cfg_accept;
+            is_reg_cfg = 1'b1;
+            we_psel    = cfg_accept;
          end
          quartet_pkg::LU_POLYL: begin
             is_reg_cfg    = 1'b1;
@@ -159,6 +162,9 @@ module lu_regs #(
       ctrl_next     = ctrl_q;
       txc_next      = txc_q;
       cfg_data_next = cfg_data_q;
+      div_next      = div_q;
+      mid_next      = mid_q;
+      psel_next     = psel_q;
 
       if (we_i && (addr_i == quartet_pkg::LU_CTRL)) begin
          ctrl_next = wdata_ctrl;
@@ -168,6 +174,15 @@ module lu_regs #(
       end
       if (cfg_accept) begin
          cfg_data_next = wdata_i;
+      end
+      if (we_div) begin
+         div_next = wdata_div;
+      end
+      if (we_mid) begin
+         mid_next = wdata_div;
+      end
+      if (we_psel) begin
+         psel_next = wdata_i;
       end
    end
 
@@ -204,10 +219,10 @@ module lu_regs #(
          txc_q        <= '0;
          cfg_data_q   <= '0;
          cfg_busy_q   <= 1'b0;
-         we_div_q     <= 1'b0;
-         we_mid_q     <= 1'b0;
+         div_q        <= '0;
+         mid_q        <= '0;
+         psel_q       <= '0;
          we_sync_q    <= 1'b0;
-         we_psel_q    <= 1'b0;
          we_polyl_q   <= 1'b0;
          we_polyh_q   <= 1'b0;
          we_seedl_q   <= 1'b0;
@@ -218,10 +233,10 @@ module lu_regs #(
          txc_q        <= txc_next;
          cfg_data_q   <= cfg_data_next;
          cfg_busy_q   <= cfg_busy_next;
-         we_div_q     <= we_div_next;
-         we_mid_q     <= we_mid_next;
+         div_q        <= div_next;
+         mid_q        <= mid_next;
+         psel_q       <= psel_next;
          we_sync_q    <= we_sync_next;
-         we_psel_q    <= we_psel_next;
          we_polyl_q   <= we_polyl_next;
          we_polyh_q   <= we_polyh_next;
          we_seedl_q   <= we_seedl_next;
@@ -231,26 +246,6 @@ module lu_regs #(
    end
 
    cfg_word #(
-      .W(DIV_W)
-   ) u_div (
-      .clk(clk),
-      .rst_n(rst_n),
-      .we_i(we_div_q),
-      .data_i(cfg_data_div),
-      .word_o(div_o)
-   );
-
-   cfg_word #(
-      .W(DIV_W)
-   ) u_mid (
-      .clk(clk),
-      .rst_n(rst_n),
-      .we_i(we_mid_q),
-      .data_i(cfg_data_div),
-      .word_o(mid_o)
-   );
-
-   cfg_word #(
       .W(SYNC_W)
    ) u_sync (
       .clk(clk),
@@ -258,16 +253,6 @@ module lu_regs #(
       .we_i(we_sync_q),
       .data_i(cfg_data_sync),
       .word_o(sync_o)
-   );
-
-   cfg_word #(
-      .W(WORD_W)
-   ) u_psel (
-      .clk(clk),
-      .rst_n(rst_n),
-      .we_i(we_psel_q),
-      .data_i(cfg_data_q),
-      .word_o(psel_o)
    );
 
    cfg_word #(
@@ -310,6 +295,9 @@ module lu_regs #(
       .word_o(seedh_word)
    );
 
+   assign div_o        = div_q;
+   assign mid_o        = mid_q;
+   assign psel_o       = psel_q;
    assign ctrl_o       = ctrl_q;
    assign txc_o        = txc_q;
    assign poly_o       = {polyh_word, polyl_word};

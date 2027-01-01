@@ -137,7 +137,7 @@ module isolation #(
          assign own_flags = {{4{own_lu[c][1]}}, {4{own_lu[c][0]}}, own_mail};
          assign own_err2  = {3{own_lu[c]}};
 
-         assign host_config[i][c] = (sys && (addr[7:0] == 8'h01 || addr[7:0] == 8'h02)) || we_group[i][c] || we_memgrp[i][c];
+         assign host_config[i][c] = (sys && (addr[7:0] == 8'h01 || addr[7:0] == 8'h02)) || we_memgrp[i][c];
          assign host_run[i][c]    = sys && addr[7:0] == 8'h00 && |((data[3:0] ^ run[i][c]) & own_thread[c]);
          assign host_clear[i][c]  = sys && ((addr[7:0] == 8'h04 && |(data & own_flags))
                                          || (addr[7:0] == 8'h05 && |(data[7:0] & own_mail))
