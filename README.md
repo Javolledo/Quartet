@@ -84,7 +84,7 @@ details, the faults that were found, what is not checked, and how AI was used.
 | `examples/` | Protocols, ready to load |
 | `verif/` | Model of the chip in C++, comparison with the RTL clock by clock, test bench, device models |
 | `test/` | The entry point of the Tiny Tapeout tests |
-| `phys/` | Layout |
+| `phys/` | Layout: the flow, its checks and [the result](docs/layout.md) |
 | `docs/` | Architecture, specification, verification, coding rules |
 | `prototype/` | The first models, and the study that chose the size of the eFPGA |
 
