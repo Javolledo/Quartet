@@ -387,19 +387,17 @@ def encode_segments(spec, bits, bad_chip=False):
         bad_idx = min(hdr_bits + 1, len(bits) - 1) if bad_chip else -1
         for i, b in enumerate(bits):
             if i == bad_idx:
-                data_segs.append((t, t + 1.25 * t_bit, active))
-                sym_bounds.append((t, t + 1.25 * t_bit))
-                t += 1.25 * t_bit
+                data_segs.append((t, t + t_bit, active))
             else:
                 w = w1 if b == 1 else w0
                 data_segs.append((t, t + w * t_bit, active))
                 data_segs.append((t + w * t_bit, t + t_bit, idle))
-                sym_bounds.append((t, t + t_bit))
-                t += t_bit
+            sym_bounds.append((t, t + t_bit))
+            t += t_bit
         if append_illegal:
-            data_segs.append((t, t + 1.25 * t_bit, active))
-            sym_bounds.append((t, t + 1.25 * t_bit))
-            t += 1.25 * t_bit
+            data_segs.append((t, t + t_bit, active))
+            sym_bounds.append((t, t + t_bit))
+            t += t_bit
     elif kind == "pdm":
         p = t_bit / 3.0
         g0, g1 = t_bit / 3.0, t_bit
@@ -435,6 +433,18 @@ def encode_segments(spec, bits, bad_chip=False):
             sym_bounds.append((t, t + 4.0 * slot))
             t += 4.0 * slot
 
+    # For clk_chip, device updates DATA data_delay_ns after each non-sampling CLK edge.
+    delay_ns = spec["wires"].get("data_delay_ns", 0.0) if spec["wires"]["kind"] == "clk_chip" else 0.0
+    if delay_ns > 0.0 and clocked:
+        rising = spec["wires"]["clk_edge"] == "rising"
+        shifted = []
+        for idx_s, (s, e, lvl) in enumerate(data_segs):
+            # When rising-edge sampling, chip 0 is ready at t=0 before the first rising edge;
+            # subsequent chips update data_delay_ns after the falling edge.
+            off_s = 0.0 if (rising and s == 0.0) else delay_ns
+            shifted.append((s + off_s, e + delay_ns, lvl))
+        data_segs = shifted
+
     # Coalesce adjacent data segments with equal level
     merged = []
     for s, e, lvl in data_segs:
@@ -443,7 +453,8 @@ def encode_segments(spec, bits, bad_chip=False):
         else:
             merged.append((s, e, lvl))
     # Return to idle at end
-    merged.append((t, t, idle))
+    end_d = t + delay_ns if (delay_ns > 0.0 and clocked) else t
+    merged.append((end_d, end_d, idle))
 
     clk_segs = []
     if clocked:
@@ -702,6 +713,48 @@ def has_unbounded_idle_run(spec):
     return True
 
 
+def _estimate_scale(pts, max_ppm):
+    """Estimate actual/nominal time scale from edge timestamps, clamped to legal band."""
+    s_min = 1.0 / (1.0 + max_ppm * 1e-6)
+    s_max = 1.0 / (1.0 - max_ppm * 1e-6)
+    if len(pts) >= 2 and pts[-1][0] > pts[0][0]:
+        s_est = (pts[-1][1] - pts[0][1]) / (pts[-1][0] - pts[0][0])
+        return max(s_min, min(s_max, s_est))
+    return s_max
+
+
+def _nominal_duration_ns(spec, raw_bits, used_bits):
+    """Nominal duration in ns from bit 0 start to end of last bit/terminator."""
+    t_bit = 1e9 / spec["rate_bps"]
+    kind = spec["line_code"]["kind"]
+    lmode = spec["frame"]["length_mode"]
+    clocked = spec["wires"]["kind"] in CLOCKED_WIRES
+    n = used_bits if used_bits > 0 else len(raw_bits)
+    if kind in CHIP_CODES:
+        c = chips_per_bit(spec)
+        t_chip = t_bit / c
+        total_chips = n * c
+        if lmode == "illegal_symbol":
+            total_chips += c
+        elif lmode == "end_of_signal" and not clocked:
+            total_chips += 1
+        return total_chips * t_chip
+    if kind == "rz":
+        extra = 1 if (lmode == "illegal_symbol" or (lmode == "end_of_signal" and not clocked)) else 0
+        return (n + extra) * t_bit
+    if kind == "pwm":
+        extra = 1 if lmode == "illegal_symbol" else 0
+        return (n + extra) * t_bit
+    if kind == "pdm":
+        p = t_bit / 3.0
+        bits = raw_bits[:n]
+        dur = sum(p + (t_bit if b else p) for b in bits)
+        return dur + (3.0 * p if lmode == "illegal_symbol" else p)
+    # ppm4
+    n_syms = (n + 1) // 2 + (1 if lmode == "illegal_symbol" else 0)
+    return n_syms * 2.0 * t_bit
+
+
 def decode_waveform(spec, transitions, clk_samples=None):
     """Decode wire transitions [(t_ns, data_lvl), ...] (and optional clk_samples) into a frame dict."""
     t_bit = 1e9 / spec["rate_bps"]
@@ -802,6 +855,7 @@ def decode_waveform(spec, transitions, clk_samples=None):
     elif kind == "pwm":
         w0, w1 = lc["w0_pct"] / 100.0, lc["w1_pct"] / 100.0
         mid = 0.5 * (w0 + w1)
+        ill_thr = w1 + 0.5 * (1.0 - w1)
         pulses = _active_pulses(transitions, active)
         if not pulses:
             return _fail_result("FRAME")
@@ -809,7 +863,7 @@ def decode_waveform(spec, transitions, clk_samples=None):
         for idx_p, (ps, pe) in enumerate(pulses):
             w = (pe - ps) / t_bit
             rate_pts.append((idx_p * t_bit, ps))
-            if w > w1 + 0.25:
+            if w > ill_thr:
                 saw_illegal = True
                 break
             raw_bits.append(1 if w >= mid else 0)
@@ -872,8 +926,8 @@ def decode_waveform(spec, transitions, clk_samples=None):
             chip_ok = False
 
     if clocked and kind in PULSE_CODES and clk_samples:
-        # Use clock edges for rate check if available
-        pass
+        t_clk = clk_period_ns(spec)
+        rate_pts = [(i * t_clk, ts) for i, (ts, _) in enumerate(clk_samples)]
 
     payload, flags = decode_body(spec, raw_bits, saw_illegal)
     # Ignore trailing idle-pad illegal symbols that occur only after a complete fixed/in_frame payload
@@ -881,6 +935,9 @@ def decode_waveform(spec, transitions, clk_samples=None):
         if len(raw_bits) >= flags.get("used_bits", 0):
             chip_ok = True
     rate_ok = _fit_rate(rate_pts, spec["clock"]["ppm"], spec["clock"]["jitter_ns"])
+    used = flags.get("used_bits", 0)
+    s_est = _estimate_scale(rate_pts, spec["clock"]["ppm"])
+    dur_ns = _nominal_duration_ns(spec, raw_bits, used) * s_est
     return {
         "payload": payload,
         "frame_ok": flags["frame_ok"],
@@ -889,7 +946,10 @@ def decode_waveform(spec, transitions, clk_samples=None):
         "chip_ok": chip_ok,
         "rate_ok": rate_ok,
         "raw_bits": raw_bits,
-        "used_bits": flags.get("used_bits", 0),
+        "used_bits": used,
+        "saw_illegal": saw_illegal,
+        "duration_ns": dur_ns,
+        "s_est": s_est,
     }
 
 
@@ -914,7 +974,22 @@ def _fail_result(reason):
         "chip_ok": reason != "CHIP",
         "rate_ok": True,
         "raw_bits": [],
+        "used_bits": 0,
+        "saw_illegal": False,
+        "duration_ns": 0.0,
+        "s_est": 1.0,
     }
+
+
+def clk_period_ns(spec):
+    """Constant CLK period in ns for clocked protocols."""
+    t_bit = 1e9 / spec["rate_bps"]
+    kind = spec["line_code"]["kind"]
+    if kind in CHIP_CODES:
+        return t_bit / chips_per_bit(spec)
+    if kind == "ppm4":
+        return 2.0 * t_bit
+    return t_bit
 
 
 # --- Cocotb bench classes ---
@@ -939,15 +1014,78 @@ class ErrorInjection:
     diff_fault: bool = False
 
 
-class Transmitter:
-    """Drives protocol frames onto bench pins with clock error and jitter."""
+class ClockSource:
+    """Drives a constant-period CLK wire for clocked protocols."""
 
-    def __init__(self, spec, pins, timebase=None):
+    def __init__(self, spec, clk_pin, timebase=None):
         self.spec = spec
-        self.pins = pins  # dict: {"data": Pin} or {"dp": Pin, "dn": Pin} or {"data": Pin, "clk": Pin}
+        self.clk = clk_pin
+        self.time = timebase or Timebase(0.0, 0.0, seed=1)
+        self.rising = spec["wires"].get("clk_edge") == "rising"
+        self.half_ns = 0.5 * clk_period_ns(spec)
+
+    def idle(self):
+        self.clk.drive(0)
+
+    def release(self):
+        self.clk.release()
+
+    async def step_cycle(self):
+        if self.rising:
+            self.clk.drive(0)
+            await self.time.wait(self.half_ns)
+            self.clk.drive(1)
+            await self.time.wait(self.half_ns)
+            self.clk.drive(0)
+        else:
+            self.clk.drive(1)
+            await self.time.wait(self.half_ns)
+            self.clk.drive(0)
+            await self.time.wait(self.half_ns)
+
+    async def run_cycles(self, count):
+        for _ in range(count):
+            await self.step_cycle()
+        self.clk.drive(0)
+
+    async def clock_while(self, coro, extra_cycles=1):
+        """Clock continuously while `coro` runs, then stop CLK at idle 0."""
+        done = False
+
+        async def _clk():
+            while not done:
+                await self.step_cycle()
+            for _ in range(extra_cycles):
+                await self.step_cycle()
+            self.clk.drive(0)
+
+        task = cocotb.start_soon(_clk())
+        try:
+            return await coro
+        finally:
+            done = True
+            await task
+
+
+class Transmitter:
+    """Drives protocol frames onto bench pins with clock error and jitter.
+
+    role="device" (default): drives CLK only on clk_dev; clocks off external CLK on clk_chip.
+    role="host": drives CLK only on clk_chip; clocks off external CLK on clk_dev.
+    """
+
+    def __init__(self, spec, pins, timebase=None, role="device"):
+        self.spec = spec
+        self.pins = pins
+        self.role = role
         self.time = timebase or Timebase(spec["clock"]["ppm"], spec["clock"]["jitter_ns"], seed=1)
         self.wkind = spec["wires"]["kind"]
         self.idle_lvl = spec["wires"]["idle"]
+        self.drives_clk = (
+            (self.wkind == "clk_dev" and role == "device")
+            or (self.wkind == "clk_chip" and role == "host")
+        )
+        self.ext_clk = (self.wkind in CLOCKED_WIRES) and not self.drives_clk
 
     def _drive_data(self, lvl):
         if self.wkind == "open_drain":
@@ -960,7 +1098,7 @@ class Transmitter:
 
     def idle(self):
         self._drive_data(self.idle_lvl)
-        if "clk" in self.pins and self.wkind == "clk_dev":
+        if self.drives_clk and "clk" in self.pins and self.pins["clk"].driver is not None:
             self.pins["clk"].drive(0)
 
     def release(self):
@@ -971,22 +1109,25 @@ class Transmitter:
             self.pins["dn"].release()
         else:
             self.pins["data"].release()
-        if "clk" in self.pins and self.wkind == "clk_dev":
+        if self.drives_clk and "clk" in self.pins and self.pins["clk"].driver is not None:
             self.pins["clk"].release()
 
     async def send_frame(self, payload, inject=None):
         inj = inject or ErrorInjection()
         bits = encode_frame_bits(self.spec, payload, bad_bit=inj.bad_bit, bad_check=inj.bad_check)
-        data_segs, clk_segs, _ = encode_segments(self.spec, bits, bad_chip=inj.bad_chip)
+        if self.ext_clk:
+            await self._send_ext_clocked(bits, inj)
+            return
 
-        # Build unified timeline of (t_ns, data_lvl_or_None, clk_lvl_or_None)
+        data_segs, clk_segs, _ = encode_segments(self.spec, bits, bad_chip=inj.bad_chip)
         events = {}
         for s, _, lvl in data_segs:
             key = round(s, 6)
             events.setdefault(key, [None, None])[0] = lvl
-        for s, _, lvl in clk_segs:
-            key = round(s, 6)
-            events.setdefault(key, [None, None])[1] = lvl
+        if self.drives_clk:
+            for s, _, lvl in clk_segs:
+                key = round(s, 6)
+                events.setdefault(key, [None, None])[1] = lvl
 
         times = sorted(events)
         t_prev = 0.0
@@ -1003,19 +1144,165 @@ class Transmitter:
                     fault_done = True
                 else:
                     self._drive_data(d_lvl)
-            if c_lvl is not None and "clk" in self.pins:
+            if c_lvl is not None and self.drives_clk and "clk" in self.pins:
                 self.pins["clk"].drive(c_lvl)
             t_prev = tm
 
+    async def _send_ext_clocked(self, bits, inj):
+        """Transmit DATA synced to an external CLK driven by the other side."""
+        clk = self.pins["clk"]
+        rising = self.spec["wires"]["clk_edge"] == "rising"
+        d_ns = self.spec["wires"].get("data_delay_ns", 0.0) if (self.wkind == "clk_chip" and self.role == "device") else 0.0
+        kind = self.spec["line_code"]["kind"]
+        lmode = self.spec["frame"]["length_mode"]
+        append_illegal = lmode == "illegal_symbol"
+        t_bit = 1e9 / self.spec["rate_bps"]
+        active = 1 - self.idle_lvl
+
+        if kind in CHIP_CODES:
+            chips = encode_chips(self.spec, bits, append_illegal=append_illegal, bad_chip=inj.bad_chip)
+            if rising:
+                self._drive_data(chips[0])
+                for ch in chips[1:]:
+                    await clk.falling()
+                    if d_ns > 0:
+                        await delay(d_ns)
+                    self._drive_data(ch)
+                await clk.falling()
+                if d_ns > 0:
+                    await delay(d_ns)
+                self._drive_data(self.idle_lvl)
+            else:
+                for ch in chips:
+                    await clk.rising()
+                    if d_ns > 0:
+                        await delay(d_ns)
+                    self._drive_data(ch)
+                await clk.falling()
+                hold = self.spec["wires"].get("hold_ns", d_ns)
+                if hold > 0:
+                    await delay(hold)
+                self._drive_data(self.idle_lvl)
+            return
+
+        # Pulse codes (rz, pwm, ppm4) synced to external symbol-rate CLK.
+        # Track non-sampling edges with a counter so a pulse shifted by d_ns never misses the next edge.
+        edge_count = 0
+        edge_ev = cocotb.triggers.Event()
+        stop_watch = False
+
+        async def _count_edges():
+            nonlocal edge_count
+            non_trig = clk.falling if rising else clk.rising
+            while not stop_watch:
+                await non_trig()
+                if stop_watch:
+                    return
+                edge_count += 1
+                edge_ev.set()
+
+        watch = cocotb.start_soon(_count_edges())
+
+        async def _wait_sym_edge(need):
+            while edge_count < need:
+                edge_ev.clear()
+                await edge_ev.wait()
+
+        hdr_bits = len(self.spec["frame"]["preamble_bits"]) + len(self.spec["frame"]["start_bits"])
+        try:
+            if kind == "rz":
+                d = self.spec["line_code"]["duty_pct"] / 100.0
+                bad_idx = min(hdr_bits + 1, len(bits) - 1) if inj.bad_chip else -1
+                syms = [(1.0 if i == bad_idx else (d if b else 0.0)) for i, b in enumerate(bits)]
+                if append_illegal:
+                    syms.append(1.0)
+                for idx_s, frac in enumerate(syms):
+                    need = idx_s if rising else idx_s + 1
+                    if need > 0:
+                        await _wait_sym_edge(need)
+                        if d_ns > 0:
+                            await delay(d_ns)
+                    if frac > 0.0:
+                        self._drive_data(active)
+                        await self.time.wait(frac * t_bit)
+                        self._drive_data(self.idle_lvl)
+                    else:
+                        self._drive_data(self.idle_lvl)
+            elif kind == "pwm":
+                w0 = self.spec["line_code"]["w0_pct"] / 100.0
+                w1 = self.spec["line_code"]["w1_pct"] / 100.0
+                bad_idx = min(hdr_bits + 1, len(bits) - 1) if inj.bad_chip else -1
+                syms = [(1.0 if i == bad_idx else (w1 if b else w0)) for i, b in enumerate(bits)]
+                if append_illegal:
+                    syms.append(1.0)
+                for idx_s, frac in enumerate(syms):
+                    need = idx_s if rising else idx_s + 1
+                    if need > 0:
+                        await _wait_sym_edge(need)
+                        if d_ns > 0:
+                            await delay(d_ns)
+                    self._drive_data(active)
+                    await self.time.wait(frac * t_bit)
+                    self._drive_data(self.idle_lvl)
+            elif kind == "ppm4":
+                slot = 0.5 * t_bit
+                padded = list(bits) + ([0] if len(bits) % 2 else [])
+                bad_sym = min((hdr_bits // 2) + 1, (len(padded) // 2) - 1) if inj.bad_chip else -1
+                syms = [(0, 3) if (k // 2) == bad_sym else (((padded[k] << 1) | padded[k + 1]), 1) for k in range(0, len(padded), 2)]
+                if append_illegal:
+                    syms.append((0, 3))
+                for idx_s, (s_pos, s_len) in enumerate(syms):
+                    need = idx_s if rising else idx_s + 1
+                    if need > 0:
+                        was_ready = edge_count >= need
+                        await _wait_sym_edge(need)
+                        if d_ns > 0 and not was_ready:
+                            await delay(d_ns)
+                    if s_pos > 0:
+                        self._drive_data(self.idle_lvl)
+                        await self.time.wait(s_pos * slot)
+                    self._drive_data(active)
+                    await self.time.wait(s_len * slot)
+                    self._drive_data(self.idle_lvl)
+        finally:
+            stop_watch = True
+            watch.cancel()
+        self._drive_data(self.idle_lvl)
+
+    async def send_frames(self, payloads, gap_bits=None, inject_at=None):
+        """Send multiple frames separated by exact `gap_bits` (default: SPEC min_gap_bits)."""
+        gb = self.spec["frame"].get("min_gap_bits", 4) if gap_bits is None else gap_bits
+        gap_ns = gb * (1e9 / self.spec["rate_bps"])
+        for i, payload in enumerate(payloads):
+            if i > 0 and gap_ns > 0:
+                await self.time.wait(gap_ns)
+            await self.send_frame(payload, inject=(inject_at or {}).get(i))
+
 
 class Receiver:
-    """Listens on bench pins and decodes frames."""
+    """Listens on bench pins and decodes frames.
 
-    def __init__(self, spec, pins):
+    role="device" (default): drives CLK while listening on clk_dev (if clk pin has a driver).
+    role="host": drives CLK while listening on clk_chip (if clk pin has a driver).
+    role="passive": never drives any pin (used by Checker).
+    """
+
+    def __init__(self, spec, pins, timebase=None, role="device"):
         self.spec = spec
         self.pins = pins
+        self.role = role
+        self.time = timebase or Timebase(spec["clock"]["ppm"], spec["clock"]["jitter_ns"], seed=2)
         self.wkind = spec["wires"]["kind"]
         self.idle_lvl = spec["wires"]["idle"]
+        self.drives_clk = (
+            role != "passive"
+            and "clk" in pins
+            and pins["clk"].driver is not None
+            and (
+                (self.wkind == "clk_dev" and role == "device")
+                or (self.wkind == "clk_chip" and role == "host")
+            )
+        )
         self.frames = []
 
     def _read_data(self):
@@ -1031,7 +1318,9 @@ class Receiver:
         lc = self.spec["line_code"]["kind"]
         if lc == "ppm4":
             return 4.5 * t_bit
-        if lc in ("manchester_01", "manchester_10", "biphase_mark", "biphase_space", "pwm", "pdm"):
+        if lc == "pdm":
+            return 2.0 * t_bit
+        if lc in ("manchester_01", "manchester_10", "biphase_mark", "biphase_space", "pwm"):
             return 3.0 * t_bit
         hdr_guard = len(self.spec["frame"]["start_bits"]) + 3.0
         if self.spec["stuffing"]["mode"] == "equal":
@@ -1045,24 +1334,118 @@ class Receiver:
         clocked = self.wkind in CLOCKED_WIRES
         rising = self.spec["wires"].get("clk_edge") == "rising"
 
+        if clocked and self.drives_clk:
+            return await self._receive_driving_clk(rising, report)
         if clocked:
             return await self._receive_clocked(end_wait, rising, report)
         return await self._receive_unclocked(end_wait, report)
+
+    async def _receive_driving_clk(self, rising, report):
+        """Drive CLK while listening, stopping CLK at 0 once the frame completes."""
+        clk = self.pins["clk"]
+        data = self.pins["data"]
+        t_clk = clk_period_ns(self.spec)
+        half_ns = 0.5 * t_clk
+        lmode = self.spec["frame"]["length_mode"]
+        kind = self.spec["line_code"]["kind"]
+        c = chips_per_bit(self.spec)
+        is_pulse = kind in PULSE_CODES
+        min_gap_cycles = max(2, int(math.ceil(self.spec["frame"].get("min_gap_bits", 4) * (1e9 / self.spec["rate_bps"]) / t_clk)))
+        eos_cycles = max(2, int(math.ceil(idle_gap_bits(self.spec) * (1e9 / self.spec["rate_bps"]) / t_clk)))
+
+        transitions = [(get_sim_time("ns"), data.read())]
+        watching = True
+
+        async def _watch_data():
+            while watching:
+                await data.change()
+                if not watching:
+                    return
+                d_val = data.read()
+                if d_val != transitions[-1][1]:
+                    transitions.append((get_sim_time("ns"), d_val))
+
+        watch_task = cocotb.start_soon(_watch_data())
+        clk_samples = []
+        start_ns = get_sim_time("ns")
+        saw_activity = data.read() != self.idle_lvl
+        idle_run = 0
+        max_cycles = 4000
+
+        try:
+            for cyc in range(max_cycles):
+                if rising:
+                    clk.drive(0)
+                    await self.time.wait(half_ns)
+                    clk.drive(1)
+                    now = get_sim_time("ns")
+                    d_val = data.read()
+                    clk_samples.append((now, d_val))
+                    await self.time.wait(half_ns)
+                    clk.drive(0)
+                else:
+                    clk.drive(1)
+                    await self.time.wait(half_ns)
+                    clk.drive(0)
+                    now = get_sim_time("ns")
+                    d_val = data.read()
+                    clk_samples.append((now, d_val))
+                    await self.time.wait(half_ns)
+
+                if d_val != self.idle_lvl or len(transitions) > 1:
+                    saw_activity = True
+                    idle_run = 0 if d_val != self.idle_lvl else idle_run + 1
+                else:
+                    idle_run += 1
+
+                if not saw_activity and idle_run >= min_gap_cycles:
+                    continue
+                if len(clk_samples) >= 12 and (cyc % max(1, c) == c - 1 or lmode == "end_of_signal"):
+                    tr_check = transitions + ([(get_sim_time("ns"), self.idle_lvl)] if transitions[-1][1] != self.idle_lvl else [])
+                    dec_try = decode_waveform(self.spec, tr_check, clk_samples=clk_samples)
+                    if lmode == "illegal_symbol" and dec_try["saw_illegal"]:
+                        break
+                    if lmode in ("fixed", "in_frame") and dec_try["frame_ok"]:
+                        need_cyc = ((dec_try["used_bits"] + 1) // 2) if kind == "ppm4" else (dec_try["used_bits"] * (1 if is_pulse else c))
+                        if len(clk_samples) >= need_cyc:
+                            break
+                    if lmode == "end_of_signal" and saw_activity and idle_run >= eos_cycles:
+                        # Trim trailing idle clock samples past the end of the frame
+                        if not is_pulse and idle_run > 0:
+                            clk_samples = clk_samples[:-idle_run]
+                        break
+            clk.drive(0)
+        finally:
+            watching = False
+            watch_task.cancel()
+
+        end_ns = get_sim_time("ns")
+        if transitions[-1][1] != self.idle_lvl:
+            transitions.append((end_ns, self.idle_lvl))
+        dec = decode_waveform(self.spec, transitions, clk_samples=clk_samples)
+        frame_end = start_ns + dec["duration_ns"] if dec["duration_ns"] > 0 else end_ns
+        frame = Frame(
+            dec["payload"], start_ns, frame_end,
+            dec["frame_ok"], dec["stuff_ok"], dec["check_ok"], dec["chip_ok"], dec["rate_ok"],
+        )
+        self.frames.append(frame)
+        if report is not None:
+            _report_frame(report, frame)
+        return frame
 
     async def _receive_clocked(self, end_wait, rising, report):
         clk = self.pins["clk"]
         data = self.pins["data"]
         t_bit = 1e9 / self.spec["rate_bps"]
-        c = chips_per_bit(self.spec)
+        t_clk = clk_period_ns(self.spec)
         is_pulse = self.spec["line_code"]["kind"] in PULSE_CODES
-        gap_ns = max(2.0 * t_bit if is_pulse else 2.0 * t_bit / c, 20.0)
+        gap_ns = max(1.8 * t_clk, 20.0)
         edge = clk.rising if rising else clk.falling
 
         left = end_wait - get_sim_time("ns")
         if left <= 0:
             raise TimeoutError("no clock edge")
         if is_pulse:
-            # Wait for first data or clock edge so pulse leading edge at t=0 is captured
             while data.read() == self.idle_lvl and clk.read() == 0:
                 left = end_wait - get_sim_time("ns")
                 if left <= 0:
@@ -1073,35 +1456,40 @@ class Receiver:
             if not isinstance(res, type(edge())):
                 raise TimeoutError("no clock edge")
 
-        start_ns = get_sim_time("ns")
+        first_ev = get_sim_time("ns")
         d0 = data.read()
-        clk_samples = [] if is_pulse else [(start_ns, d0)]
-        transitions = [(start_ns, d0)]
+        clk_samples = [] if is_pulse else [(first_ev, d0)]
+        transitions = [(first_ev, d0)]
         last_d = d0
-        last_ev = start_ns
+        last_ev = first_ev
         last_clk_lvl = clk.read()
 
         while True:
             await First(clk.change(), data.change(), delay(gap_ns))
             now = get_sim_time("ns")
-            if now - last_ev >= gap_ns - 0.05:
-                if transitions[-1][1] != self.idle_lvl:
-                    transitions.append((now, self.idle_lvl))
-                break
             d = data.read()
             c_lvl = clk.read()
+            changed = False
             if d != last_d:
                 transitions.append((now, d))
                 last_d = d
                 last_ev = now
+                changed = True
             if c_lvl != last_clk_lvl:
                 last_clk_lvl = c_lvl
                 last_ev = now
+                changed = True
                 if c_lvl == (1 if rising else 0):
                     clk_samples.append((now, d))
+            if not changed and now - last_ev >= gap_ns - 0.05:
+                if transitions[-1][1] != self.idle_lvl:
+                    transitions.append((now, self.idle_lvl))
+                break
 
-        end_ns = last_ev
         dec = decode_waveform(self.spec, transitions, clk_samples=clk_samples)
+        s_est = dec["s_est"]
+        start_ns = (first_ev - 0.5 * t_clk * s_est) if not is_pulse else first_ev
+        end_ns = max(last_ev, start_ns + dec["duration_ns"]) if dec["duration_ns"] > 0 else last_ev
         frame = Frame(
             dec["payload"], start_ns, end_ns,
             dec["frame_ok"], dec["stuff_ok"], dec["check_ok"], dec["chip_ok"], dec["rate_ok"],
@@ -1135,9 +1523,11 @@ class Receiver:
         gap_ns = self._idle_gap_ns()
         lmode = self.spec["frame"]["length_mode"]
         t_bit = 1e9 / self.spec["rate_bps"]
+        jitter = self.spec["clock"]["jitter_ns"]
         # For fixed/in_frame/illegal_symbol, probe early after a short pause so a
         # quick cmd_resp answer is not merged into the command frame.
-        probe_ns = min(gap_ns, 2.0 * t_bit) if lmode != "end_of_signal" else gap_ns
+        base_probe = 1.5 * t_bit if self.spec["line_code"]["kind"] == "pdm" else 2.0 * t_bit
+        probe_ns = min(gap_ns, base_probe) if lmode != "end_of_signal" else gap_ns
 
         while True:
             prev_t = transitions[-1][0]
@@ -1154,19 +1544,20 @@ class Receiver:
             if now - prev_t >= probe_ns - 0.05:
                 if probe_ns < gap_ns:
                     done_enough = False
+                    dec_try = None
+                    need_ns = 0.0
                     if transitions[-1][1] == self.idle_lvl:
                         dec_try = decode_waveform(self.spec, transitions)
-                        s_min = 1.0 / (1.0 + self.spec["clock"]["ppm"] * 1e-6)
-                        need_ns = dec_try["used_bits"] * t_bit * s_min
+                        need_ns = dec_try["duration_ns"] + 2.0 * jitter + 0.25 * t_bit
                         done_enough = dec_try["frame_ok"] and (
-                            lmode == "illegal_symbol" or (now - start_ns) >= need_ns + 0.5 * t_bit
+                            lmode == "illegal_symbol" or (now - start_ns) >= need_ns
                         )
                     if done_enough:
                         break
-                    # Wait until either the expected frame end or remaining gap_ns
+                    # Wait until either the expected frame end (using observed clock) or remaining gap_ns
                     rem = gap_ns - (now - prev_t)
-                    if transitions[-1][1] == self.idle_lvl and dec_try["frame_ok"] and lmode != "illegal_symbol":
-                        to_end = need_ns + 0.5 * t_bit - (now - start_ns)
+                    if dec_try is not None and dec_try["frame_ok"] and lmode != "illegal_symbol":
+                        to_end = need_ns - (now - start_ns)
                         if 0.0 < to_end < rem:
                             await First(trig(), delay(to_end))
                             now_e = get_sim_time("ns")
@@ -1197,8 +1588,8 @@ class Receiver:
                         transitions.append((now, self.idle_lvl))
                     break
 
-        end_ns = transitions[-1][0]
         dec = decode_waveform(self.spec, transitions)
+        end_ns = max(transitions[-1][0], start_ns + dec["duration_ns"]) if dec["duration_ns"] > 0 else transitions[-1][0]
         frame = Frame(
             dec["payload"], start_ns, end_ns,
             dec["frame_ok"], dec["stuff_ok"], dec["check_ok"], dec["chip_ok"], dec["rate_ok"],
@@ -1225,29 +1616,61 @@ def _report_frame(report, frame):
 
 
 class Checker:
-    """Listens on bench pins and reports every broken rule, including response time."""
+    """Listens passively on bench pins and reports every broken rule, gap, and response time."""
 
     def __init__(self, spec, pins, report):
         self.spec = spec
         self.pins = pins
         self.report = report
-        self.rx = Receiver(spec, pins)
+        self.rx = Receiver(spec, pins, role="passive")
         self.frames = self.rx.frames
 
     async def run(self):
         conv = self.spec["conversation"]
         max_resp = conv.get("response_max_ns")
+        min_resp = conv.get("response_min_ns", 0.0)
+        t_bit = 1e9 / self.spec["rate_bps"]
+        ppm = self.spec["clock"]["ppm"]
+        jitter = self.spec["clock"]["jitter_ns"]
+        min_gap_bits = self.spec["frame"].get("min_gap_bits", 0)
+        min_gap_ns = min_gap_bits * t_bit / (1.0 + ppm * 1e-6) - 2.0 * jitter - 1.0
         expect_resp = False
+        last_cmd_ok = True
         last_end = None
         while True:
             try:
                 frame = await self.rx.receive_frame(timeout_ns=1e12, report=self.report)
             except TimeoutError:
                 return
+            cmd_ok = frame.frame_ok and frame.stuff_ok and frame.check_ok and frame.chip_ok
             if conv["mode"] == "cmd_resp":
                 if expect_resp and last_end is not None:
                     gap = frame.start_ns - last_end
+                    if not last_cmd_ok and gap > max_resp:
+                        # Unanswered broken command timed out: treat this frame as a new command.
+                        if min_gap_bits and gap < min_gap_ns:
+                            self.report.add("GAP", f"inter-frame gap {gap:.1f} ns below {min_gap_bits} bits")
+                        expect_resp = True
+                        last_cmd_ok = cmd_ok
+                        last_end = frame.end_ns
+                        continue
                     if gap > max_resp:
                         self.report.add("RESP", f"answer started after {gap:.1f} ns, limit {max_resp:.1f} ns")
-                expect_resp = not expect_resp
+                    elif min_resp and gap < min_resp / (1.0 + ppm * 1e-6) - 2.0 * jitter - 1.0:
+                        self.report.add("RESP", f"answer started after {gap:.1f} ns, min {min_resp:.1f} ns")
+                    expect_resp = False
+                    last_end = frame.end_ns
+                else:
+                    if last_end is not None and min_gap_bits:
+                        gap = frame.start_ns - last_end
+                        if gap < min_gap_ns:
+                            self.report.add("GAP", f"inter-frame gap {gap:.1f} ns below {min_gap_bits} bits")
+                    expect_resp = True
+                    last_cmd_ok = cmd_ok
+                    last_end = frame.end_ns
+            else:
+                if last_end is not None and min_gap_bits:
+                    gap = frame.start_ns - last_end
+                    if gap < min_gap_ns:
+                        self.report.add("GAP", f"inter-frame gap {gap:.1f} ns below {min_gap_bits} bits")
                 last_end = frame.end_ns

@@ -11,6 +11,7 @@ from argparse import ArgumentParser
 from decimal import Context
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -28,6 +29,7 @@ from engine import (  # noqa: E402
     waveform_events,
 )
 
+GENERATOR_VERSION = 2
 MIN_LEVEL_NS = 75.0  # 4.5 clocks at 60 MHz
 DEC = Context(prec=40)
 NAMED_CODES = (
@@ -167,18 +169,110 @@ def _start_bits(rng, preamble):
             return bits
 
 
+def _max_invented_run_chips(lc, stuffing, max_bits):
+    """Exact longest constant-level chip run for an invented FSM under stuffing."""
+    c = lc["chips"]
+    table = lc["table"]
+    n_states = lc["states"]
+    smode = stuffing["mode"]
+    sn = stuffing["n"]
+
+    def _word_runs(w):
+        # Returns (is_all_same, lead_same, trail_same, max_inner)
+        best, cur = 1, 1
+        for i in range(1, len(w)):
+            cur = cur + 1 if w[i] == w[i - 1] else 1
+            best = max(best, cur)
+        lead = 1
+        while lead < len(w) and w[lead] == w[0]:
+            lead += 1
+        trail = 1
+        while trail < len(w) and w[len(w) - 1 - trail] == w[-1]:
+            trail += 1
+        return lead == len(w), lead, trail, best
+
+    # Build transitions on (fsm_state, run_bit, run_len) -> list of (next_node, out_word)
+    # Stuffing restricts legal raw bit sequences: after sn equal bits, next bit must flip;
+    # after sn ones, next bit must be 0.
+    best_run = 1
+    for target in (0, 1):
+        # Longest consecutive `target` chips reachable in up to max_bits steps.
+        # Nodes: (state, run_bit, run_len). If a cycle of all-target words exists,
+        # the run is bounded only by max_bits * c.
+        all_target_edges = {}
+        nodes = []
+        for s in range(n_states):
+            if smode == "none":
+                nodes.append((s, 0, 0))
+            elif smode == "equal":
+                for rb in (0, 1):
+                    for rl in range(1, sn + 1):
+                        nodes.append((s, rb, rl))
+            else:  # ones
+                for rl in range(0, sn + 1):
+                    nodes.append((s, 1, rl))
+
+        # Check all single-word inner runs and 2-word boundary runs, plus all-target cycle
+        for node in nodes:
+            s, rb, rl = node
+            allowed = []
+            for b in (0, 1):
+                if smode == "equal" and rl == sn and b == rb:
+                    continue
+                if smode == "ones" and rl == sn and b == 1:
+                    continue
+                if smode == "none":
+                    nxt_node = (table[s][b]["next"], 0, 0)
+                elif smode == "equal":
+                    nxt_rl = rl + 1 if b == rb else 1
+                    nxt_node = (table[s][b]["next"], b, nxt_rl)
+                else:
+                    nxt_rl = rl + 1 if b == 1 else 0
+                    nxt_node = (table[s][b]["next"], 1, nxt_rl)
+                w = table[s][b]["out"]
+                same, lead, trail, inner = _word_runs(w)
+                best_run = max(best_run, inner)
+                allowed.append((nxt_node, w, same, lead, trail))
+            all_target_edges[node] = allowed
+
+        # DP: max trailing `target` chips entering each node (detect cycle -> max_bits * c)
+        # Run Bellman-Ford-like propagation for len(nodes) + 1 steps on all-target edges
+        dp = {n: 0 for n in nodes}
+        for step in range(len(nodes) + 2):
+            nxt_dp = dict(dp)
+            changed = False
+            for node, edges in all_target_edges.items():
+                cur = dp[node]
+                for nxt_node, w, same, lead, trail in edges:
+                    if w[0] == target:
+                        best_run = max(best_run, cur + lead)
+                    new_trail = (cur + c) if (same and w[0] == target) else (trail if w[-1] == target else 0)
+                    if new_trail > nxt_dp[nxt_node]:
+                        nxt_dp[nxt_node] = new_trail
+                        changed = True
+            dp = nxt_dp
+            if not changed:
+                break
+        else:
+            # Still growing after |V|+1 steps -> constant-level cycle exists
+            return max_bits * c
+    return min(best_run, max_bits * c)
+
+
 def _max_clock_ppm(wires, lc, stuffing, fixed_len, length_mode):
     if wires["kind"] in CLOCKED_WIRES:
         return 20_000
     kind = lc["kind"]
     if kind in ("manchester_01", "manchester_10", "biphase_mark", "biphase_space", "pwm", "pdm", "ppm4"):
         return 20_000
-    c = lc["chips"] if kind == "invented" else 1
-    if stuffing["mode"] == "equal":
-        max_run = (stuffing["n"] + 1) * c
+    max_bytes = fixed_len if length_mode == "fixed" else 64
+    max_bits = max_bytes * 8 + 48
+    if kind == "invented":
+        max_run = lc["max_run_chips"]
+    elif stuffing["mode"] == "equal":
+        max_run = stuffing["n"] + 1
     else:
-        max_bytes = fixed_len if length_mode == "fixed" else 64
-        max_run = min(600, (max_bytes * 8 + 40) * c)
+        max_run = max_bits
     return max(50, min(20_000, int(250_000 // max_run)))
 
 
@@ -186,6 +280,8 @@ def redraw_reason(spec):
     """Return None if feasible for a synchronous 60 MHz chip, else short reason key."""
     if min_level_ns(spec) < MIN_LEVEL_NS:
         return "too_fast_60mhz"
+    if spec["wires"]["kind"] in CLOCKED_WIRES and spec["line_code"]["kind"] == "pdm":
+        return "variable_clk_pdm"
     if spec["frame"]["length_mode"] == "illegal_symbol" and spec["line_code"]["kind"] in ONE_CHIP_CODES:
         return "no_illegal_symbol"
     if spec["frame"]["length_mode"] == "end_of_signal" and has_unbounded_idle_run(spec):
@@ -275,6 +371,7 @@ def draw_one_candidate(rng):
         conv["response_max_ns"] = rng.log_uniform_int(lo_ns, hi_ns)
 
     spec = {
+        "version": GENERATOR_VERSION,
         "wires": wires,
         "line_code": lc,
         "rate_bps": rate_bps,
@@ -285,6 +382,32 @@ def draw_one_candidate(rng):
         "check": check,
         "conversation": conv,
     }
+
+    if lc["kind"] == "invented":
+        max_bytes = fixed_len if lmode == "fixed" else 64
+        lc["max_run_chips"] = _max_invented_run_chips(lc, stuffing, max_bytes * 8 + 48)
+
+    if cmode == "cmd_resp":
+        min_resp = math.ceil(idle_gap_bits(spec) * t_bit) if lmode == "end_of_signal" else max(1, int(round(t_bit)))
+        conv["response_min_ns"] = min_resp
+
+    # Minimum inter-frame gap (2..64 bit times, log-uniform, >= end-of-signal silence)
+    gap_lo = math.ceil(idle_gap_bits(spec)) if lmode == "end_of_signal" else 2
+    gap_lo = max(2, min(64, gap_lo))
+    spec["frame"]["min_gap_bits"] = max(gap_lo, rng.log_uniform_int(2, 64))
+
+    # Clocked-wire timing parameters
+    if wkind in CLOCKED_WIRES:
+        t_clk = t_bit / chips_per_bit(spec) if lc["kind"] not in ("rz", "pwm", "pdm", "ppm4") else (
+            2.0 * t_bit if lc["kind"] == "ppm4" else (2.0 * t_bit / 3.0 if lc["kind"] == "pdm" else t_bit)
+        )
+        if wkind == "clk_dev":
+            spec["wires"]["setup_ns"] = round(0.25 * t_clk, 2)
+            spec["wires"]["hold_ns"] = round(0.25 * t_clk, 2)
+        else:
+            # Drawn in [0, min(0.25 * T_bit, 0.25 * T_clk)] using integer 0.01 ns steps
+            max_delay_c = int(round(min(0.25 * t_bit, 0.25 * t_clk) * 100))
+            spec["wires"]["data_delay_ns"] = round(rng.randbelow(max_delay_c + 1) / 100.0, 2)
 
     max_ppm = _max_clock_ppm(wires, lc, stuffing, fixed_len or 64, lmode)
     ppm = rng.log_uniform_int(50, max_ppm)
@@ -326,13 +449,28 @@ def render_spec_md(spec):
     cv = spec["conversation"]
     clk = spec["clock"]
 
-    w_desc = {
-        "single": f"one push-pull data wire (DATA), idle {w['idle']}",
-        "clk_dev": f"two wires (DATA, CLK); device drives CLK, idle DATA {w['idle']}, sample on {w.get('clk_edge')} CLK edge",
-        "clk_chip": f"two wires (DATA, CLK); host drives CLK, idle DATA {w['idle']}, sample on {w.get('clk_edge')} CLK edge",
-        "diff": f"differential pair (D+, D-), logic 1 is (1,0), logic 0 is (0,1), idle {w['idle']}",
-        "open_drain": f"one bidirectional open-drain wire (DATA) with pull-up, idle 1, rise time {w.get('rise_ns')} ns",
-    }[w["kind"]]
+    edge = w.get("clk_edge")
+    non_edge = "falling" if edge == "rising" else "rising"
+    if w["kind"] == "single":
+        w_desc = f"one push-pull data wire (DATA), idle {w['idle']}"
+    elif w["kind"] == "clk_dev":
+        w_desc = (
+            f"two wires (DATA, CLK); device always drives CLK (idle 0), idle DATA {w['idle']}, "
+            f"sample on {edge} CLK edge; when device listens, host updates DATA after the {non_edge} edge "
+            f"(>= {w['hold_ns']} ns hold after {edge}, >= {w['setup_ns']} ns setup before {edge}); "
+            f"device starts CLK to receive and stops CLK at 0 after the frame ends or after {fr['min_gap_bits']} bit times idle"
+        )
+    elif w["kind"] == "clk_chip":
+        w_desc = (
+            f"two wires (DATA, CLK); host always drives CLK (idle 0), idle DATA {w['idle']}, "
+            f"sample on {edge} CLK edge; when device speaks, it updates DATA {w['data_delay_ns']} ns "
+            f"after each {non_edge} CLK edge"
+            + (" (first symbol ready before first rising edge)" if edge == "rising" else "")
+        )
+    elif w["kind"] == "diff":
+        w_desc = f"differential pair (D+, D-), logic 1 is (1,0), logic 0 is (0,1), idle {w['idle']}"
+    else:
+        w_desc = f"one bidirectional open-drain wire (DATA) with pull-up, idle 1, rise time {w.get('rise_ns')} ns"
 
     active = 1 - w["idle"]
     lkind = lc["kind"]
@@ -364,7 +502,10 @@ def render_spec_md(spec):
             o0, n0 = _bits_str(row[0]["out"]), row[0]["next"]
             o1, n1 = _bits_str(row[1]["out"]), row[1]["next"]
             rows.append(f"S{s}: 0->{o0}(S{n0}) 1->{o1}(S{n1})")
-        lc_desc = f"state machine ({lc['states']} states, {lc['chips']} chips/bit, start S0): " + "; ".join(rows)
+        lc_desc = (
+            f"state machine ({lc['states']} states, {lc['chips']} chips/bit, start S0, "
+            f"max flat run {lc['max_run_chips']} chips): " + "; ".join(rows)
+        )
 
     st_desc = "none" if st["mode"] == "none" else (
         f"insert opposite bit after {st['n']} equal bits" if st["mode"] == "equal"
@@ -399,14 +540,18 @@ def render_spec_md(spec):
         )
 
     if cv["mode"] == "only_speak":
-        cv_desc = "device transmits only"
+        cv_desc = f"device transmits only; inter-frame gap >= {fr['min_gap_bits']} bit times"
     elif cv["mode"] == "only_listen":
-        cv_desc = "device receives only"
+        cv_desc = f"device receives only; inter-frame gap >= {fr['min_gap_bits']} bit times"
     else:
-        cv_desc = f"command and answer; reply must start within {cv['response_max_ns']} ns"
+        cv_desc = (
+            f"command and answer; reply must start between {cv['response_min_ns']} and {cv['response_max_ns']} ns "
+            f"after the end of the last bit of the command (measured with the command sender's clock); "
+            f"inter-frame gap >= {fr['min_gap_bits']} bit times between transactions, not before the reply"
+        )
 
     lines = [
-        f"# Protocol {spec['id']:03d}",
+        f"# Protocol {spec['id']:03d} (draw v{spec['version']})",
         "",
         f"- **Wires**: {w_desc}.",
         f"- **Line code**: {lc_desc}.",
@@ -414,7 +559,7 @@ def render_spec_md(spec):
         f"- **Scrambling**: {sc_desc}.",
         f"- **Bit stuffing**: {st_desc} (applied after scrambling, to body and check only).",
         f"- **Frame**: preamble `{_bits_str(fr['preamble_bits'])}`, start `{_bits_str(fr['start_bits'])}`, "
-        f"byte order {fr['bit_order']}, length {len_desc}.",
+        f"byte order {fr['bit_order']}, length {len_desc}, min gap {fr['min_gap_bits']} bit times.",
         f"- **Check**: {ck_desc} (over length field if present and payload, bit-serial MSB-shift CRC).",
         f"- **Conversation**: {cv_desc}.",
     ]
@@ -431,14 +576,16 @@ def render_device_py(spec):
         "ENGINE = Path('verif', 'draw', 'engine.py')           # any folder of the repository can hold this file\n"
         "ROOT = next(folder for folder in Path(__file__).resolve().parents if (folder / ENGINE).is_file())\n"
         "sys.path.insert(0, str((ROOT / ENGINE).parent))\n\n"
-        "from engine import Checker, ErrorInjection, Receiver, Transmitter  # noqa: E402\n\n"
+        "from engine import Checker, ClockSource, ErrorInjection, Receiver, Transmitter  # noqa: E402\n\n"
         f"SPEC = {spec_json}\n\n\n"
-        "def transmitter(pins, timebase=None):\n"
-        "    return Transmitter(SPEC, pins, timebase=timebase)\n\n\n"
-        "def receiver(pins):\n"
-        "    return Receiver(SPEC, pins)\n\n\n"
+        'def transmitter(pins, timebase=None, role="device"):\n'
+        "    return Transmitter(SPEC, pins, timebase=timebase, role=role)\n\n\n"
+        'def receiver(pins, timebase=None, role="device"):\n'
+        "    return Receiver(SPEC, pins, timebase=timebase, role=role)\n\n\n"
         "def checker(pins, report):\n"
-        "    return Checker(SPEC, pins, report)\n"
+        "    return Checker(SPEC, pins, report)\n\n\n"
+        "def clock_source(clk_pin, timebase=None):\n"
+        "    return ClockSource(SPEC, clk_pin, timebase=timebase)\n"
     )
 
 
@@ -464,7 +611,7 @@ def generate_vectors(spec, seed, count=4):
             "duration_ns": dur_ns,
             "transitions": events,
         })
-    return {"protocol_id": spec["id"], "wires": wires, "frames": frames}
+    return {"version": spec["version"], "protocol_id": spec["id"], "wires": wires, "frames": frames}
 
 
 def write_draw(seed, count, out_dir):
@@ -491,7 +638,7 @@ def main(argv=None):
         parser.error("N must be at least 1")
     specs, redraws = write_draw(args.seed, args.count, args.out_dir)
     total_redraws = sum(redraws.values())
-    print(f"Drew {len(specs)} protocols into {args.out_dir} ({total_redraws} redraws: {redraws})")
+    print(f"Drew {len(specs)} protocols (draw v{GENERATOR_VERSION}) into {args.out_dir} ({total_redraws} redraws: {redraws})")
     return 0
 
 

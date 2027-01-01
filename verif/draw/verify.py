@@ -20,7 +20,7 @@ def check_spec_decoder(count=150):
     for spec in specs:
         md = render_spec_md(spec)
         words = len(md.split())
-        assert words <= 250, f"proto {spec['id']} spec.md has {words} words (> 250)"
+        assert words <= 300, f"proto {spec['id']} spec.md has {words} words (> 300)"
         max_words = max(max_words, words)
         vec = generate_vectors(spec, "verify-spec-150", count=4)
         for frame in vec["frames"]:

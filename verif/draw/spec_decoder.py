@@ -13,17 +13,23 @@ def parse_spec_text(text):
     # Wires
     m_w = re.search(r"- \*\*Wires\*\*: (.+?)\.\n", text)
     wline = m_w.group(1)
-    if "device drives CLK" in wline:
+    if "device always drives CLK" in wline or "device drives CLK" in wline:
         p["wire"] = "clk_dev"
-    elif "host drives CLK" in wline:
+        p["hold_ns"] = float(re.search(r">= ([0-9.]+) ns hold", wline).group(1))
+        p["setup_ns"] = float(re.search(r">= ([0-9.]+) ns setup", wline).group(1))
+    elif "host always drives CLK" in wline or "host drives CLK" in wline:
         p["wire"] = "clk_chip"
+        p["data_delay_ns"] = float(re.search(r"updates DATA ([0-9.]+) ns", wline).group(1))
     elif "differential pair" in wline:
         p["wire"] = "diff"
     elif "open-drain" in wline:
         p["wire"] = "open_drain"
     else:
         p["wire"] = "single"
-    p["idle"] = int(re.search(r"idle (?:DATA )?([01])", wline).group(1))
+    if p["wire"] in ("clk_dev", "clk_chip"):
+        p["idle"] = int(re.search(r"idle DATA ([01])", wline).group(1))
+    else:
+        p["idle"] = int(re.search(r"idle ([01])", wline).group(1))
     m_edge = re.search(r"sample on (rising|falling) CLK edge", wline)
     p["clk_edge"] = m_edge.group(1) if m_edge else None
 
@@ -94,6 +100,7 @@ def parse_spec_text(text):
     p["preamble"] = [int(x) for x in re.search(r"preamble `([01]+)`", frline).group(1)]
     p["start"] = [int(x) for x in re.search(r"start `([01]+)`", frline).group(1)]
     p["msb"] = re.search(r"byte order (msb_first|lsb_first)", frline).group(1) == "msb_first"
+    p["min_gap_bits"] = int(re.search(r"min gap (\d+) bit times", frline).group(1))
     if "length fixed " in frline:
         p["lmode"] = ("fixed", int(re.search(r"length fixed (\d+) bytes", frline).group(1)))
     elif "1-byte length field" in frline:
@@ -219,9 +226,10 @@ def _decode_line(p, data_tr, clk_samples):
     elif kind == "pwm":
         w0, w1 = p["lc"][1] / 100.0, p["lc"][2] / 100.0
         mid = 0.5 * (w0 + w1)
+        ill_thr = w1 + 0.5 * (1.0 - w1)
         for ps, pe in pulses:
             w = (pe - ps) / t_bit
-            if w > w1 + 0.25:
+            if w > ill_thr:
                 saw_illegal = True
                 break
             bits.append(1 if w >= mid else 0)
@@ -318,12 +326,16 @@ def _destuff(bits, mode, n, limit=None):
             rl = rl + 1 if b == rv else 1
             rv = b
             if rl == n:
+                if i >= len(bits):
+                    break
                 rv, rl = bits[i], 1
                 i += 1
         else:
             if b == 1:
                 rl += 1
                 if rl == n:
+                    if i >= len(bits):
+                        break
                     i += 1
                     rl = 0
             else:
