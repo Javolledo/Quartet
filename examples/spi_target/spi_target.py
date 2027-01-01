@@ -83,7 +83,8 @@ def add(board, *, cluster=0, threads=(0, 1), unit=None, group=0, pins=None, mode
                  MIRROR: 2 * page + _pair(0),
                  REQUEST: 0})
 
-    program = assemble_file(HERE / "spi_target.s", defines={"ANY_PAGE": int(thread != 0), **(defines or {})})
+    program = assemble_file(HERE / "spi_target.s", defines={"ANY_PAGE": int(thread != 0), **(defines or {})},
+                            pins={"CS": p["cs"]})
     board.thread(thread, program, data=data, group=group, cluster=cluster)
     board.memory(odd_page, regs[1::2], group=group, cluster=cluster)
     board.line_unit(u, group=group, cluster=cluster, fabric=HERE / "spi_target.v", ctrl=ctrl, txc=15, div=1, mid=0,
@@ -114,7 +115,8 @@ class SpiSensor:
         for _ in range(PATIENCE):
             if not self.link.read_word(self.cluster, self._page + REQUEST):
                 return
-        raise SpiTargetError("the change waits for 2 us without bits, outside a command and a write")
+        quiet = (COUNT + self._page) / 60       # as long as `sync r4` waits
+        raise SpiTargetError(f"the change waits for {quiet:.0f} us without bits, outside a command and a write")
 
     def write_reg(self, addr, value):
         """Returns when the next read of the controller gives the new value."""

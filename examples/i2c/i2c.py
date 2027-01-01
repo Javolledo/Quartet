@@ -3,7 +3,7 @@ from collections import namedtuple
 from pathlib import Path
 
 from quartet import isa
-from quartet.asm import assemble_file
+from quartet.asm import assemble, assemble_file
 
 HERE = Path(__file__).parent
 
@@ -22,6 +22,8 @@ MODES = (("standard", 100_000, 4700, 4000), ("fast", 400_000, 1300, 600), ("fast
 PINS = {"controller": ("uio0", "uio1"), "target": ("uio2", "uio3")}
 TARGET_THREAD_SPEED = 400_000       # the fastest rate of the target without a line unit
 STRETCH_OVERHEAD = 32               # clocks of controller.s between the first wait for SCL and the counted ones
+FIRST_WAIT = 80                     # clocks: a rise of 1000 ns and the two flip-flops of the input
+HIGH_BY_INSTRUCTIONS = 16           # a high time of SCL up to this many clocks needs no deadline of its own
 
 Timing = namedtuple("Timing", "low high period")        # clocks of the chip
 
@@ -58,7 +60,7 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=None, role="
     free_us     both wires have to be high this long before a START. Without another controller, leave it alone.
                 With one, give more than its longest SCL high time
     busy_us     longest wait for the other controller to finish
-    retries     lost arbitrations before the transfer fails
+    retries     lost arbitrations before the transfer fails, up to 65,534: the count of the chip has 16 bits
 
     Of the target: address (7 bits); registers, their content at the start, up to 256 bytes; and speed, the fastest
     rate of the controllers that will talk to it. Above 400,000 it takes the line unit of its thread (also with
@@ -76,7 +78,12 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=None, role="
         raise ValueError("the controller takes no line unit")
 
     if role == "controller":
-        program = assemble_file(str(HERE / "controller.s"), pins=names)
+        source = (HERE / "controller.s").read_text()
+        if timing(speed, hz, ppm).high <= HIGH_BY_INSTRUCTIONS:
+            # Without the deadline waits their slot pays for the branch after the wait for the fall, and a 0 has
+            # no use for the step between.
+            source = source.replace("waitt r3", "").replace("bnz zero_up", "bnz fall")
+        program = assemble(source, "controller.s", pins=names)
         data = _controller_data(speed, hz, ppm, stretch_us, free_us, busy_us, retries)
     else:
         if not 0 <= address <= 0x7F or len(registers) > 2 * REGISTERS:
@@ -103,7 +110,7 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=None, role="
 
 
 def _controller_data(speed, hz, ppm, stretch_us, free_us, busy_us, retries):
-    if not (0 < stretch_us and 0 <= busy_us and 0 <= retries <= 0xFFFF and (free_us is None or 0 < free_us)):
+    if not (0 < stretch_us and 0 <= busy_us and 0 <= retries <= 0xFFFE and (free_us is None or 0 < free_us)):
         raise ValueError("stretch_us, free_us, busy_us or retries out of range")
     low, high, period = timing(speed, hz, ppm)
     # From finding SCL high at the last moment to the end of the high time: the program guarantees some of it by the
@@ -111,12 +118,18 @@ def _controller_data(speed, hz, ppm, stretch_us, free_us, busy_us, retries):
     detect = max(high - 4, 12)
     pause = low + 4                             # not below any setup or hold time of START and STOP, nor tBUF
     free = pause if free_us is None else round(free_us * hz / 1e6)
-    # A bit waits B for SCL before the program starts to count the limit: the two together are stretch_us.
+    # A bit waits B for SCL before the program starts to count the limit: the two together are stretch_us. A slow bit
+    # gives up its B early, but not before the slowest pull-up is done, and what it loses there its high time gets.
+    limit = round(stretch_us * hz / 1e6)
     release = period - detect - low
-    stretch = max(round(stretch_us * hz / 1e6) - release - STRETCH_OVERHEAD, 4)
+    if high <= HIGH_BY_INSTRUCTIONS:
+        release += detect - 4       # one deadline, four clocks early for the branch: C is not used
+    first = min(release, max(limit // 2, FIRST_WAIT))
+    stretch = max(limit - first - STRETCH_OVERHEAD, 4)
     chunks = max(-(-stretch // 32000), 1)
     busy = round(busy_us * hz / 1e6) // 65536 + 1
-    data = {DONE: 0, A: low - 24, B: release, C: detect, PAUSE: pause, FREE: free,
+    # At the deadline C the program takes a branch before it pulls SCL: four clocks.
+    data = {DONE: 0, A: low - 24, B: first, C: detect + release - first - 4, PAUSE: pause, FREE: free,
             CHUNK: -(-stretch // chunks), NCHUNK: chunks, RETRIES: retries, BUSY: busy}
     if not (chunks <= 0xFFFF and free <= 32767 and busy <= 0xFFFF):
         raise ValueError("stretch_us, free_us, busy_us or retries out of range")
@@ -231,6 +244,10 @@ class I2cController:
         Returns the bytes read. Without write and read only the address goes out, to ask if somebody is there."""
         if not 0 <= address <= (0x3FF if ten_bit else 0x7F) or read < 0:
             raise ValueError("bad address or length")
+        # before anything of that size is made
+        longest = self.longest_read(len(write), ten_bit) if read else LIST_SIZE - 1 - (2 if ten_bit else 1) - len(write)
+        if (read > longest if read else longest < 0):
+            raise ValueError("there is room for %d commands" % LIST_SIZE)
         head = [0xF0 | address >> 7 & 0x06, address & 0xFF] if ten_bit else [address << 1]
         commands = []
         if write or not read or ten_bit:
@@ -248,8 +265,10 @@ class I2cController:
         words = self.link.read(self.cluster, self.page + LIST + first, read)
         return bytes(word >> 8 for word in words)
 
-    def longest_read(self, written=1):
-        return LIST_SIZE - written - 4
+    def longest_read(self, written=1, ten_bit=False):
+        """Bytes that one transfer() can read after writing this many. A read alone, to a 7-bit address, needs only
+        the address and the STOP."""
+        return LIST_SIZE - written - (5 if ten_bit else 4 if written else 2)
 
 
 class Eeprom24C02:

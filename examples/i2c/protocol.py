@@ -580,6 +580,14 @@ async def buffers(dut):
         bench.sensor()
         await bench.load()
         assert bench.i2c.longest_read() == lib.LIST_SIZE - 5 == 219
+        assert bench.i2c.longest_read(written=0) == lib.LIST_SIZE - 2 == 222     # the address and STOP
+        assert len(await bench.transfer(SENSOR, read=222)) == 222
+        try:
+            await bench.transfer(SENSOR, read=223)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("accepted")
         assert len(await bench.transfer(SENSOR, [0], read=219)) == 219
         data = pattern(222, 9)
         await bench.transfer(SENSOR, data)              # 222 bytes, the address and STOP
@@ -726,6 +734,140 @@ async def controller_spikes(dut, speed):
 
 
 @cocotb.test(skip=model_only)
+@cocotb.parametrize(speed=[400_000, 1_000_000])
+async def controller_scl_spikes(dut, speed):
+    """A 50 ns low pulse on SCL at every time of a high time of the controller, which also waits there for another
+    controller to end it: the clock is not cut short. A pulse that runs into the chip's own fall moves that fall up to
+    its start, for every listener: periods may be that much shorter, no more, and the count of clocks stays."""
+    shortest = 1e9 / speed - 51
+    async with Chip(dut, ROUTES) as chip:
+        bench = Bench(chip, speed, rise_ns=0, retries=0, check=False)
+        bench.sensor(registers={3: 0x96, 4: 0x0F})
+        await bench.load()
+        line = chip.wire(SCL), chip.wire(SCL, 3)
+        edges = Edges(chip)
+        for clock in (0, 8, 28, 45):                    # a 1 or 0 of the address, an acknowledge, a read bit, the NACK
+            for after in range(0, 1200 if speed == 400_000 else 500, 13):
+                del edges.falls[:], edges.rises[:]
+                task = chip.spawn(spike(line, clock, after, ns=50))
+                assert await write_then_read(bench) == b"\x96\x0f", (clock, after)
+                await task
+                await delay(3_000)
+                # the falls of clocks, without those that the pulse alone made
+                falls = [f for f in edges.falls if next(r for r in edges.rises if r > f) - f > 60]
+                assert len(falls) == 47, (clock, after, len(falls))
+                assert min(b - a for a, b in zip(falls, falls[1:])) > shortest, (clock, after)
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(speed=SPEEDS)
+async def scl_held_before_start(dut, speed):
+    """The wait for SCL before a START has the whole limit, like the waits inside a transfer: it has no bit time of its
+    own in front. SCL low from before the host gives the list."""
+    async with Chip(dut, ROUTES) as chip:
+        bench = Bench(chip, speed, rise_ns=0, stretch_us=20, check=False)
+        bench.sensor()
+        await bench.load()
+        scl, done = Saboteur(chip).scl, 0
+        for held_ns, result in ((19_600, lib.OK), (20_800, lib.SCL_HELD)):
+            await chip.write(0, lib.LIST, [SENSOR << 9 | 0x80, lib.STOP])
+            scl.drive(0)
+            await chip.write(0, isa.sys_address("MAIL"), 1)
+            await delay(held_ns)
+            scl.release()
+            await delay(500_000)
+            done += 1
+            assert await chip.read(0, lib.DONE) == done and await chip.read(0, lib.RESULT) == result, held_ns
+
+
+@cocotb.test(skip=model_only)
+async def slow_stretch(dut):
+    """A bit slower than the stretch limit gives up its first wait for SCL early: the limit holds, and the bits stay as
+    long as asked."""
+    speed = 2_000
+    async with Chip(dut, ROUTES) as chip:
+        bench = Bench(chip, speed, rise_ns=0, stretch_us=100, check=False)
+        bench.sensor()
+        await bench.load()
+        other, edges = Saboteur(chip), Edges(chip)
+        await bench.transfer(SENSOR)
+        low = edges.rises[0] - edges.falls[0]
+        for period in edges.bit_periods():
+            assert abs(period - 1e9 / speed) < 0.002 * 1e9 / speed, period
+        for clock in (0, 4, 8):
+            for extra, over in ((99_000, False), (101_000, True)):
+                hold = chip.spawn(other.hold_at_clock(other.scl, clock, low + extra))
+                if over:
+                    await bench.fails(lib.SclHeld, SENSOR)
+                else:
+                    await bench.transfer(SENSOR)
+                await hold
+                await delay(5_000)
+                await bench.transfer(SENSOR)
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(mode=["standard", "fast", "fast_plus"])
+async def target_spike_on_refusal(dut, mode):
+    """A low pulse on SDA while the controller refuses a byte: the target confirms a 0 before it drives anything, so
+    nothing of the next byte, here a 0, reaches the wire."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, mode, rise_ns=0, check=False, registers=b"\xff\x00")
+        await bench.load()
+        master, high = bench.master, int(bench.master.timing.high)
+        for after in range(0, high - 50, 10 if mode != "standard" else 110):
+            await bench.transfer(SENSOR, [0])
+
+            async def watch():                          # from the fall that ends the refusal
+                for _ in range(18):
+                    await bench.scl.rising()
+                await bench.scl.falling()
+                seen = []
+                for _ in range(25):
+                    await delay(20)
+                    seen.append(bench.sda.read())
+                return seen
+            seen = chip.spawn(watch())
+            task = chip.spawn(spike((bench.scl, chip.wire(TSDA, 3)), 17, after))
+            master.clocks = 0
+            await master._start()
+            assert await master._send(SENSOR << 1 | 1, device.I2cResult())
+            assert await master._receive(False) == 0xFF
+            await task
+            assert all(await seen), after
+            await master._stop()
+            master.idle()
+            await delay(5_000)
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(mode=["standard", "fast", "fast_plus"])
+async def target_reads_from_start(dut, mode):
+    """A read before any write starts at register 0."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, mode, registers=bytes(range(100, 110)))
+        await bench.load()
+        r = await bench.transfer(SENSOR, read=3)
+        assert bytes(r.data) == bytes([100, 101, 102]), r
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def target_unit_longest_spike(dut):
+    """The line unit takes a clock for real when four samples agree, 49.995 ns with the chip 100 ppm fast: a pulse of
+    49.9 ns on SCL is not there, wherever it falls between two samples."""
+    async with Chip(dut, TROUTES, ppm=100) as chip:
+        bench = TargetBench(chip, "fast_plus", rise_ns=0, check=False)
+        await bench.load()
+        for tenth in range(0, 170, 10):
+            task = chip.spawn(spike((bench.scl, chip.wire(TSCL, 3)), 4, 130 + tenth / 10, ns=49.9))
+            r = await bench.transfer(SENSOR, [6, 0xAB, 0xF5])
+            await task
+            assert r.acks == [True] * 4, (tenth, r.acks)
+            assert await bench.host("read", 6, 2) == b"\xab\xf5", tenth
+
+
+@cocotb.test(skip=model_only)
 @cocotb.parametrize(mode=["fast", "fast_plus"])
 async def target_spikes(dut, mode):
     """The same for the target, on SCL (no second clock) and on SDA (no START or STOP): at every time of the high time of
@@ -824,12 +966,13 @@ async def host_gives_up(dut):
 async def refused_values(dut):
     """What the host does not accept, and a wait that is longer than the 16 bits of TIMEH."""
     for settings in (dict(speed=0), dict(speed=-1), dict(role="target", speed=-1), dict(unit=0), dict(busy_us=-1),
-                     dict(stretch_us=0), dict(retries=-1)):
+                     dict(stretch_us=0), dict(retries=-1), dict(retries=0xFFFF)):     # the count has 16 bits
         try:
             lib.add(Board(), **settings)
         except ValueError:
             continue
         raise AssertionError(settings)
+    lib.add(Board(), retries=0xFFFE)
     for value in (0x10000, -0x8001):
         try:
             lib.I2cSensor(None).set(0, value)
@@ -850,6 +993,17 @@ async def refused_values(dut):
         def write(self, *args):
             pass
 
+    # A length that cannot fit is refused before a list of that size is made. With ten bits a read alone takes the two
+    # bytes of the address, a repeated START, the address again and the STOP.
+    for kwargs, fits in ((dict(read=1 << 65), False), (dict(read=223), False), (dict(read=222), True),
+                         (dict(read=219, ten_bit=True), True), (dict(read=220, ten_bit=True), False),
+                         (dict(write=bytes(222)), True), (dict(write=bytes(223)), False)):
+        try:
+            lib.I2cController(Stopped(), patience=0).transfer(SENSOR, **kwargs)
+        except ValueError:
+            assert not fits, kwargs
+        except TimeoutError:                            # it got as far as the thread
+            assert fits, kwargs
     try:
         lib.I2cController(Stopped(), patience=65535).transfer(SENSOR)
     except TimeoutError:

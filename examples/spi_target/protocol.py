@@ -25,6 +25,8 @@ SLOT = 4000 / 60                    # ns between two instructions of a thread
 AROUND = 12 + 4 + 5
 FASTEST, FASTEST_OTHER = 200, 230   # ns of a clock: in thread 0, in any other
 SHORTEST_HIGH = 35                  # ns of select high
+SHORTEST_LEAD, SHORTEST_LAG = 5, 20 # ns from the select to SCK, and back
+SHORTEST_SCK, SHORTEST_LOW = 18, 75 # ns of SCK high, and of SCK low, which has to be long enough for MISO
 TURN = 60                           # the same, and from select to SCK, when the checker looks: MISO turns on and off in 50 ns
 GAP = 2_000                         # enough for a change of the host at any clock
 
@@ -214,6 +216,7 @@ async def test_bad_neighbour(dut):
         async with Chip(dut, PIN_MAP) as chip:
             await chip.load(board, programs)
             bus = Bus(chip, mode, FASTEST)
+            bus.controller.lead, bus.controller.lag = SHORTEST_LEAD, SHORTEST_LAG
             await delay(GAP)
             values, count = [0x11, 0x22, 0x44], 0
             for command in (0x08, 0x09, NEXT | 0x08, NEXT | 0x09):
@@ -259,6 +262,61 @@ async def test_host_changes(dut):
             await changes
             assert set(seen) == {0x00, 0xFF} and min(seen.values()) > 3, seen
             await bus.finish(target_mod.SpiSensor(None))
+
+
+@cocotb.test(skip=RTL)
+async def test_host_changes_in_slow_read(dut):
+    """A change of the host waits for a slow read. The thread serves it while the select rises, and the next read is a fast one."""
+    for mode, threads, fastest, slow, count in ((0, (0, 1), FASTEST, 130, 70), (3, (0, 1), FASTEST, 130, 70),
+                                                (3, 2, FASTEST_OTHER, 650, 15)):
+        board, programs = build(mode, threads)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, programs)
+            bus = Bus(chip, mode, fastest)
+            await delay(GAP)
+            await bus.write(NEXT | 0x10, [0x80, 0xFF])
+
+            def host(link):
+                sensor = target_mod.SpiSensor(link, threads=threads)
+                for k in range(count):
+                    sensor.write_reg(0x22, k)
+
+            changes = chip.spawn(chip.host(host))
+            bus.controller.lead, bus.controller.lag = SHORTEST_LEAD, SHORTEST_LAG
+            while not changes.done():
+                bus.controller.pulse = [bus.random.uniform(slow, 2 * slow)] * 2     # the thread looks at the host after 96 clocks, or 608
+                await bus.read(NEXT | 0x10, bus.random.randrange(1, 3))
+                bus.controller.pulse = [fastest / 2] * 2
+                await bus.read(NEXT | 0x10, 2)
+            await changes
+            bus.registers[0x22] = count - 1
+            await bus.finish(target_mod.SpiSensor(None, threads=threads))
+
+
+@cocotb.test(skip=RTL)
+async def test_short_times(dut):
+    """The shortest times around each edge, at all the phases: from the select to SCK and back, and SCK high and low."""
+    for mode, lead, lag, low, high in ((0, SHORTEST_LEAD, SHORTEST_LAG, 100, 100), (3, SHORTEST_LEAD, SHORTEST_LAG, 100, 100),
+                                       (0, TURN, 50, 200 - SHORTEST_SCK, SHORTEST_SCK),
+                                       (3, TURN, 50, 200 - SHORTEST_SCK, SHORTEST_SCK),
+                                       (3, TURN, 50, SHORTEST_LOW, 200 - SHORTEST_LOW)):
+        board, programs = build(mode)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, programs)
+            bus = Bus(chip, mode, FASTEST)
+            bus.controller.lead, bus.controller.lag, bus.controller.pulse = lead, lag, [low, high]
+            used = chip.wire(target_mod.DEFAULT_PINS["miso"]).used
+            timing = replace(LIS3DH, lead=5, lag=20, output=low - AROUND)
+            if lead == TURN:
+                bus.controller.idle = bus.high = TURN
+                chip.spawn(Checker(bus.pins, chip.report, bus.fmt, timing, so_driven=used).run())
+            await delay(GAP)
+            for k in range(60):
+                value = bus.random.randrange(256)
+                await bus.write(NEXT | 0x10 + k % 2, [value, value ^ 0xFF])
+                await bus.read(NEXT | 0x10 + k % 2, 2)
+            await bus.finish(target_mod.SpiSensor(None))
+            chip.report.clean()
 
 
 @cocotb.test(skip=RTL)

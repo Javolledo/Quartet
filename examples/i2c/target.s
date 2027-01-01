@@ -154,9 +154,16 @@ answer: waitp SCL, 1
         addi isr, -1
         mov osr, r1
         jmp from_low
-answered_low:
+answered_low:                       ; as at looks_low, but nothing is loaded before the 0 is sure: a low spike on a
+        tstp SDA, 0                 ; refusal would drive its first bit
+        bnz answered
+        tstp SDA, 0
+        bnz answered
+        addi isr, 1                 ; it was a 1
+        jmp from_high
+answered:
         mov osr, r1
-        jmp looks_low
+        jmp from_low
 
 ; Receives a byte into isr.
 byte:   ldi osr, 0xFF

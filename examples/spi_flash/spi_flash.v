@@ -40,7 +40,7 @@ module fabric (
     assign rx_bit = mosi | ~sck;
     assign rx_valid = sck ? ~pin_q[0] : pin_q[0] & run & spread;
     assign rx_cut = last;
-    assign restart = cs;
+    assign restart = cs & ~sample;             // the last bit may come in the same clock as the select, and it counts
     assign ev = {cs, q[2] & q[1]};
 
     always @(posedge clk or negedge rst_n)
@@ -49,7 +49,7 @@ module fabric (
         end else begin
             run   <= ~cs & arm & (run | last);
             mine  <= keep & ~take;
-            taken <= ~run | (~sck & (taken | take));
+            taken <= ~run | take | (taken & ~pin_q[0]);     // SCK may be high for one clock only
             level <= level_now;
         end
 endmodule

@@ -9,10 +9,10 @@ board.plan().apply(link)
 SpiSensor(link, threads=(0, 1)).write_reg(0x21, 0x5C)
 ```
 
-Only the first thread runs. With `threads=0` all the data is in its own page.
+One thread runs. With `threads=0` all data is in its page.
 
-**Resources:** 1 thread, 1 line unit, 16 LUTs, 211 program words, 192 data words.
+**Resources:** 1 thread, 1 line unit, 16 LUTs, 219 program words, 192 data words.
 
-**Limits at 60 MHz**, with 12 ns to MISO and 4 ns from the pins: 5 MHz in thread 0, 4.3 MHz in others, and any slower clock. Select high: 35 ns.
+**Limits at 60 MHz**, with 12 ns to MISO and 4 ns from the pins: 5 MHz in thread 0, 4.3 MHz in others, and any slower clock. Select high 35 ns, select to SCK 5 ns and back 20 ns, SCK high 18 ns, low 75 ns.
 
-**What stops it:** the way from A1 to the first data bit, and the instructions between two transfers. A0 comes too late, so the thread queues both registers with their bits interleaved, and the line unit picks. The odd one first gives the partner of each register: `test_negative_order`.
+**What stops it:** the way from A1 to the first data bit, and the instructions between two transfers. A0 comes too late, so the thread queues both registers with their bits interleaved, and the line unit picks.

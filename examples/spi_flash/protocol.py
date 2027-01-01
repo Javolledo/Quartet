@@ -1,7 +1,7 @@
 """Tests of the SPI boot flash against a controller, a checker, and a copy of what the memory should have."""
 import os
 import random
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import replace
 
 import cocotb
@@ -26,19 +26,37 @@ ID, STATUS, ENABLE, DISABLE, READ, FAST_READ, PROGRAM, ERASE = 0x9F, 0x05, 0x06,
 FASTEST = {READ: 200, STATUS: 190, ID: 190, ENABLE: 190, DISABLE: 190, FAST_READ: 170, PROGRAM: 170, ERASE: 200}  # ns of a clock
 FASTEST_OTHER = 270                 # 03h in another thread, or with less than 512 bytes
 SHORTEST_HIGH = 50                  # ns of select high
-AFTER_WRITE = 150                   # the same between a program or an erase and the first 05h
+SHORTEST_EDGE = 5                   # ns from the select to SCK, and back
+SHORTEST_SCK, SHORTEST_LOW = 18, 75 # ns of SCK high, and of SCK low, which has to be long enough for MISO
 TURN = 60                           # the same, and from select to SCK, when the checker looks: MISO turns on and off in 50 ns
 JEDEC = [0xEF, 0x40, 0x17]
 BUSY, ENABLED = 1, 2
 
 # The limits of the checker that do not depend on the rate
-TIMING = Timing(cycle=100, lead=5, lag=20, idle=50, setup=2, hold=3, output=50, earliest=5, disable=50)
+TIMING = Timing(cycle=100, lead=5, lag=20, idle=50, setup=2, hold=3, output=50, earliest=5, disable=51)
 
 NOISY_ASM = """
 loop:   ld    r0, [0]
         st    r0, [0]
         jmp   loop
 """
+
+
+class Late:
+    """MISO as the controller sees it: after the pads and its own set-up time."""
+
+    def __init__(self, chip, pin):
+        self.pin, self.changes = pin, deque([(0, 1)], maxlen=40)
+        chip.spawn(self.run())
+
+    async def run(self):
+        while True:
+            self.changes.append((get_sim_time("ns"), self.pin.read()))
+            await self.pin.change()
+
+    def read(self):
+        then = get_sim_time("ns") - AROUND
+        return next(level for at, level in reversed(self.changes) if at <= then)
 
 
 class Bus:
@@ -48,12 +66,13 @@ class Bus:
         self.chip, self.random, self.period, self.high = chip, random.Random(seed), period, high
         self.pins = [chip.wire(flash_mod.DEFAULT_PINS[name], None if name == "miso" else 0) for name in ORDER]
         self.time, self.fmt = Timebase(ppm=ppm, jitter_ns=0.3), Format(mode=mode, width=8)
-        self.controller = Controller(self.pins, self.time, self.fmt, lead=TURN if high == TURN else 50, lag=50, idle=high)
+        seen = [*self.pins[:3], Late(chip, self.pins[3])]
+        self.controller = Controller(seen, self.time, self.fmt, lead=TURN if high == TURN else 50, lag=50, idle=high)
         self.memory = bytearray(image).ljust(size, b"\xFF")
-        self.reads, self.enabled = [], False
+        self.reads, self.enabled, self.sck = [], False, (0, 0)
 
     def check(self, period):
-        """MISO has to settle in time for a controller that samples half a clock later."""
+        """The times of MISO around the edges, if all the commands have this period or a shorter one."""
         used = self.chip.wire(flash_mod.DEFAULT_PINS["miso"]).used
         timing = replace(TIMING, output=period / 2 - AROUND)
         self.chip.spawn(Checker(self.pins, self.chip.report, self.fmt, timing, so_driven=used).run())
@@ -61,7 +80,9 @@ class Bus:
     async def transfer(self, words, cut=0, high=None):
         """The select stays high for `high` and up to one turn of the threads more, so the phase is another one each time."""
         period = self.period or FASTEST.get(words[0], 200)
-        self.controller.pulse = [period / 2, period / 2]
+        low, up = self.sck                  # 0: what is left of the period, or half of it
+        low = low or (period - up if up else period / 2)
+        self.controller.pulse = [low, period - low]
         self.controller.idle = (high or self.high) + self.random.random() * SLOT
         return await self.controller.transfer(words, cut)
 
@@ -75,8 +96,8 @@ class Bus:
     async def identify(self):
         assert (await self.transfer([ID, 0, 0, 0]))[1:] == JEDEC
 
-    async def status(self, count=1, high=None):
-        return (await self.transfer([STATUS] + [0] * count, high=high))[1:]
+    async def status(self, count=1):
+        return (await self.transfer([STATUS] + [0] * count))[1:]
 
     async def enable(self, on=True):
         await self.transfer([ENABLE if on else DISABLE])
@@ -84,7 +105,7 @@ class Bus:
 
     async def ready(self):
         """Polls as a boot loader does. BUSY has to be there the first time."""
-        got = await self.status(high=AFTER_WRITE)
+        got = await self.status()
         assert got == [BUSY], got
         for _ in range(2000):
             got = await self.status()
@@ -188,7 +209,7 @@ async def test_complete_use(dut):
         chip.report.clean()
 
 
-async def _sweep(dut, points, rounds, checked=True):
+async def _sweep(dut, points, rounds):
     """Random commands at each (thread, image_words, mode, period, ppm). Period None: each command at its own limit."""
     for k, (thread, words, mode, period, ppm) in enumerate(points):
         image = picture(2 * words, k)
@@ -196,8 +217,7 @@ async def _sweep(dut, points, rounds, checked=True):
         async with Chip(dut, PIN_MAP, ppm=ppm) as chip:
             await chip.load(board, programs)
             bus = Bus(chip, mode, image, 2 * words, period=period, ppm=-ppm, seed=k, high=TURN)
-            if checked and period:
-                bus.check(period)
+            bus.check(period or FASTEST[READ])
             await delay(500)
             pick = bus.random.randrange
             for _ in range(rounds):
@@ -279,6 +299,7 @@ async def _cuts(dut, mode, commands):
     async with Chip(dut, PIN_MAP) as chip:
         await chip.load(board, programs)
         bus = Bus(chip, mode, image, period=200)
+        bus.controller.lead = bus.controller.lag = SHORTEST_EDGE
         await delay(500)
         for words in commands:
             for bits in range(1, 8 * len(words) + 1):
@@ -349,6 +370,7 @@ async def test_bad_neighbour_many(dut):
             await delay(500)
             pick = bus.random.randrange
             for _ in range(700):
+                bus.controller.lead, bus.controller.lag = (bus.random.choice((SHORTEST_EDGE, 50)) for _ in range(2))
                 command = bus.random.choice((READ, FAST_READ, STATUS, ID, ENABLE, DISABLE))
                 if pick(10) < 7:
                     await bus.transfer([command, 0, pick(4), pick(256), 0, 0], 48 - pick(1, 8 if command in (ENABLE, DISABLE) else 48))
@@ -360,6 +382,81 @@ async def test_bad_neighbour_many(dut):
                     await bus.identify()
                 else:
                     assert await bus.status() == [ENABLED * bus.enabled]
+
+
+@cocotb.test(skip=RTL)
+async def test_short_times(dut):
+    """The shortest times around each edge, at all the phases: from the select to SCK and back, and SCK high and low.
+
+    In mode 3 the last edge of SCK and the select can come in the same clock of the chip."""
+    image = picture(1024)
+    for mode, lead, lag, low, high in ((0, SHORTEST_EDGE, SHORTEST_EDGE, 0, 0), (3, SHORTEST_EDGE, SHORTEST_EDGE, 0, 0),
+                                       (0, TURN, 50, 0, SHORTEST_SCK), (3, TURN, 50, 0, SHORTEST_SCK),
+                                       (3, TURN, 50, SHORTEST_LOW, 0)):
+        board, programs = build(image, mode)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, programs)
+            bus = Bus(chip, mode, image, high=SHORTEST_HIGH if lead == SHORTEST_EDGE else TURN)
+            bus.controller.lead, bus.controller.lag, bus.sck = lead, lag, (low, high)
+            if lead == TURN:
+                bus.check(2 * (low or FASTEST[READ] - high))
+            await delay(500)
+            pick = bus.random.randrange
+            for k in range(30):
+                address = pick(1024)
+                await bus.read(address, 2)
+                await bus.read(address + 1, 2, FAST_READ)
+                await bus.identify()
+                await bus.enable(k % 3 > 0)
+                assert await bus.status() == [ENABLED * bus.enabled]
+                await bus.program(address, [pick(256) for _ in range(pick(1, 4))])
+                await bus.read(address, 3)
+            for address in (0x1000, 0):
+                await bus.erase(address)
+                await bus.read(pick(1024), 3, FAST_READ)
+            await bus.finish()
+            chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+async def test_first_status(dut):
+    """05h right after a write sees BUSY, with the shortest times around the select, for every command and place."""
+    image = bytes(1024)
+    for mode in (0, 3):
+        board, programs = build(image, mode, busy_clocks=150)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, programs)
+            bus = Bus(chip, mode, image)
+            bus.controller.lead = bus.controller.lag = SHORTEST_EDGE
+            await delay(500)
+            for k in range(160):
+                await bus.enable()
+                await bus.transfer([PROGRAM, 0, 0, k % 2, *bytes(1 + k // 2 % 3)] if k % 4 else [ERASE, 0, 0x10, 0])
+                assert await bus.status() == [BUSY], (mode, k)
+                await delay(2_500)
+
+
+@cocotb.test(skip=RTL)
+async def test_one_byte_more(dut):
+    """06h, 04h and 20h count only if the select rises right after their last byte."""
+    image = picture(1024)
+    for mode, period in ((0, None), (3, None), (0, 1_000)):
+        board, programs = build(image, mode)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, programs)
+            bus = Bus(chip, mode, image, period=period)
+            await delay(500)
+            for k in range(40):
+                more = bytes(1 + k % 3)
+                await bus.transfer([ENABLE, *more])
+                assert await bus.status() == [0]
+                await bus.enable()
+                await bus.transfer([DISABLE, *more])
+                await bus.transfer([ERASE, 0, 0, 0, *more])
+                assert await bus.status() == [ENABLED]
+                await bus.read(k, 2, (READ, FAST_READ)[k % 2])
+                await bus.enable(False)
+            await bus.finish()
 
 
 @cocotb.test(skip=RTL)

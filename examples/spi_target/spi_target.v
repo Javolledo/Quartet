@@ -40,7 +40,7 @@ module fabric (
     assign rx_cut = sample & q[2] & q[1];
     assign crc_bit = mosi ^ crc_msb;            // cancels the feedback: a plain shift register
     assign crc_valid = sample;
-    assign restart = cs;
+    assign restart = cs;        // a last bit in this same clock is lost: the sensor asks for 20 ns from SCK to the select
     assign ev = {cs, ~cs & sample};
 
     always @(posedge clk or negedge rst_n)
@@ -48,7 +48,7 @@ module fabric (
             mine <= 0; taken <= 0; level <= 0;
         end else begin
             mine  <= keep & ~take;
-            taken <= ~data | (~sck & (taken | take));
+            taken <= ~data | take | (taken & ~pin_q[0]);    // SCK may be high for one clock only
             level <= level_now;
         end
 endmodule

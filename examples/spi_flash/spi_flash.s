@@ -2,8 +2,8 @@
 ; Commands: 9Fh identification, 05h status, 06h and 04h write enable, 03h read, 0Bh fast read, 02h program, 20h erase.
 ;
 ; A word of the image is two bytes with their bits interleaved, the even address first. To one address bit before the end,
-; the thread queues the word, and the line unit picks the byte with the last bit. So there is no time to lose at `idle0`
-; (05h, 9Fh) and at `read0` (03h). The rest is as short as it is to be back at `idle0` soon after the select rises.
+; the thread queues the word, and the line unit picks the byte with the last bit. So there is no time to lose at `idle`
+; (05h, 9Fh) and at `read0` (03h). The rest is as short as it is to be back at `idle` soon after the select rises.
 ;
 ; Address words: A23 to one above the size of the image, and then the offset in the image, which needs no sum.
 ; All the received words have eight bits or more. So a transfer that is cut leaves nothing to restore for the next command.
@@ -43,7 +43,6 @@
 
 .equ IMAGE, 63              ; the image in thread 0
 .equ FAST, 1                ; 0: the image is not in thread 0, or is so small that the offset has bits above it
-.equ THREAD0, 1             ; 0: another thread
 
 .equ EV_RXF, 2
 .equ EV_SIX, 4              ; LU.EV0: six bits of a byte are in
@@ -56,7 +55,15 @@ write:  ld    r0, [WIDE]            ; the line unit cuts this word after A0, and
         ld    r0, [SPREAD]
         st    r0, LU.TXD            ; as in `read`
         st    r0, LU.TXC
+        teste LU.EV1
+        bnz   restore
         ldi   r5, BUSY
+        ld    r0, [NOT_SECTOR0]
+        and   r0, r2
+        ldi   r1, 0                 ; words to erase: all, if the address is in the first 4 KB
+        bnz   write_offset
+        ld    r1, [SIZE]
+write_offset:
         waite LU.RXF | LU.EV1, get
         ld    r6, LU.RXD
         tsti  r7, EV_RXF
@@ -71,9 +78,9 @@ write:  ld    r0, [WIDE]            ; the line unit cuts this word after A0, and
         ld    r4, [IN_PAGE]
         ld    r2, [PAGE]
         shr   r0, r6
-        and   r2, r0
         teste LU.EV1
         bnz   restore
+        and   r2, r0
         ld    r0, [FIRST]
         add   r2, r0
         and   r6, r4
@@ -84,17 +91,21 @@ write:  ld    r0, [WIDE]            ; the line unit cuts this word after A0, and
         ld    r0, LU.RXD
         tsti  r7, EV_RXF
         bz    restore               ; without data nothing happens
-        st    r5, [STATUS]
-        jmp   program_lane
+        cmpi  r7, EV_RXF
+        bz    program_lane
+        jmp   program_last
 program_byte:
+        addi  r6, 1
+        and   r6, r4
         shr   r1, r6
         add   r1, r2
         ld    r3, [r1]
         waite LU.RXF | LU.EV1, get
         ld    r0, LU.RXD
-        tsti  r7, EV_RXF
-        bz    start_busy
+        cmpi  r7, EV_RXF
+        bnz   program_last
 program_lane:
+        teste LU.EV0                ; of this byte. Later it may be the one of the first 05h
         tsti  r6, 1
         bnz   program_word
         shl   r0, r0
@@ -102,18 +113,38 @@ program_lane:
 program_word:
         and   r3, r0
         st    r3, [r1]
-        addi  r6, 1
-        and   r6, r4
-        tsti  r7, EV_SELECT
-        bnz   start_busy
         teste LU.EV1
         bz    program_byte
+        jmp   start_busy
+
+; The select rose: alone, or right after a byte.
+program_last:
+        teste LU.EV0
+        tsti  r7, EV_RXF
+        bz    start_busy
+        tsti  r6, 1
+        bnz   last_word
+        shl   r0, r0
+        addi  r0, 1
+last_word:
+        and   r3, r0
+        st    r3, [r1]
+
+; r5: BUSY. The first 05h may be on its way: first its answer, and then the rest.
 start_busy:
-        teste LU.EV0 | LU.EV1
         ld    r0, [ARM]
         st    r0, LU.TXC
+        tstp  CS, 0
+        bz    started
+        waite LU.EV0 | LU.EV1, get
+        st    r5, LU.TXD
+started:
+        st    r5, [STATUS]
+        ldi   r3, BUSY              ; `ldi` leaves the flag of `tstp`
         ld    r0, [BUSY_CLOCKS]
         sync  r0
+        bz    busy_next
+        jmp   busy_answered
 
 ; Busy. Only 05h has an answer. While the select is high, the erase goes on. r3: status.
 busy_status:
@@ -125,13 +156,14 @@ busy_next:
         ld    r3, [STATUS]
         tsti  r3, BUSY
         bnz   busy_next
-        jmp   idleN + THREAD0 * (idle0 - idleN)
+        jmp   idle
 busy:   teste LU.RXF | LU.EV0 | LU.EV1
         ld    r0, LU.RXD
         jmp   busy_status
 busy_selected:
         waite LU.EV0 | LU.EV1, get
         st    r3, LU.TXD
+busy_answered:
         cmpi  r7, EV_SIX
         bnz   busy
         waite LU.RXF | LU.EV1, get
@@ -170,45 +202,31 @@ work_time:
         st    r0, [WRITES]
 worked: jr    r6
 
-; Erase: the image, if the address is in the first 4 KB.
-erase:  st    r5, [STATUS]
-        ld    r0, [NOT_SECTOR0]
-        and   r2, r0
-        bnz   erase_select
-        ld    r1, [SIZE]
-        st    r1, [LEFT]
-erase_select:
+; Erase. With one byte more it does nothing.
+erase:  teste LU.EV0
         tsti  r7, EV_SELECT
-        bnz   start_busy
-        teste LU.EV1                ; mostly it is here already, and this is the short way
-        bnz   start_busy
+        bnz   erase_start
         waite LU.RXF | LU.EV1, get
-        ld    r0, LU.RXD
-        jmp   erase_select
+        cmpi  r7, EV_SELECT
+        bnz   refused
+erase_start:
+        st    r1, [LEFT]
+        jmp   start_busy
 
 ; The select rose. Old flags go, also those of a short select that came and went meanwhile.
-; To be back at `idle0` there is the time until the sixth bit of the next command. So nothing here is long without a look
+; To be back at `idle` there is the time until the sixth bit of the next command. So nothing here is long without a look
 ; at the select.
 restore:
         ld    r0, [ARM]
         st    r0, LU.TXC
 end:    teste LU.RXF | LU.EV0 | LU.EV1
         ld    r0, LU.RXD
-        jmp   idleN + THREAD0 * (idle0 - idleN)
 
-; In thread 0 the answers need no `own`, which is the time that 9Fh needs at the highest rate.
-idle0:  waite LU.EV0 | LU.EV1, get
+idle:   waite LU.EV0 | LU.EV1, get
         ld    r1, LU.RXS
         andi  r1, ANSWERS
         bz    address
-        ld    r3, [r1]
-        st    r3, LU.TXD
-        jmp   answered
-idleN:  waite LU.EV0 | LU.EV1, get
-        ld    r1, LU.RXS
-        andi  r1, ANSWERS
-        bz    address
-        own   r1, r1
+        own   r1, r1                ; not in thread 0, where 9Fh needs its time at the highest rate
         ld    r3, [r1]
         st    r3, LU.TXD
 
@@ -235,20 +253,25 @@ answered:
         jmp   ignoring
 disable:
         ldi   r0, 0
-        jmp   set_status
+        jmp   change_enable
 enable: ldi   r0, ENABLED
+change_enable:                      ; with one byte more it does nothing
+        tsti  r7, EV_SELECT
+        bnz   set_status
+        waite LU.RXF | LU.EV0 | LU.EV1, get
+        cmpi  r7, EV_SELECT
+        bnz   ignored
 set_status:
         st    r0, [STATUS]
-        tsti  r7, EV_SELECT
-        bz    ignoring
         teste LU.EV1                ; of a short select after this one. The other flags are down, and 02h may be on its way
-        jmp   idleN + THREAD0 * (idle0 - idleN)
+        jmp   idle
 ignoring:
         waite LU.RXF | LU.EV0 | LU.EV1, get
+ignored:
         ld    r0, LU.RXD
         tsti  r7, EV_SELECT
         bz    ignoring
-        jmp   idleN + THREAD0 * (idle0 - idleN)
+        jmp   idle
 
 identify:
         ld    r3, [ID1]
@@ -278,7 +301,7 @@ status: tsti  r7, EV_SELECT
         tsti  r3, BUSY
         bnz   busy
         teste LU.EV0 | LU.EV1
-        jmp   idleN + THREAD0 * (idle0 - idleN)
+        jmp   idle
 
 ; Commands with address. The line unit takes the size of a word with its first bit.
 address:
@@ -308,7 +331,8 @@ address:
 refused:
         ld    r0, [ARM]
         st    r0, LU.TXC
-        jmp   ignoring
+        teste LU.EV0
+        jmp   ignored
 
 ; r0: size of the word after the head. Returns the head in r2, with the line unit disarmed.
 head:   ld    r1, [OFF]
@@ -325,15 +349,14 @@ head_wait:
         teste LU.EV0
         jr    r5
 
-; The head goes to the log, at r5. The log counts the read later, when the rest of the address is there.
+; The head goes to the log, at r5. r6: where to go back. The log counts the read later, when the rest of the address is there.
 log_head:
-        mov   r6, r5
         ld    r5, [READS]
-        teste LU.EV1
-        bnz   restore
         andi  r5, 15
         ld    r0, [LOG]
         add   r5, r0
+        teste LU.EV1
+        bnz   restore
         st    r2, [r5]
         ld    r4, [ODD_LANE]
         ld    r2, [FIRST]
@@ -346,7 +369,9 @@ read:   ld    r0, [OFFSET]
         ld    r0, [ARM]
         st    r0, LU.TXD
         st    r0, LU.TXC
-        jal   r5, log_head
+        teste LU.EV1
+        bnz   end
+        jal   r6, log_head
         jmp   readN + FAST * (read0 - readN)
 readN:  ld    r0, [MASK]
         waite LU.RXF | LU.EV1, get
@@ -439,7 +464,7 @@ second_odd:                         ; here, because the other way has more to do
 ; byte, because the line unit throws away what comes before.
 fast:   ld    r0, [OFFSET_A0]
         jal   r5, head
-        jal   r5, log_head
+        jal   r6, log_head
         mov   r3, r2
         ld    r6, [MASK]
         waite LU.EV0 | LU.EV1, get  ; the one of the address

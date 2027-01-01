@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from quartet import isa
-from quartet.asm import assemble_file
+from quartet.asm import assemble
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_PINS = {"cs": "ui5", "sck": "ui3", "mosi": "ui4", "miso": "uio0"}
@@ -118,8 +118,11 @@ def add(board, *, cluster=0, threads=0, unit=None, group=0, pins=None,
     data[0x9F >> 2 & 0b110101] = spread(JEDEC_ID[0])
 
     fast = t == 0 and image_words >= 1 << OFFSET_BITS
-    program = assemble_file(HERE / "spi_flash.s", defines={"THREAD0": int(t == 0), "FAST": int(fast), **(defines or {})},
-                            pins={"CS": p["cs"]})
+    source = HERE / "spi_flash.s"
+    text = source.read_text()
+    if t == 0:                      # its page starts at address 0
+        text = text.replace("own   r1, r1", ";")
+    program = assemble(text, str(source), defines={"FAST": int(fast), **(defines or {})}, pins={"CS": p["cs"]})
     if t * isa.PAGE_WORDS + len(program.words) > isa.MEM_WORDS:
         raise ValueError(f"the program has {len(program.words)} words, and thread {t} has one page to the end of the memory")
     board.thread(t, program, data=data, group=group, cluster=cluster)

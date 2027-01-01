@@ -13,6 +13,8 @@
 ; Only this thread writes the registers: two of them share a word, so a second writer could undo a change. The host leaves
 ; its change in KEEP..REQUEST, and it is served between two transfers and between two bytes of a read.
 
+.pin CS, ui5
+
 .equ PAIRS, 32
 .equ COPY, 32               ; from a pair to its copy for the other MS
 .equ VARS, 96
@@ -40,6 +42,8 @@
 
 last:   ld    r0, LU.RXD
 end:    teste LU.EV0 | LU.EV1
+        tstp  CS, 0
+        bnz   first0 + ANY_PAGE * (first - first0)      ; the next one is here: no time for `idle`
         jmp   idle
 ; After a transfer. LU.EV0 says that bits came, and the old ones count no more: as early as possible, because those of the
 ; next transfer may be coming. Nor does a short select that came and went meanwhile. The number in r4 is also good as the
@@ -48,6 +52,8 @@ rest:   addi  r2, -1
 counted:
         teste LU.EV0 | LU.EV1
         addi  r2, 1
+        tstp  CS, 0
+        bnz   first0 + ANY_PAGE * (first - first0)
         sync  r4
 idle:   waite LU.EV0, to
         bnz   first0 + ANY_PAGE * (first - first0)
@@ -63,22 +69,17 @@ idle:   waite LU.EV0, to
         and   r5, r7
         ld    r7, [r4+NEW]
         or    r5, r7
-        teste LU.EV0
+        teste LU.EV0, get
         bnz   first0 + ANY_PAGE * (first - first0)
-        jal   r7, change
-look_again:
-        sync  r4
-        jmp   idle
-
-; r0: address of the pair, r5: the new pair.
-change: st    r5, [r0]
+        st    r5, [r0]
         st    r5, [r0+COPY]
         ld    r5, [r4+PLAIN]
         ld    r0, [r4+PLAIN_AT]
         st    r5, [r0]
-        ldi   r0, 0
-        st    r0, [r4+REQUEST]
-        jr    r7
+        st    r7, [r4+REQUEST]      ; 0
+look_again:
+        sync  r4
+        jmp   idle
 
 ; The race: from A1 to the first data bit. If the select rises before A1, what this queues is gone before the next one.
 first:  waite LU.RXF | LU.EV1, get
@@ -112,14 +113,15 @@ queued: cmpi  r7, EV_RXF
         st    r3, LU.TXD
         addi  r2, 1
         st    r2, [r4+COUNT]
-from_even:
         addi  r1, -1
+from_even:
         andi  r1, 31
         own   r1, r1
         ld    r3, [r1+PAIRS]
         jal   r6, queue
         ld    r3, [r1+PAIRS]
         shl   r3, r3
+        addi  r1, -1                ; here, because the other half has more to do
         jal   r6, queue
         jmp   from_even
 from_odd:
@@ -158,6 +160,28 @@ cut:    tsti  r7, EV_RXF
         bz    rest
         jmp   counted
 
+; Nothing came for a while. A change of the host, as at `idle`. The select may rise right after the last look, and then
+; the next transfer is on its way: so from there to `first` no instruction is without need.
+no_byte:
+        bnn   last                  ; the select rose
+        ld    r0, [r4+REQUEST]
+        or    r0, r0
+        bz    queue
+        teste LU.RXF | LU.EV1, get
+        bnz   news
+        ld    r5, [r0]
+        ld    r7, [r4+KEEP]
+        and   r5, r7
+        ld    r7, [r4+NEW]
+        or    r5, r7
+        teste LU.RXF | LU.EV1, get
+        bnz   news
+        st    r5, [r0]
+        st    r5, [r0+COPY]
+        ld    r5, [r4+PLAIN]
+        ld    r0, [r4+PLAIN_AT]
+        st    r5, [r0]
+        st    r7, [r4+REQUEST]      ; 0
 ; Waits for the end of a byte, and queues the one after the next.
 queue:  sync  r4
         waite LU.RXF | LU.EV1, to, get
@@ -168,20 +192,6 @@ news:   cmpi  r7, EV_RXF
         bnz   end
         st    r3, LU.TXD
         jr    r6
-no_byte:
-        bnn   last                  ; the select rose
-        ld    r0, [r4+REQUEST]
-        or    r0, r0
-        bz    queue
-        ld    r5, [r0]
-        ld    r7, [r4+KEEP]
-        and   r5, r7
-        ld    r7, [r4+NEW]
-        or    r5, r7
-        teste LU.RXF | LU.EV1, get
-        bnz   news
-        jal   r7, change
-        jmp   queue
 
 ; Writes. RXD already has zeros between the bits. r3: where the host reads the even register. r6: what stays of the pair.
 ; r1 keeps SAME, r5 is the pair.

@@ -3,13 +3,18 @@
 ; matrix does it), so driving a 1 releases.
 ;
 ; A bit that is read gets a second look at SDA four clocks or more after the first, and counts as low only if both were:
-; a spike of 50 ns (UM10204) covers one of them. SCL has no such look: a spike in its high time ends that bit early.
+; a spike of 50 ns (UM10204) covers one of them. A fall of SCL that ends a high time gets a second look too, two
+; instructions later, and the wait goes on after a spike. At the deadline the wait and one branch pass before SCL is
+; pulled, whatever was seen before it: a spike can make a period longer, not shorter.
 ;
 ; A bit takes 15 instructions at 1 MHz. SDA moves 16 clocks after SCL falls and SCL is released 32 clocks after, on every
 ; path, by counting instructions. The high time and the period hang on one deadline per bit:
 ;   D (waitt B)  last moment to find SCL high without making the period longer
 ;   E (waitt C)  end of the high time
 ; If SCL is not high at D (a target stretches, or the pull-up is slow) the high time counts from when it is.
+; With a high time of 16 clocks or less (Fast-mode Plus at 60 MHz) the instructions give it by themselves: the driver
+; takes every "waitt r3" out, D is then four clocks early, and the branch after the wait takes the free slot. After a
+; 0 it also goes straight to fall.
 .pin SDA, uio0
 .pin SCL, uio1
 
@@ -61,7 +66,7 @@ idle:   waite MAIL0
 ; ------------------------------------------------------------------ wait until the bus is free
 free:   ldi r0, LIST                ; the list runs from its start, also after a lost arbitration
         own r0, r0
-        call stretch                ; SCL high
+        call release                ; SCL high, with the same limit as in a bit
         ld r4, [FREE]
         sync r4
 quiet:  tstp SDA, 1
@@ -74,18 +79,8 @@ start:  lo SDA                      ; START, or repeated START
         ld r4, [PAUSE]
         sync r4
         ld osr, [r0]                ; after a START the command is a byte to write; loaded now to move SDA in time
-        waitp SCL, 0, to            ; a controller that started with us may pull first
-        lo SCL
-        nop                         ; as many instructions to nbit as after a bit
-        jmp nbit
-
-next:   ld osr, [r0]
-        tsti osr, WRITE_MARK
-        bnz nbit
-        cmpi osr, REPEATED
-        bz restart
-        bn stop
-        jmp read
+        ldi isr, 1                  ; no bit was read: nothing to compare
+        jmp fall                    ; a controller that started with us may pull first
 
 ; ------------------------------------------------------------------ one byte out and its acknowledge
 ; Two copies of the bit, because only after a 1 has SDA to be compared: low there means that another controller sends 0.
@@ -97,8 +92,11 @@ one:    waitt r2
 one_up: in SDA, msb
         in SDA, msb                 ; the second look
         waitt r3
-        waitp SCL, 0, to            ; another controller may end the high time
-        lo SCL
+fall:   waitp SCL, 0, to            ; another controller may end the high time
+        bz fallen
+        tstp SCL, 0
+        bz fall                     ; a spike
+fallen: lo SCL
         tsti isr, 3
         bz sda_was_low
 nbit:   addi osr, 0                 ; n: the next bit. z: all nine have gone
@@ -113,16 +111,19 @@ nbit:   addi osr, 0                 ; n: the next bit. z: all nine have gone
         call stretch
 zero_up:
         waitt r3
-        waitp SCL, 0, to
-        lo SCL
-        nop                         ; as many instructions to nbit as after a 1
-        jmp nbit
+        jmp fall                    ; we pulled SDA: nothing to compare, and isr says so (see sda_was_low)
 
 sda_was_low:
         addi osr, 0
         bnz lost                    ; in a data bit. In the ninth it is the acknowledge
+        ldi isr, 1                  ; a 0 goes by the comparison at fall too: bits 1:0 of isr stay other than 0
         addi r0, 1
-        jmp next
+next:   ld osr, [r0]                ; the next command; reads are below
+        tsti osr, WRITE_MARK
+        bnz nbit
+        cmpi osr, REPEATED
+        bz restart
+        bn stop
 
 ; ------------------------------------------------------------------ one byte in, and our ACK or NACK
 read:   tsti osr, 1
@@ -145,7 +146,12 @@ read_up:
         bz bit_in
         or isr, osr
 bit_in: waitt r3
+bit_fall:
         waitp SCL, 0, to
+        bz bit_fallen
+        tstp SCL, 0
+        bz bit_fall
+bit_fallen:
         lo SCL
         djnz r4, rmore
         out SDA, msb                ; ACK or NACK
@@ -161,7 +167,12 @@ bit_in: waitt r3
 ack_up: in SDA, msb
         in SDA, msb
         waitt r3
+ack_fall:
         waitp SCL, 0, to
+        bz ack_fallen
+        tstp SCL, 0
+        bz ack_fall
+ack_fallen:
         lo SCL
         hi SDA
         tsti isr, 3
@@ -234,8 +245,7 @@ finish: st r0, [AT]
 
 ; ------------------------------------------------------------------ lost arbitration
 ; Lets go of both wires, waits for the STOP of the winner and runs the list again.
-lost:   hi SDA
-        hi SCL
+lost:   hi SCL                      ; SDA is released on every way here
         ld r4, [TRIES]
         addi r4, 1
         st r4, [TRIES]
