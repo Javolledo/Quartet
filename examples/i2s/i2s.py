@@ -1,4 +1,5 @@
 """Full-duplex I2S target and controller (UM11732): chip setup and host driver."""
+from fractions import Fraction
 import math
 from pathlib import Path
 
@@ -11,9 +12,11 @@ DEFAULT_CTRL_PINS = {"sck": "uio0", "ws": "uio1", "sd_out": "uio2", "sd_in": "ui
 
 # Words of the thread's data page, matching i2s.s and i2s_controller.s.
 TX_HEAD, TX_TAIL, RX_HEAD, RX_TAIL, RX_LOST, TX_UNDER, TXC_L, TXC_R, CTRL_ON, RX_DROP = range(10)
+FRAC_NUM, FRAC_DEN, FRAC_ACC = 10, 11, 12
 TX_RING, TX_SIZE, RX_RING, RX_SIZE = 64, 64, 128, 128
 NO_PIN = 15
-CTRL_DIV_MIN, CTRL_DIV_MAX = 10, 4095
+CTRL_DIV_MIN, CTRL_DIV_MAX = 5, 4095        # half-period DIV: full period 10..8191 clocks
+CTRL_FRAC_MAX_HZ = 5_714_285                # 10.5 clocks/SCK max for fractional Bresenham loop
 MAX_RATE_ERROR = 0.005
 
 
@@ -110,32 +113,53 @@ def unpack_frames(words, bits=24, slot=32):
     return frames
 
 
-def controller_divider(sck_hz, hz=60_000_000, *, allow_rate_error=False):
-    """Return integer DIV for `sck_hz` at chip clock `hz`.
+def controller_divider(sck_hz, hz=60_000_000, *, fractional=True, allow_rate_error=False):
+    """Return (div_half, odd, lo_code, frac_num, frac_den) for `sck_hz` at chip clock `hz`.
 
-    Refuses rates missed by more than 0.5 % unless `allow_rate_error=True`.
+    With `fractional=True` (default), uses fractional-N half-period stretching to hit any
+    rate from hz/8191 to 5.714 MHz (and exact 6.0 MHz) within < 100 ppm (0 ppm for 32,
+    44.1 and 48 kHz). With `fractional=False`, uses a plain integer full-period divider
+    and refuses rates missed by more than 0.5 % unless `allow_rate_error=True`.
     """
     if not isinstance(hz, (int, float)) or hz <= 0:
         raise ValueError(f"hz must be positive, got {hz}")
+    low_hz, high_hz = hz / (2 * CTRL_DIV_MAX + 1), hz / (2 * CTRL_DIV_MIN)
     if not isinstance(sck_hz, (int, float)) or sck_hz <= 0:
-        raise ValueError(f"sck_hz must be positive (allowed: {hz / CTRL_DIV_MAX:.1f}..{hz / CTRL_DIV_MIN:.0f} Hz), got {sck_hz}")
-    low_hz, high_hz = hz / CTRL_DIV_MAX, hz / CTRL_DIV_MIN
+        raise ValueError(f"sck_hz must be positive (allowed: {low_hz:.1f}..{high_hz:.0f} Hz), got {sck_hz}")
     if not low_hz <= sck_hz <= high_hz:
         raise ValueError(f"sck_hz {sck_hz} out of range {low_hz:.1f}..{high_hz:.0f} Hz at {hz} Hz")
-    exact = hz / sck_hz
-    div = round(exact)
-    real = hz / div
-    err = real / sck_hz - 1.0
-    if not allow_rate_error and abs(err) > MAX_RATE_ERROR:
-        d_lo = max(CTRL_DIV_MIN, math.floor(exact))
-        d_hi = min(CTRL_DIV_MAX, math.ceil(exact))
-        r_hi, r_lo = hz / d_lo, hz / d_hi
+
+    exact = Fraction(hz) / Fraction(sck_hz).limit_denominator(1_000_000)
+    if not fractional or exact.denominator == 1:
+        full = round(float(exact))
+        real = hz / full
+        err = real / sck_hz - 1.0
+        if not allow_rate_error and abs(err) > MAX_RATE_ERROR:
+            f_lo = max(2 * CTRL_DIV_MIN, math.floor(float(exact)))
+            f_hi = min(2 * CTRL_DIV_MAX + 1, math.ceil(float(exact)))
+            r_hi, r_lo = hz / f_lo, hz / f_hi
+            raise ValueError(
+                f"sck_hz {sck_hz:g} Hz is missed by {err * 100:+.2f} % (period={full} gives {real:.1f} Hz); "
+                f"nearest rates are {r_lo:.1f} Hz and {r_hi:.1f} Hz; "
+                f"pass allow_rate_error=True to accept it"
+            )
+        return full // 2, full & 1, 0, 0, 1
+
+    if sck_hz > CTRL_FRAC_MAX_HZ:
         raise ValueError(
-            f"sck_hz {sck_hz:g} Hz is missed by {err * 100:+.2f} % (DIV={div} gives {real:.1f} Hz); "
-            f"nearest rates are {r_lo:.1f} Hz (DIV={d_hi}) and {r_hi:.1f} Hz (DIV={d_lo}); "
-            f"pass allow_rate_error=True to accept it"
+            f"fractional sck_hz {sck_hz:g} Hz exceeds {CTRL_FRAC_MAX_HZ} Hz limit; "
+            f"use exact integer rate {high_hz:.0f} Hz or pass fractional=False, allow_rate_error=True"
         )
-    return div
+    base = int(exact)
+    extra = 16 * (exact - base)
+    if extra < 4:
+        lo_code, lo_val, span = 0, 0, 4
+    elif extra < 8:
+        lo_code, lo_val, span = 1, 4, 4
+    else:
+        lo_code, lo_val, span = 2, 8, 8
+    ratio = ((extra - lo_val) / span).limit_denominator(32767)
+    return base // 2, base & 1, lo_code, ratio.numerator, ratio.denominator
 
 
 def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=None, bits=24, slot=32,
@@ -180,11 +204,14 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=None, bits=2
 
 
 def add_controller(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=None, bits=24, slot=32,
-                   sck_hz=3_000_000, hz=60_000_000, allow_rate_error=False, tx_preload=None, defines=None):
+                   sck_hz=3_072_000, hz=60_000_000, fractional=True, allow_rate_error=False,
+                   tx_preload=None, defines=None):
     """Place a full-duplex I2S controller (master) on one thread and one line unit. Returns {thread: program}."""
     _check_format(bits, slot)
     thread, u = _check_place(threads, unit, cluster, group)
-    div = controller_divider(sck_hz, hz, allow_rate_error=allow_rate_error)
+    div, odd, lo_code, frac_num, frac_den = controller_divider(
+        sck_hz, hz, fractional=fractional, allow_rate_error=allow_rate_error
+    )
     p = _check_pins(pins, DEFAULT_CTRL_PINS, ("sd_in",), ("sck", "ws", "sd_out"))
     sd_in = isa.READ_PINS.index(p["sd_in"])
 
@@ -197,10 +224,12 @@ def add_controller(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=N
                        defines={"FRAME_WORDS": frame_words, "WS_BIT": ws_bit, **(defines or {})})
 
     ctrl = (isa.CTRL_TXEN | isa.CTRL_RXEN | isa.CTRL_MSB | isa.CTRL_FABEN
-            | (15 << isa.CTRL_RXNB_SHIFT))
-    txc_l = 15 | isa.TXC_MORE
-    data = {k: 0 for k in (TX_HEAD, TX_TAIL, RX_HEAD, RX_TAIL, RX_LOST, TX_UNDER, RX_DROP)}
+            | isa.CTRL_TXSYNC | (15 << isa.CTRL_RXNB_SHIFT))
+    tag_l = (odd << 1) | (lo_code << 2)
+    txc_l = 15 | isa.TXC_MORE | (tag_l << isa.TXC_TAG_SHIFT)
+    data = {k: 0 for k in (TX_HEAD, TX_TAIL, RX_HEAD, RX_TAIL, RX_LOST, TX_UNDER, RX_DROP, FRAC_ACC)}
     data[TXC_L], data[TXC_R], data[CTRL_ON] = txc_l, txc_l | (1 << isa.TXC_TAG_SHIFT), ctrl
+    data[FRAC_NUM], data[FRAC_DEN] = frac_num, frac_den
     if tx_preload:
         words = pack_frames(tx_preload, bits, slot)
         if len(words) > TX_SIZE:
@@ -212,7 +241,7 @@ def add_controller(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=N
     psel = sd_in | (NO_PIN << 4) | (NO_PIN << 8) | (NO_PIN << 12)
     board.thread(thread, program, data=data, group=group, cluster=cluster)
     board.line_unit(u, group=group, cluster=cluster, fabric=HERE / "i2s_controller.v",
-                    ctrl=ctrl, txc=txc_l, div=div, mid=div // 2, psel=psel)
+                    ctrl=ctrl, txc=txc_l, div=div, mid=0, psel=psel)
     board.pin(p["sck"], group=group, cluster=cluster, line=(u, 0), enable="always", idle=0)
     board.pin(p["ws"], group=group, cluster=cluster, line=(u, 1), enable="always", idle=1)
     board.pin(p["sd_out"], group=group, cluster=cluster, line=(u, 2), enable="always", idle=0)

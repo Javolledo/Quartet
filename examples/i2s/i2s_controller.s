@@ -1,16 +1,21 @@
-; Full-duplex I2S controller (UM11732). The line unit generates SCK, WS, SD_OUT and
-; samples SD_IN. This thread keeps TX and RX rings in its page, alternates WS via
-; TXC.tag[0], drops whole stereo frames on RX overflow, and realigns on RUN 0 -> 1.
+; Full-duplex I2S controller (UM11732) with fractional-N SCK divider.
+; The line unit generates SCK, WS, SD_OUT and samples SD_IN. This thread keeps TX and RX
+; rings in its page, alternates WS via TXC.tag[0], runs a Bresenham accumulator on
+; TXC.tag[3:2] for exact audio rates (0 ppm for 32, 44.1 and 48 kHz), drops whole stereo
+; frames on RX overflow, and realigns on RUN 0 -> 1.
 .equ TX_HEAD, 0         ; host: 16-bit words put in TX ring (whole stereo frames)
 .equ TX_TAIL, 1         ; thread: 16-bit words taken from TX ring
 .equ RX_HEAD, 2         ; thread: 16-bit words put in RX ring (whole stereo frames)
 .equ RX_TAIL, 3         ; host: 16-bit words taken from RX ring
 .equ RX_LOST, 4         ; thread: whole stereo frames dropped because RX ring was full
 .equ TX_UNDER, 5        ; thread: whole stereo frames of silence sent on TX underrun
-.equ TXC_L, 6           ; TXC word for left channel (WS=0)
-.equ TXC_R, 7           ; TXC word for right channel (WS=1)
-.equ CTRL_ON, 8         ; CTRL word to re-enable line unit after reset
+.equ TXC_L, 6           ; TXC word for left channel (low stretch tier)
+.equ TXC_R, 7           ; scratch for silence TXC
+.equ CTRL_ON, 8         ; CTRL word to re-enable line unit after reset (includes TXSYNC)
 .equ RX_DROP, 9         ; thread: words left to drop in current overflowed stereo frame
+.equ FRAC_NUM, 10       ; Bresenham numerator (0 for plain integer DIV)
+.equ FRAC_DEN, 11       ; Bresenham denominator
+.equ FRAC_ACC, 12       ; Bresenham accumulator
 .equ TX_RING, 64
 .equ TX_SIZE, 64
 .equ RX_RING, 128
@@ -23,6 +28,7 @@
         ldi   r0, 0
         st    r0, LU.CTRL       ; reset eFPGA and shifters (cleanly recovers from RUN 0 -> 1)
         st    r0, [RX_DROP]
+        st    r0, [FRAC_ACC]
         ld    r1, LU.RXD        ; clear any stale RXF
         ld    r1, [CTRL_ON]
         st    r1, LU.CTRL
@@ -36,11 +42,58 @@
         st    r4, [TX_TAIL]
 tx_aligned:
         ld    r5, [RX_HEAD]     ; always a multiple of FRAME_WORDS
-        mov   r6, r5
+        ld    r6, [RX_TAIL]
+        add   r6, r3
         ld    r7, [TXC_L]
+        jmp   send
 
-loop:   teste LU.RXF
-        bz    send
+; Refresh RX_TAIL only when both TX and RX have nothing to do; then check TX first.
+idle:   ld    r1, [RX_DROP]
+        or    r1, r1
+        bnz   send
+        ld    r6, [RX_TAIL]
+        add   r6, r3
+
+send:   ld    r1, LU.STAT
+        tsti  r1, 2             ; transmit buffer full
+        bnz   rx
+        or    r0, r0
+        bnz   silence
+        ld    r1, [TX_HEAD]
+        cmp   r1, r4
+        bz    under
+        ld    r1, [FRAC_NUM]
+        or    r1, r1
+        bz    tx_plain
+        ld    r2, [FRAC_ACC]
+        add   r2, r1
+        ld    r1, [FRAC_DEN]
+        cmp   r2, r1
+        bn    tx_lo
+        sub   r2, r1
+        st    r2, [FRAC_ACC]
+        mov   r1, r7
+        addi  r1, 64            ; next stretch tier (tag[3:2] + 1)
+        jmp   tx_ws
+tx_lo:  st    r2, [FRAC_ACC]
+tx_plain:
+        mov   r1, r7
+tx_ws:  tsti  r4, WS_BIT
+        bz    tx_emit
+        addi  r1, 16            ; tag[0] = 1 for right channel (WS=1)
+tx_emit:
+        st    r1, LU.TXC
+        mov   r1, r4
+        andi  r1, TX_SIZE - 1
+        addi  r1, TX_RING
+        own   r1, r1
+        ld    r2, [r1]
+        st    r2, LU.TXD
+        addi  r4, 1
+        st    r4, [TX_TAIL]
+
+rx:     teste LU.RXF
+        bz    idle
         ld    r1, LU.RXD
         cmp   r5, r6
         bz    rx_check
@@ -51,62 +104,49 @@ keep:   own   r2, r5
         tsti  r5, FRAME_WORDS - 1
         bnz   send
         st    r5, [RX_HEAD]
-
-send:   ld    r1, LU.STAT
-        tsti  r1, 2             ; transmit buffer full
-        bnz   loop
-        or    r0, r0
-        bnz   silence
-        ld    r1, [TX_HEAD]
-        cmp   r1, r4
-        bz    under
-        mov   r1, r4
-        andi  r1, TX_SIZE - 1
-        addi  r1, TX_RING
-        own   r1, r1
-        ld    r2, [r1]
-        tsti  r4, WS_BIT
-        bz    emit_l
-        mov   r1, r7
-        addi  r1, 16            ; tag[0] = 1 for right channel (WS=1)
-        st    r1, LU.TXC
-        jmp   emit_d
-emit_l: st    r7, LU.TXC
-emit_d: st    r2, LU.TXD
-        addi  r4, 1
-        st    r4, [TX_TAIL]
-        jmp   loop
+        jmp   send
 
 under:  ldi   r0, FRAME_WORDS - 1
-        ldi   r2, 0
-        st    r7, LU.TXC        ; word 0 of underrun frame is always left
-        st    r2, LU.TXD
         ld    r1, [TX_UNDER]
         addi  r1, 1
         st    r1, [TX_UNDER]
-        jmp   loop
+        mov   r1, r7            ; word 0 of underrun frame is always left
+        jmp   sil_frac
 
 silence:
-        ldi   r2, 0
-        cmpi  r0, 3             ; r0=3 is left word 1 (32-bit); r0=2,1 are right
-        bz    sil_l
         mov   r1, r7
+        cmpi  r0, 3             ; r0=3 is left word 1 (32-bit); r0=2,1 are right
+        bz    sil_dec
         addi  r1, 16
-        st    r1, LU.TXC
-        jmp   sil_d
-sil_l:  st    r7, LU.TXC
-sil_d:  st    r2, LU.TXD
+sil_dec:
         addi  r0, -1
-        jmp   loop
+sil_frac:
+        ld    r2, [FRAC_NUM]
+        or    r2, r2
+        bz    sil_emit
+        st    r1, [TXC_R]
+        ld    r1, [FRAC_ACC]
+        add   r1, r2
+        ld    r2, [FRAC_DEN]
+        cmp   r1, r2
+        bn    sil_lo
+        sub   r1, r2
+        st    r1, [FRAC_ACC]
+        ld    r1, [TXC_R]
+        addi  r1, 64
+        jmp   sil_emit
+sil_lo: st    r1, [FRAC_ACC]
+        ld    r1, [TXC_R]
+sil_emit:
+        st    r1, LU.TXC
+        ldi   r2, 0
+        st    r2, LU.TXD
+        jmp   rx
 
 rx_check:
         ld    r2, [RX_DROP]
         or    r2, r2
         bnz   dropping
-        ld    r6, [RX_TAIL]
-        add   r6, r3
-        cmp   r5, r6
-        bnz   keep
         ldi   r2, FRAME_WORDS - 1
         st    r2, [RX_DROP]
         ld    r2, [RX_LOST]

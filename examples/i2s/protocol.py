@@ -657,19 +657,24 @@ async def test_zero_hold_edges(dut):
 
 @cocotb.test(skip=RTL)
 async def test_controller_args_and_rates(dut):
-    """Fault 5: controller refuses >0.5% rate error unless allowed, and rejects bad arguments."""
+    """Fault 5: plain DIV refuses >0.5% rate error unless allowed; fractional mode accepts audio rates;
+    invalid arguments raise ValueError."""
     for sck_hz in (3_072_000, 2_822_400, 2_048_000):
+        # Fractional mode (default) hits these rates cleanly.
+        i2s_mod.add_controller(Board(), sck_hz=sck_hz)
+        # Plain integer DIV mode refuses >0.5% error unless allow_rate_error=True.
         try:
-            i2s_mod.add_controller(Board(), sck_hz=sck_hz)
+            i2s_mod.add_controller(Board(), sck_hz=sck_hz, fractional=False)
         except ValueError as exc:
             assert "nearest rates" in str(exc), exc
         else:
-            raise AssertionError(f"expected ValueError for sck_hz={sck_hz}")
-        i2s_mod.add_controller(Board(), sck_hz=sck_hz, allow_rate_error=True)
+            raise AssertionError(f"expected ValueError for plain DIV sck_hz={sck_hz}")
+        i2s_mod.add_controller(Board(), sck_hz=sck_hz, fractional=False, allow_rate_error=True)
 
     bad_calls = (
         lambda: i2s_mod.add_controller(Board(), sck_hz=0),
         lambda: i2s_mod.add_controller(Board(), sck_hz=7_000_000),
+        lambda: i2s_mod.add_controller(Board(), sck_hz=5_900_000),
         lambda: i2s_mod.add(Board(), pins={"sckk": "ui3"}),
         lambda: i2s_mod.add(Board(), pins={"sck": "ui3", "ws": "ui3"}),
         lambda: i2s_mod.add(Board(), bits=24, slot=16),
@@ -780,7 +785,7 @@ async def test_controller(dut):
     ):
         tx_frames = make_samples(total_frames, bits, seed=61)
         rx_frames = make_samples(total_frames, bits, seed=73)
-        tx_padded = tx_frames + [(0, 0)] * 4
+        tx_padded = tx_frames + [(0, 0)] * 8
 
         board = Board()
         programs = i2s_mod.add_controller(
@@ -812,6 +817,97 @@ async def test_controller(dut):
             assert got_tx == tx_frames, f"ctrl TX {sck_hz}: want={tx_frames[:4]} got={got_tx[:4]}"
             assert got_rx == rx_frames, f"ctrl RX {sck_hz}: want={rx_frames[:4]} got={got_rx[:4]}"
             assert rx_lost == 0 and (pause_ns == 0 or tx_under == 0), (rx_lost, tx_under)
+
+
+@cocotb.test(skip=RTL)
+async def test_controller_fractional_rates(dut):
+    """Fractional-N controller at 32, 44.1, and 48 kHz in 32-bit and 16-bit slots: measures
+    average rate over >= 100 stereo frames (< 100 ppm), 1-clock jitter (16.7 ns), UM11732
+    duty cycle (>= 0.35 T), and full-duplex TX/RX."""
+    for fs, slot, bits in (
+        (32_000, 32, 24),
+        (44_100, 32, 24),
+        (48_000, 32, 24),
+        (32_000, 16, 16),
+        (44_100, 16, 16),
+        (48_000, 16, 16),
+    ):
+        sck_hz = fs * 2 * slot
+        total_frames = 104
+        fw = 4 if slot == 32 else 2
+        preload = 64 // fw
+        tx_frames = make_samples(total_frames, bits, seed=101 + fs % 97)
+        rx_frames = make_samples(total_frames, bits, seed=211 + fs % 89)
+        tx_padded = tx_frames + [(0, 0)] * 8
+
+        board = Board()
+        programs = i2s_mod.add_controller(
+            board, bits=bits, slot=slot, sck_hz=sck_hz, tx_preload=tx_padded[:preload],
+        )
+        rises, highs, lows = [], [], []
+        async with Chip(dut, CTRL_PIN_MAP) as chip:
+            pins = [chip.wire(i2s_mod.DEFAULT_CTRL_PINS[n], 0 if n == "sd_in" else None) for n in CTRL_ORDER]
+            target = I2sTargetDevice(pins, slot=slot, bits=bits)
+            checker = I2sChecker((pins[0], pins[1], pins[2]), sck_hz=sck_hz)
+
+            async def measure_sck():
+                last_r = last_f = None
+                while True:
+                    await pins[0].change()
+                    now = get_sim_time("ns")
+                    if pins[0].read():
+                        rises.append(now)
+                        if last_f is not None:
+                            lows.append(now - last_f)
+                        last_r = now
+                    else:
+                        if last_r is not None:
+                            highs.append(now - last_r)
+                        last_f = now
+
+            chip.spawn(measure_sck())
+            target_task = chip.spawn(target.exchange(rx_frames))
+            chip.spawn(checker.run())
+
+            await chip.load(board, programs)
+
+            def host_stream(link):
+                dev = i2s_mod.I2sController(link, bits=bits, slot=slot)
+                rest, got = tx_padded[preload:], []
+                while not target_task.done():
+                    room = dev.tx_free()
+                    if rest and room:
+                        dev.send(rest[:room])
+                        del rest[:room]
+                    if dev.rx_waiting():
+                        got.extend(dev.receive())
+                got.extend(dev.receive())
+                dev.check_errors()
+                return got, dev.stats()
+
+            got_rx, (rx_lost, tx_under) = await chip.host(host_stream)
+            got_tx = await target_task
+            checker.clean()
+
+            assert got_tx == tx_frames, f"{fs}/{slot} TX mismatch"
+            assert got_rx[:total_frames] == rx_frames, f"{fs}/{slot} RX mismatch"
+            assert rx_lost == 0 and tx_under == 0, (fs, slot, rx_lost, tx_under)
+
+            periods = [b - a for a, b in zip(rises, rises[1:])]
+            min_p, max_p = min(periods), max(periods)
+            avg_p = (rises[-1] - rises[0]) / (len(rises) - 1)
+            real_hz = 1e9 / avg_p
+            ppm = (real_hz / sck_hz - 1.0) * 1e6
+            nom_t = 1e9 / sck_hz
+            print(
+                f"FRAC {fs:5d} Hz slot={slot}: real={real_hz:.1f} Hz ({ppm:+.1f} ppm) "
+                f"period=[{min_p:.1f}, {max_p:.1f}] ns jitter={max_p - min_p:.1f} ns "
+                f"min_hi={min(highs):.1f} min_lo={min(lows):.1f} ns",
+                flush=True,
+            )
+            assert abs(ppm) < 100.0, f"{fs}/{slot}: error {ppm:+.1f} ppm >= 100 ppm"
+            assert max_p - min_p <= 17.5, f"{fs}/{slot}: jitter {max_p - min_p:.1f} ns > 1 clock"
+            assert min(highs) >= 0.35 * nom_t and min(lows) >= 0.35 * nom_t, (min(highs), min(lows), nom_t)
 
 
 @cocotb.test(skip=RTL)
