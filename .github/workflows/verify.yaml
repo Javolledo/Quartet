@@ -20,6 +20,7 @@ jobs:
       - uses: YosysHQ/setup-oss-cad-suite@v4
         with:
           version: '2026-12-31'
+          github-token: ${{ github.token }}      # without it the download has a limit shared with others
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -41,6 +42,7 @@ jobs:
       - uses: YosysHQ/setup-oss-cad-suite@v4
         with:
           version: '2026-12-31'
+          github-token: ${{ github.token }}      # without it the download has a limit shared with others
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -58,6 +60,7 @@ jobs:
       - uses: YosysHQ/setup-oss-cad-suite@v4
         with:
           version: '2026-12-31'
+          github-token: ${{ github.token }}      # without it the download has a limit shared with others
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -71,13 +74,14 @@ jobs:
 
   web:
     name: The web page is the same chip
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04                           # Playwright has no browser for 26.04 yet
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: YosysHQ/setup-oss-cad-suite@v4
         with:
           version: '2026-12-31'
+          github-token: ${{ github.token }}      # without it the download has a limit shared with others
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -107,6 +111,7 @@ jobs:
       - uses: YosysHQ/setup-oss-cad-suite@v4
         with:
           version: '2026-12-31'
+          github-token: ${{ github.token }}      # without it the download has a limit shared with others
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'

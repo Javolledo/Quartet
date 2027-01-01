@@ -46,6 +46,7 @@ jobs:
       - uses: YosysHQ/setup-oss-cad-suite@v4
         with:
           version: '2026-12-31'
+          github-token: ${{ github.token }}      # without it the download has a limit shared with others
       - uses: actions/download-artifact@v8
         with:
           name: tt_submission
