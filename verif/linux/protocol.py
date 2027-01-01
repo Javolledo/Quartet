@@ -2,8 +2,10 @@
 import os
 from pathlib import Path
 import random
+import re
 import select
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -28,6 +30,8 @@ import vhci
 ROOT = Path(__file__).resolve().parents[2]
 RTL = os.environ.get("CHIP", "model") != "model"
 BAD = bool(int(os.environ.get("BAD", "0")))
+LONG = bool(int(os.environ.get("LINUX_LONG", "0")))
+PINGS, MESSAGES, SERIAL_BYTES = (int(n) for n in os.environ.get("LINUX_COUNTS", "300,300,65536").split(","))      # of the long runs
 USB_SOURCE = os.environ.get("USB_SOURCE", "head")
 SEED = int(os.environ.get("LINUX_SEED", "42"))
 
@@ -66,7 +70,7 @@ def _open_raw_tty(path):
     return fd
 
 
-def _tty_exchange(fd, payload, timeout=15.0):
+def _tty_exchange(fd, payload, timeout=15.0, size=lambda: 1 << 20):
     sent = 0
     got = bytearray()
     deadline = time.monotonic() + timeout
@@ -77,7 +81,7 @@ def _tty_exchange(fd, payload, timeout=15.0):
         wlist = [fd] if sent < len(payload) else []
         r, w, _ = select.select([fd], wlist, [], min(0.1, left))
         if w:
-            n = os.write(fd, payload[sent:])
+            n = os.write(fd, payload[sent:sent + size()])
             sent += n
         if r:
             chunk = os.read(fd, max(64, len(payload) - len(got)))
@@ -93,6 +97,8 @@ async def usb_full_cdc(dut):
     before_dmesg = dmesg_tail()
     rng = random.Random(SEED)
     payloads = [b"hello rtl 12345\n"] if RTL else [b"hello linux\n", bytes(range(64)), rng.randbytes(200)]
+    if LONG:
+        payloads = [rng.randbytes(SERIAL_BYTES // 2) for _ in range(2)]
     print(f"LINUX_CASE usb_full source={USB_SOURCE} chip={'rtl' if RTL else 'model'} seed={SEED} bad={int(BAD)}", flush=True)
 
     board = Board()
@@ -111,7 +117,7 @@ async def usb_full_cdc(dut):
                 reset_ms=0.01 if RTL else 51, recovery_ms=0.05 if RTL else 2.0,
             )
             checker = usb_dev.Checker(obs, chip.report, ms=frame_ms, speed="full", reset_ms=0.02 if RTL else 50)
-            chip.spawn(checker.run())
+            checking = chip.spawn(checker.run())
             await delay(20_000)
             await host.reset()
 
@@ -130,10 +136,16 @@ async def usb_full_cdc(dut):
                     tty_ready.set()
                     total = 0
                     for idx, data in enumerate(payloads):
-                        echoed = _tty_exchange(fd, data, timeout=25.0)
+                        if LONG and idx:            # a program that closes the port, and another one that opens it
+                            os.close(fd)
+                            fd = _open_raw_tty(tty)
+                        start = usb_dev.now()
+                        echoed = _tty_exchange(fd, data, timeout=1500.0 if LONG else 25.0, size=lambda: rng.randint(1, 3000))
                         if echoed != data:
-                            raise AssertionError(f"payload {idx} mismatch: got {echoed[:16]!r} != {data[:16]!r}")
+                            at = next((i for i, (a, b) in enumerate(zip(echoed, data)) if a != b), min(len(echoed), len(data)))
+                            raise AssertionError(f"payload {idx} mismatch from byte {at} on: {echoed[at:at + 16]!r} != {data[at:at + 16]!r}")
                         total += len(data)
+                        worker_info.setdefault("kB/s each way", []).append(round(len(data) * 1e6 / (usb_dev.now() - start)))
                     worker_info["bytes"] = total
                 except BaseException as exc:
                     worker_err.append(exc)
@@ -180,6 +192,9 @@ async def usb_full_cdc(dut):
                 thread.join(timeout=5.0)
                 host_task.cancel()
                 port.close()
+                # From here on nobody sends the start of a frame, and the last reads of the host can take longer than one.
+                checking.cancel()
+                checker.timer.cancel()
 
             wall_s = time.monotonic() - t0_wall
             sim_ms = (usb_dev.now() - t0_sim) / 1e6
@@ -228,7 +243,7 @@ async def usb_keyboard(dut):
                 reset_ms=0.01 if RTL else 51, recovery_ms=0.05 if RTL else 2.0,
             )
             checker = usb_dev.Checker(obs, chip.report, ms=frame_ms, speed="low", reset_ms=0.009 if RTL else 50)
-            chip.spawn(checker.run())
+            checking = chip.spawn(checker.run())
             await delay(20_000)
             await host.reset()
 
@@ -320,6 +335,9 @@ async def usb_keyboard(dut):
                 thread.join(timeout=5.0)
                 host_task.cancel()
                 port.close()
+                # From here on nobody sends the start of a frame, and the last reads of the host can take longer than one.
+                checking.cancel()
+                checker.timer.cancel()
 
             wall_s = time.monotonic() - t0_wall
             sim_ms = (usb_dev.now() - t0_sim) / 1e6
@@ -341,6 +359,39 @@ async def usb_keyboard(dut):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _many_pings(longest):
+    """Ten sizes, one ping after the other. `ping` itself sends by the clock on the wall, which runs far ahead of a simulation."""
+    rng, back = random.Random(SEED), 0
+    with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP) as sock:
+        sock.connect(("10.77.0.1", 0))
+        sock.settimeout(60)
+        for size in [0, longest] + [rng.randint(1, longest) for _ in range(8)]:
+            for _ in range(PINGS // 10):
+                back += 1
+                rest = struct.pack("!HH", 0x5150, back) + rng.randbytes(size)
+                sock.send(b"\x08\x00" + eth_dev.checksum(b"\x08\x00\x00\x00" + rest) + rest)
+                answer = sock.recv(2048)[20:]           # behind the header of IP. A lost one ends here
+                if answer != bytes(2) + eth_dev.checksum(bytes(4) + rest) + rest:
+                    raise AssertionError(f"ping {back} of {size} bytes: {answer.hex()}")
+    return f"{back} of {PINGS} pings, 0 to {longest} bytes"
+
+
+def _many_messages(longest):
+    """UDP to the echo port, two on the way: as many as the chip has buffers."""
+    rng, waiting, back = random.Random(SEED), set(), 0
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect(("10.77.0.1", 7))
+        sock.settimeout(60)
+        for n in range(MESSAGES):
+            message = struct.pack(">H", n) + rng.randbytes(rng.randint(0, longest - 2))
+            sock.send(message)
+            waiting.add(message)
+            while len(waiting) == 2 or waiting and n == MESSAGES - 1:
+                waiting.remove(sock.recv(2048))         # KeyError: one that is not equal, or comes twice
+                back += 1
+    return f"{back} of {MESSAGES} messages, 2 to {longest} bytes"
+
+
 @cocotb.test()
 async def eth10_linux(dut):
     """Linux TAP + arping/ping over 10BASE-T Manchester wires against examples/eth10."""
@@ -350,7 +401,8 @@ async def eth10_linux(dut):
     print(f"LINUX_CASE eth10 chip={'rtl' if RTL else 'model'} bad={int(BAD)}", flush=True)
     pins = {"ui3": 0, "ui4": 1, "uio0": 2, "uio1": 3}
     board = Board()
-    port = eth10.add(board, threads=(0,))
+    biggest = dict(pages=3, longest_send=600, longest_receive=600) if LONG else {}      # two buffers of 600 fill the cluster
+    port = eth10.add(board, threads=(0,), **biggest)
     net = eth10.Ethernet(None, port)
 
     chip = Chip(dut, pins, hz=eth10.HZ)
@@ -369,12 +421,13 @@ async def eth10_linux(dut):
         chip.spawn(station.link(interval=16))
         await delay(20_000)
 
-        iface = tap.TapInterface(name="qeth0", cidr=eth_bridge.LINUX_CIDR, retrans_ms=5000 if RTL else None)
+        iface = tap.TapInterface(name="qeth0", cidr=eth_bridge.LINUX_CIDR, retrans_ms=5000 if RTL or LONG else None,
+                                 mtu=port.longest - 18 if LONG else None)
         bridge = eth_bridge.EthTapBridge(station, iface, bad_fcs=BAD)
         stop = threading.Event()
         worker_err = []
         outputs = {}
-        host_stats = {"arp": 0, "icmp": 0}
+        host_stats = {"arp": 0, "icmp": 0, "udp": 0}
 
         def linux_worker():
             try:
@@ -385,6 +438,14 @@ async def eth10_linux(dut):
                 if arp_res.returncode != 0 or "02:00:00:00:00:01" not in arp_res.stdout.lower():
                     raise AssertionError(f"arping failed ({arp_res.returncode}): {arp_res.stdout} {arp_res.stderr}")
 
+                if LONG:
+                    outputs["ping"] = _many_pings(port.longest - 46)
+                    # The chip has two buffers, and here two messages are on the way. A question of ARP would be a third frame.
+                    subprocess.run(["ip", "neigh", "replace", "10.77.0.1", "lladdr", "02:00:00:00:00:01", "dev", iface.name,
+                                    "nud", "permanent"], check=True)
+                    time.sleep(2)           # for a question that is already out
+                    outputs["udp"] = _many_messages(port.longest - 46)
+                    return
                 if RTL:
                     while not iface.incoming.empty():
                         time.sleep(0.1)

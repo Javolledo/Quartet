@@ -14,7 +14,7 @@ def host_answer(frame, our_mac=CHIP_MAC, our_ip=CHIP_IP):
     """Host-side L2/L3 responder for ARP requests and ICMPv4 echo requests.
 
     The Quartet chip does 10BASE-T Manchester RX/TX, preamble/SFD, link pulses,
-    and CRC-32 checking; this host program answers ARP and ICMP echo over SPI.
+    and CRC-32 checking; this host program answers ARP, ICMP echo and UDP echo over SPI.
     """
     if len(frame) < 14:
         return None, None
@@ -39,12 +39,17 @@ def host_answer(frame, our_mac=CHIP_MAC, our_ip=CHIP_IP):
         return None, None
     if device.checksum(data[:ihl]) != bytes(2):
         return None, None
+    src_ip = data[12:16]
+    if data[9] == 17 and data[ihl + 2:ihl + 4] == b"\x00\x07":                 # the echo port of UDP
+        sport, _, length = struct.unpack("!HHH", data[ihl:ihl + 6])
+        if length != total - ihl:
+            return None, None
+        return "udp", src + our_mac + b"\x08\x00" + device.udp(our_ip, src_ip, 7, sport, data[ihl + 8:total])
     if data[9] != 1:
         return None, None
     icmp = data[ihl:total]
     if icmp[:2] != b"\x08\x00" or device.checksum(icmp) != bytes(2):
         return None, None
-    src_ip = data[12:16]
     return "icmp", src + our_mac + b"\x08\x00" + device.echo(our_ip, src_ip, icmp[4:], request=False)
 
 

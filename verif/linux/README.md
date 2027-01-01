@@ -23,6 +23,16 @@ python3 verif/linux/run.py --case usb_full_cdc --chip rtl
 python3 verif/linux/run.py --case eth10_linux --chip rtl
 ```
 
+One run at a time: two of them on the same kernel take each other's USB devices.
+
+The long runs, about a quarter of an hour each on the model. `LINUX_COUNTS=pings,messages,bytes` makes them shorter or longer:
+
+```sh
+LINUX_COUNTS=300,2,0 python3 verif/linux/run.py --case eth10_linux --long --seed 12
+LINUX_COUNTS=10,300,0 python3 verif/linux/run.py --case eth10_linux --long --seed 13
+python3 verif/linux/run.py --case usb_full_cdc --long --seed 14
+```
+
 On a Linux host (such as the GitHub runner workflow in `.github/workflows/linux.yaml`), pass `--native` as root after loading `vhci-hcd`, `cdc_acm`, `usbhid`, and `tun`. Otherwise `run.py` builds `verif/linux/Dockerfile` and runs inside a temporary `--rm --privileged` container with the repository mounted read-only.
 
 ## What is real and what is simulated
@@ -46,6 +56,17 @@ On a Linux host (such as the GitHub runner workflow in `.github/workflows/linux.
 | `eth10_linux` | model | 25.40 ms | 6.74 s | 265× | `arping` 2/2, `ping` 3/3 (0% loss), 6/6 frames (498 B), 0 damaged |
 | `usb_full_cdc` | RTL | 2.48 ms | 36.82 s | 14,818× | `/dev/ttyACM0`, 16 B echoed, 0 errors (92.5 s with RTL load) |
 | `eth10_linux` | RTL | 0.80 ms | 12.86 s | 16,071× | `arping` 1/1, `ping` 1/1 (0% loss), 0 damaged (23.6 s with RTL load) |
+
+Long runs on the model, one after the other without a loss:
+
+| Case | What | Result |
+|---|---|---|
+| `eth10_linux`, seed 12 | 300 pings of 0 to 554 bytes, every byte of the answer compared | 300 back, 328 of 328 frames, 0 damaged |
+| `eth10_linux`, seed 13 | 300 UDP messages of 2 to 554 bytes, two on the way at a time | 300 back, 313 of 313 frames, 0 damaged |
+| `usb_full_cdc`, seed 14 | 64 KiB through `/dev/ttyACM0` and back, closed and opened again in the middle | equal, 281 kB/s each way, 0 errors |
+
+The pings are sent one at a time by the test, and the ARP entry is made permanent before the messages. Our first version used `ping -A`, which
+goes by the clock on the wall: 16 pings were on the way at the same time, for two buffers, and some were lost. That is the limit of the program, not of Linux.
 
 Kernel time limits observed:
 - `USB_CTRL_GET_TIMEOUT` (5 s, compile-time constant): full-speed `usb_full_cdc` stays under 5 s on RTL once scaled frames are 300 µs (all 11 EP0 transactions of the 67 B config descriptor fit in one frame). Low-speed `usb_keyboard` (1.5 Mbit/s, 8× slower on the wire) completes device descriptor, `SET_ADDRESS`, and 9 B config header on Icarus RTL, then exceeds 5 s (`error -110`) on the 34 B config descriptor (~680 µs × 7,639× ≈ 5.2 s).

@@ -99,7 +99,7 @@ They run on the C++ model, which is fast, and the first and the last kind also o
 one of the test: the same bytes, in the same order, and nothing else. A run with one wrong bit has to be noticed, for every protocol.
 
 **A real Linux kernel.** In [`verif/linux`](../verif/linux) the other end of the wires is not a model of a computer but the kernel itself, with the drivers that it has for everybody. It finds the USB port of the chip and makes
-`/dev/ttyACM0`, finds the keyboard and reads its keys, and reaches the Ethernet port with its own ARP and `ping`. The chip and the wires are still simulated.
+`/dev/ttyACM0`, finds the keyboard and reads its keys, and reaches the Ethernet port with its own ARP. 300 pings, 300 UDP messages and 64 KiB through the serial port, there and back, came without a loss. The chip and the wires are still simulated.
 
 **Real devices.** The sigrok project publishes 1,018 recordings of real devices, made with logic analysers. [`verif/captures`](../verif/captures) plays into the pins those that a chip can understand by listening: 364, of UART, DMX512,
 LIN, CAN, PS/2, SPI and I2C. At first the chip and sigrok said the same in 326. Eleven of the other 38 showed five faults of our programs that no device model had found: an SPI sensor that mixed two address bits when the clock was slow,

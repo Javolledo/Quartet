@@ -26,4 +26,4 @@ Measured on the model: answers 3.5 to 6.1 bits after a packet, where USB 2.0, 7.
 
 If a hub makes the last bit of a token 42 to 50 ns longer and its edges fall within 0.2 ns of our clock, the token can be lost. The USB host repeats it.
 
-Standard: USB 2.0 and CDC PSTN 1.2. Not tried with a real computer.
+Standard: USB 2.0 and CDC PSTN 1.2. The drivers of a real Linux kernel [find it and use it](../../verif/linux) over simulated wires. Not tried on a real USB port.

@@ -64,6 +64,7 @@ def run_native(args):
             env["CHIP"] = args.chip
             env["USB_SOURCE"] = args.usb_source
             env["LINUX_SEED"] = str(args.seed)
+            env["LINUX_LONG"] = str(int(args.long))
             env["COCOTB_TEST_FILTER"] = f"\\.{case}$"
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             cmd = [sys.executable, "-B", str(shadow / "verif/bench/run.py"), str(shadow / "verif/linux")]
@@ -94,9 +95,10 @@ def run_docker(args):
         inner.append("--all")
     else:
         inner += ["--case", args.case]
-    if args.bad:
-        inner.append("--bad")
-    cmd = ["docker", "run", "--rm", "--privileged", "-v", f"{ROOT}:/repo:ro", IMAGE, *inner]
+    for option in ("bad", "long"):
+        if getattr(args, option):
+            inner.append("--" + option)
+    cmd = ["docker", "run", "--rm", "--privileged", "-e", "LINUX_COUNTS", "-v", f"{ROOT}:/repo:ro", IMAGE, *inner]
     return subprocess.run(cmd, check=False).returncode
 
 
@@ -109,6 +111,7 @@ def main():
     parser.add_argument("--usb-source", choices=("head", "work"), default="work", help="the files as they are, or those of the last commit")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--bad", action="store_true", help="plant an error and require the check to catch it")
+    parser.add_argument("--long", action="store_true", help="64 KiB through the serial port, 300 pings and 300 messages of UDP")
     parser.add_argument("--native", action="store_true", help="run directly on this Linux kernel")
     parser.add_argument("--build", action="store_true", help="rebuild the Docker image first")
     args = parser.parse_args()
