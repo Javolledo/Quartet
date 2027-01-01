@@ -39,6 +39,7 @@
 .equ TXC_BYTE, 52
 .equ TXC_CRC, 53
 .equ TXC_EOP, 54
+.equ AT_BUF, 27                 ; address of BUF
 .equ T_TURN, 28                 ; from the end of a packet to the answer, and longest SE0 that is not a reset
 .equ GOOD, 30                   ; CRC register after good data
 .equ STEP, 31                   ; REPLY after a packet: 4 words more, 8 bytes less
@@ -78,12 +79,11 @@ copy:   ld    r7, [r1+INIT]
         waitp DM, 1
 
 ; ---- one packet
-listen: ldi   r1, BUF
-        own   r1, r1
+listen: ld    r1, [AT_BUF]
 byte:   waite LU.RXF | LU.EV0, get
+        ld    r2, LU.RXD        ; also if the packet was cut: the next byte would count as one lost
         tsti  r7, F_EV0
         bnz   eop
-        ld    r2, LU.RXD
         ld    r3, LU.CRCH       ; in each byte, because a hub may stretch the last bit into one more
         swap  r0, r0
         andi  r0, 0xFF
@@ -239,6 +239,8 @@ data:   ld    r7, [GOOD]
         bz    setup
         cmpi  r2, OUT
         bnz   listen
+        cmpi  r0, DATA0
+        bz    ack               ; the stages after SETUP start with DATA1. The wrong one gets ACK and no more: 8.6
         cmpi  r0, DATA1
         bnz   bad
         ld    r7, [REPLY]

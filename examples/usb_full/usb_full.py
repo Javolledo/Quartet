@@ -114,7 +114,9 @@ def add(board, *, cluster=0, threads=(0, 1, 2), unit=None, group=0, pins=("uio0"
         "W_ACK": word(ACK), "W_IN": word(IN), "W_OUT": word(OUT), "W_SETUP": word(SETUP), "W_DATA0": word(DATA0),
         "W_DATA1": word(DATA1), "W_NAK": word(NAK), "FLIP": word(DATA0) ^ word(DATA1), "GOOD": 0x800D, "GOOD_LONG": 0x001A,
         "OUT1_AT": receiver << 8 | r["OUT_BUF"], "TXC_SYNC": 15 | more,
-        **{job: answers << 8 | a[label] for job, label in (("J_END", "end"), ("J_ACKED", "acked"), ("J_ARM", "arm"))}}
+        "AT_CONTROL": receiver << 8 | r["CONTROL_BUF"],
+        **{job: answers << 8 | a[label]
+           for job, label in (("J_END", "end"), ("J_ACKED", "acked"), ("J_ARM", "arm"), ("J_SETUP", "setup"))}}
     page.update((r[key], value) for key, value in values.items())
     initial = {"TOK0": base, "TOK1": none, "TOK2": none, "IN0_FIRST": word(NAK), "OUT0_HAND": word(NAK),
                "IN1_FIRST": word(NAK), "IN2_FIRST": word(NAK), "IN1_STOP": 0, "IN1_PID": word(DATA0), "OUT1_HAND": word(ACK),
@@ -124,7 +126,8 @@ def add(board, *, cluster=0, threads=(0, 1, 2), unit=None, group=0, pins=("uio0"
 
     values = {"RECEIVER": receiver << 8, "GOOD": 0x800D, "GOOD_LONG": 0x001A, "TXC_SYNC": 15 | more,
               "TXC_WORD": 15 | TAG_CRC | more, "TXC_BYTE": 7 | TAG_CRC | more, "TXC_CRC": 15 | isa.TXC_CRC | more,
-              "TXC_EOP": 2 | TAG_EOP, "TXC_LONG": 15 | TAG_LONG | more, "W_NAK": word(NAK), "FLIP": word(DATA0) ^ word(DATA1)}
+              "TXC_EOP": 2 | TAG_EOP, "TXC_LONG": 15 | TAG_LONG | more, "W_NAK": word(NAK), "FLIP": word(DATA0) ^ word(DATA1),
+              "T_DATA": 4096}
     pages["answer"] = {a[key]: value for key, value in values.items()}
 
     page = {i: 0 for i in range(c["RECEIVER"])}

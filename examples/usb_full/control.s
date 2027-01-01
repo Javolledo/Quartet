@@ -84,7 +84,7 @@ more:   ld    r1, [r5+IN0_AT]
         ldi   r1, 0             ; an empty packet, also if the USB host asks for more than there is
 left:   st    r1, [LEFT]
         jmp   publish
-coding: ld    r4, [REQUEST]     ; the same again if the USB host repeats its data
+coding: ld    r4, [REQUEST]
         ld    r7, [r4]
         st    r7, [CODING]
         ld    r7, [r4+1]
@@ -94,6 +94,8 @@ coding: ld    r4, [REQUEST]     ; the same again if the USB host repeats its dat
         ld    r7, [r4+3]
         st    r7, [CODING+3]
         notify 2
+        ldi   r7, S_ANSWER      ; the next event is the ACK of the status stage
+        st    r7, [STAGE]
 ready:  ldi   r1, 0
 
 ; ---- r1 bytes left: the next packet has up to 8 of them

@@ -23,6 +23,9 @@
 .equ W_NAK, 8
 .equ FLIP, 9
 .equ TXC_LONG, 10              ; SYNC and PID that only go out after a packet with a stretched bit
+; longest wait for the end: 18 bits, a packet of 64 bytes and its stuffing. And for the CRC of SETUP
+.equ T_DATA, 11
+.equ T_CRC, 90
 .equ IN_BUF, 64                 ; 2 buffers of 64 words, 32 of them for data. The last word: bytes
 .equ BUF_MASK, 63
 
@@ -44,18 +47,29 @@ idle:   waite MAIL0 | MAIL1, get
         jr    r0
 
 ; ---- job: a handshake for the data that comes now
-arm:    teste LUX.EV0           ; the end of the token
+arm:    ld    r7, [T_DATA]
+        sync  r7
         ld    r0, [r4+HAND]
         ld    r6, [TXC_SYNC]
         ld    r7, [TXC_LONG]    ; now, because in that case there is no time left later
         st    r7, LU.TXC
-        waite LUX.EV0
+        teste LUX.EV0           ; the end of the token
+        jmp   hear
+; ---- job: the same for SETUP, when 8 bytes have come. In a packet that is too short, 1 or 2 of them are its CRC
+setup:  ld    r0, [r4+HAND]
+        ld    r6, [TXC_SYNC]
+        ld    r7, [TXC_LONG]
+        teste LUX.EV0           ; the end of the token, or of 6 or 7 bytes. 3 instructions later could be that of 8
+        st    r7, LU.TXC
+        ldi   r7, T_CRC
+        sync  r7
+hear:   waite LUX.EV0, to
         ld    r7, LUX.CRCH
         cmp   r7, r3
         bz    exact
         cmp   r7, r5
         bz    reply
-        st    r6, LU.TXC        ; damaged, or it was no data: no answer
+        st    r6, LU.TXC        ; damaged, no data, or a SETUP that had ended: no answer
         ld    r6, [TXC_WORD]
         jmp   idle
 exact:  st    r6, LU.TXC

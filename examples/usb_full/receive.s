@@ -21,6 +21,7 @@
 .equ N_STATE, 12
 .equ IN0_AT, 12                 ; data of the next IN of endpoint 0: address and bytes
 .equ IN0_BYTES, 13
+.equ OUT0_PID, 14               ; SYNC and PID that the data for endpoint 0 has to have
 ; ---- two buffers in each direction. Who fills one adds 1 to WR and who empties it adds 1 to RD, without end
 .equ IN_WR, 16                  ; host computer
 .equ IN_RD, 17                  ; answer thread
@@ -46,6 +47,8 @@
 .equ J_ACKED, 51
 .equ J_ARM, 52
 .equ TXC_SYNC, 53
+.equ J_SETUP, 54
+.equ AT_CONTROL, 55             ; address of CONTROL_BUF
 .equ OUT_BUF, 64                ; 2 buffers of 64 words. The host computer finds the length from the last two:
 .equ OUT_END, 62                ; address after the last word received
 .equ OUT_STAT, 63               ; STAT, with the bits of that word
@@ -55,6 +58,7 @@
 
 .equ F_RXF, 2
 .equ F_END, 8                   ; EV1
+.equ STAT_LOW, 0x20             ; the level behind EV1: both lines are low
 .equ K_SETUP, 0                 ; what the data are
 .equ K_STATUS, 1                ; endpoint 0 after OUT
 .equ K_DATA, 2
@@ -107,7 +111,7 @@ first:  cmp   r0, r5            ; ACK is the first, because the next token can c
         cmp   r0, r1
         bnz   skip
 
-; ---- SETUP or OUT: the answer to the data that comes next. From here on r1 is the address for the data, or 0
+; ---- SETUP. Its data are always DATA0 and 8 bytes. If not, there is no answer: 8.5.3
         ldi   r4, 0
         jal   r1, token
         ld    r1, [TOK0]
@@ -116,9 +120,45 @@ first:  cmp   r0, r5            ; ACK is the first, because the next token can c
         ld    r3, [W_NAK]       ; a new request: the old one is over
         st    r3, [IN0_FIRST]
         st    r3, [OUT0_HAND]
-        mov   r3, r5            ; SETUP always gets ACK
-        ldi   r2, K_SETUP
-        jmp   zero
+        ld    r3, [W_DATA1]     ; the stages that follow start with DATA1
+        st    r3, [OUT0_PID]
+        st    r5, [HAND]
+        ld    r0, [J_SETUP]
+        st    r0, [JOB]
+        ld    r1, [AT_CONTROL]
+        waite LU.RXF | LU.EV1, get
+        ld    r3, LU.RXD
+        ld    r0, [W_DATA0]
+        cmp   r3, r0
+        bnz   cancel
+        ldi   r2, 4
+four:   tsti  r7, F_END
+        bnz   wrong
+        waite LU.RXF | LU.EV1, get
+        ld    r0, LU.RXD
+        st    r0, [r1]
+        addi  r1, 1
+        djnz  r2, four          ; leaves K_SETUP
+        signal FAR0             ; only now. The answer thread is ready after the end of 7 bytes, and before that of 8
+        tsti  r7, F_END
+        bnz   wrong
+        waite LU.RXF | LU.EV1, get
+        ld    r0, LU.RXD
+        tsti  r7, F_RXF
+        bz    wrong             ; 6 bytes
+        teste LU.EV1
+        bz    wrong             ; 9 or more: there are still 2 bits to spoil the CRC
+        ldi   r7, F_END
+        ld    r0, LU.RXD
+        ld    r3, LU.STAT       ; the last word has 16 bits, or 1 that a hub made. After 7 bytes, 8 or 9
+        swap  r3, r3
+        addi  r3, 0x10
+        tsti  r3, 0x80
+        bz    end
+wrong:  st    r0, LU.CRCL       ; and if the answer thread missed the end, its deadline finds a bad CRC
+        jmp   skip
+
+; ---- OUT: the answer to the data that comes next. From here on r1 is the address for the data
 out:    ld    r3, [OUT1_HAND]   ; 7 instructions, or a stretched bit writes over the token before it is read
         ld    r4, [OUT_RD]
         ld    r0, [OUT_WR]
@@ -140,32 +180,27 @@ room:   ldi   r4, 0
         bnz   skip
         ld    r3, [OUT0_HAND]
         ldi   r2, K_STATUS
-zero:   ldi   r1, CONTROL_BUF
-        own   r1, r1
+        ld    r1, [AT_CONTROL]
 arm:    st    r3, [HAND]
         ld    r0, [J_ARM]
         st    r0, [JOB]
         signal FAR0
-        cmp   r3, r5
-        bz    data
-        ldi   r1, 0
-data:   ld    r0, [W_DATA0]
+        ld    r0, [W_DATA0]
         waite LU.RXF | LU.EV1, get
         ld    r3, LU.RXD
         cmp   r3, r0
         bz    take
         ld    r0, [W_DATA1]
         cmp   r3, r0
-        bz    second
+        bz    take
         cmp   r3, r6
         bz    instead
 cancel: st    r0, LU.CRCL       ; the CRC will be wrong, and so there is no answer. An empty packet is short: do it soon
         mov   r0, r3
         jmp   first
-second: cmpi  r2, K_SETUP
-        bz    cancel            ; SETUP comes with DATA0
-take:   or    r1, r1
-        bz    skip
+take:   ld    r0, [HAND]
+        cmp   r0, r5
+        bnz   skip              ; NAK or STALL: nobody wants the data
 word:   waite LU.RXF | LU.EV1, get
         ld    r0, LU.RXD
         tsti  r7, F_RXF
@@ -209,7 +244,11 @@ other:  cmpi  r2, K_STATUS
         bz    status
         signal PAIR0            ; SETUP
         jmp   over
-status: ldi   r7, CONTROL_BUF+1 ; without data it is only the end of a request
+status: ld    r0, [OUT0_PID]
+        cmp   r0, r3
+        bnz   over              ; the wrong one, or again the last one: ACK and no more, 8.6
+        st    r5, [OUT0_PID]    ; no request has a second packet
+        ldi   r7, CONTROL_BUF+1 ; without data it is only the end of a request
         own   r7, r7
         cmp   r1, r7
         bz    over
@@ -228,6 +267,9 @@ token:  waite LU.RXF | LU.EV1, get
         ld    r7, LU.RXD        ; a stretched bit makes one more word
         teste LU.EV1, get
         or    r7, r2
+        ld    r2, LU.STAT       ; still low: a reset came so soon that its EV1 is one with that of the token
+        tsti  r2, STAT_LOW
+        bnz   over
         jr    r1
 
 ; ---- IN instead of the data

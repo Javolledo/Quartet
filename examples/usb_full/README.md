@@ -20,7 +20,7 @@ serial.wait_ready()
 serial.write(serial.read())
 ```
 
-Resources: 3 threads, 2 line units (15 + 9 LUTs), 490 program words.
+Resources: 3 threads, 2 line units (15 + 9 LUTs), 538 program words.
 
 Measured on the model: answers 3.5 to 6.1 bits after a packet, where USB 2.0, 7.1.18.1 allows 2 to 6.5. To the chip 824 kB/s, from it 854, with the host port at 10 MHz.
 
