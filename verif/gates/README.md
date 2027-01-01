@@ -32,7 +32,7 @@ python verif/gates/equal.py --netlist FILE --broken 200    # planted errors, one
 ```
 
 Needs only Yosys with its `yosys-abc`, and the typical `.lib` of the cells: from `PDK_ROOT`, or from the folder in `IHP_LIB`.
-`FILE` is the netlist without power pins: `tt_submission/tt_um_quartet.v` in the official run. The exit code is 1 if they are not
+`FILE` is the netlist without power pins: `tt_submission/tt_um_javolledo_quartet.v` in the official run. The exit code is 1 if they are not
 equal.
 
 1. Each flip-flop and each latch of the RTL is paired with one of the netlist: by name, or by what it does if synthesis took the

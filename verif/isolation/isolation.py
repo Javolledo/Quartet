@@ -102,11 +102,11 @@ class Chip:
         out.mkdir(parents=True, exist_ok=True)
         files = [str(src / f) for f in (src / "files.f").read_text().split()] + [str(HERE / "cells.sv")]
         self.read = f"read_verilog -sv -formal -DSRAM_MACRO {'-DCFG_LATCH' if latch else ''} -I{out} {' '.join(files)}"
-        code = run(["yosys", "-p", f"{self.read}; chparam -set N_CLUSTER {clusters} tt_um_quartet; hierarchy -check -top "
-                    f"tt_um_quartet; proc; flatten; write_json {out}/chip.json"], out / "chip.log")
+        code = run(["yosys", "-p", f"{self.read}; chparam -set N_CLUSTER {clusters} tt_um_javolledo_quartet; hierarchy -check -top "
+                    f"tt_um_javolledo_quartet; proc; flatten; write_json {out}/chip.json"], out / "chip.log")
         if code:
             raise SystemExit(f"Yosys does not read the RTL: {out}/chip.log")
-        module = json.loads((out / "chip.json").read_text())["modules"]["tt_um_quartet"]
+        module = json.loads((out / "chip.json").read_text())["modules"]["tt_um_javolledo_quartet"]
         self.nets = {n: w["bits"] for n, w in module["netnames"].items()}
         self.ffs = [b for c in module["cells"].values() if re.search("ff|latch", c["type"]) for b in c["connections"]["Q"]]
 

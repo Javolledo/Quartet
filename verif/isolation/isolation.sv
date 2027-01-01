@@ -32,9 +32,9 @@ module isolation #(
 
    logic [1:0][7:0] uo_out, uio_out, uio_oe;
 
-   tt_um_quartet #(.N_CLUSTER(N)) a (.ui_in({pins[12:8], spi_a}), .uo_out(uo_out[A]), .uio_in(pins[7:0]), .uio_out(uio_out[A]),
+   tt_um_javolledo_quartet #(.N_CLUSTER(N)) a (.ui_in({pins[12:8], spi_a}), .uo_out(uo_out[A]), .uio_in(pins[7:0]), .uio_out(uio_out[A]),
                                      .uio_oe(uio_oe[A]), .ena(1'b1), .clk(clk), .rst_n(rst_n));
-   tt_um_quartet #(.N_CLUSTER(N)) b (.ui_in({pins[12:8], spi_b}), .uo_out(uo_out[B]), .uio_in(pins[7:0]), .uio_out(uio_out[B]),
+   tt_um_javolledo_quartet #(.N_CLUSTER(N)) b (.ui_in({pins[12:8], spi_b}), .uo_out(uo_out[B]), .uio_in(pins[7:0]), .uio_out(uio_out[B]),
                                      .uio_oe(uio_oe[B]), .ena(1'b1), .clk(clk), .rst_n(rst_n));
 
 `include "probes.svh"

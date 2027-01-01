@@ -25,4 +25,4 @@ host_req.sv
 host_regs.sv
 host.sv
 core.sv
-tt_um_quartet.sv
+tt_um_javolledo_quartet.sv

@@ -1,5 +1,5 @@
 // Port fixture only. Exercises the power-pin form of the gate wrapper.
-module tt_um_quartet(input VPWR, VGND, input [7:0] ui_in, uio_in,
+module tt_um_javolledo_quartet(input VPWR, VGND, input [7:0] ui_in, uio_in,
                      output [7:0] uo_out, uio_out, uio_oe, input ena, clk, rst_n);
     reg [5:0] count;
     reg [31:0] serial;

@@ -60,9 +60,9 @@ module bench;
     assign {drive[13:10],miso,irq,drive[9:8]} = uo;
     assign enable[13:8] = 6'h3f;
 `ifdef N_CLUSTER
-    tt_um_quartet #(.N_CLUSTER(`N_CLUSTER)) chip (
+    tt_um_javolledo_quartet #(.N_CLUSTER(`N_CLUSTER)) chip (
 `else
-    tt_um_quartet chip (
+    tt_um_javolledo_quartet chip (
 `endif
 `ifdef POWER_FIXTURE
         .VPWR(1'b1), .VGND(1'b0),

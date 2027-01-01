@@ -5,7 +5,7 @@
 cd "$(dirname "$0")/../src" || exit 1
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 files=(); while read -r f; do files+=("$f"); done < files.f
-top=tt_um_quartet
+top=tt_um_javolledo_quartet
 # The library cell of the configuration latches, only for its ports.
 echo 'module sg13cmos5l_dlhrq_1 (input D, GATE, RESET_B, output Q); assign Q = D & GATE & RESET_B; endmodule' > "$work/sg13cmos5l_dlhrq_1.sv"
 python3 ../verif/rules.py > "$work/rules" 2>&1 &

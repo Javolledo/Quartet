@@ -11,7 +11,7 @@ project:
   tiles: "8x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
 
   # Your top module name must start with "tt_um_". Make it unique by including your github username:
-  top_module:  "tt_um_quartet"
+  top_module:  "tt_um_javolledo_quartet"
 
   # The files of src/files.f, in the same order, and the black box of the memory.
   source_files:
@@ -42,7 +42,7 @@ project:
     - "host_regs.sv"
     - "host.sv"
     - "core.sv"
-    - "tt_um_quartet.sv"
+    - "tt_um_javolledo_quartet.sv"
     - "sram_bb.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.

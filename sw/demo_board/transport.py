@@ -12,7 +12,7 @@ from machine import PWM, SPI, Pin, SoftSPI, freq
 
 from quartet.link import Link
 
-PROJECT = "tt_um_quartet"
+PROJECT = "tt_um_javolledo_quartet"
 CHIP_HZ = 60000000
 # The clock of the chip is a PWM output: half the system clock is exact, with a duty cycle of 50 %. From the 150 MHz
 # that MicroPython starts with, a request for 60 MHz gives 50 MHz without a word.
