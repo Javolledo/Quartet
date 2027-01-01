@@ -52,4 +52,4 @@ python3 phys/flow/blocks.py phys/runs/chip         # area by block
 phys/tools/venv-tt/bin/python phys/flow/picture.py phys/runs/chip docs/layout.png
 ```
 
-A clean clone gave the same netlist, DEF and OAS, byte for byte, and the same GDS except its dates.
+A clean clone gave the same netlist, DEF and OAS, byte for byte, and the same GDS except its dates. For an earlier version of the chip, this flow on a laptop and the official run of Tiny Tapeout gave the same OAS and the same netlist, byte for byte.
