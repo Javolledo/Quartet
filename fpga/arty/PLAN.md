@@ -15,20 +15,22 @@ Ethernet cable.
 The frozen RTL of `src/`, unchanged, with two clusters, behind [`top.sv`](top.sv). Built by [`build.sh`](build.sh) with
 Yosys 0.64, nextpnr-xilinx 0.9.8 and Project X-Ray.
 
-The bitstream is `quartet-arty-s1.bit`, built from a clean clone of commit COMMIT. SHA-256: `DIGEST`.
+The bitstream is `quartet-arty-s1.bit`, built from a clean clone of commit 9d2c683. SHA-256:
+`91611322288938ad5e93d76a6c09a78256efa4f9daf6a161e7b86c8d82828c24`. Another build of the same commit has another one: the file
+begins with the time at which it was made.
 
 It goes into the memory of the FPGA (`openFPGALoader -b arty FILE`). **The flash of the board is never written:** no
 script here has the option `-f`, and the balls of the flash are not in the design.
 
 ### Timing
 
-The clock is 25 MHz, which is also the clock that the PHY needs. After routing, seed 1 reaches FMAX MHz: PERIOD of the
-40 ns, so SLACK ns are left. Seeds 2 and 3 gave 32.2 and 34.3.
+The clock is 25 MHz, which is also the clock that the PHY needs. After routing, seed 1 reaches 35.41 MHz: 28.2 ns of the
+40 ns, so 11.8 ns are left. Seeds 2 and 3 gave 32.2 and 34.3.
 
 **The tool does not know the speed grade of this part.** The board has an `xc7a35ticsg324-1L`. Project X-Ray has one set
 of delays, and nextpnr-xilinx uses it for every grade. It looks like the one of the grade -1: that is our guess, from
 the delay of a LUT. The data sheet DS181 says that a -1LI at 0.95 V has the same speed specification as a -1. If both
-are wrong, every delay could still be MARGIN % longer. The tool is not a vendor sign-off and checks no hold times. P0
+are wrong, every delay could still be 41 % longer. The tool is not a vendor sign-off and checks no hold times. P0
 and P1 are the check on the real part.
 
 ## Pins
@@ -97,6 +99,8 @@ they have changed, the PHY goes into reset, which takes the link down, and the t
 
 ## The run
 
+Every command goes through `ssh` without a terminal: a terminal of ours would be one more in the look.
+
 ```sh
 tar -xzf quartet-acorn.tar.gz && cd quartet-acorn
 sha256sum ../quartet-arty-s1.bit
@@ -128,7 +132,7 @@ lines of our links.
 | What is cut | How the board is left | What we do |
 |---|---|---|
 | Our connection | The run goes on by itself (`setsid`, `nohup`) and ends as above, in 17 minutes at most by its limits | Connect again, wait for the line `summary` of `quartet-log/*/run.txt`, copy the log |
-| The program is killed | Our design stays in the memory of the FPGA. The PHY may have another set of abilities, and the link may be up. Nothing is in the flash | `pi/look.py` first. If nobody has come, `python3 fpga/arty/pi/run.py --finish`, which is only the end. No second run |
+| The program is killed | Our design stays in the memory of the FPGA. The PHY may have another set of abilities, and the link may be up. Nothing is in the flash | `pi/look.py` first. An `openocd` with our lines for the adapter may be left: it is ours, and is ended by its number. If nobody has come, `python3 fpga/arty/pi/run.py --finish`, which is only the end. No second run |
 | The same, and somebody has come | the same | Nothing: their own load replaces our design. We say so in the result |
 | The power of the board | The FPGA loads its flash by itself | The run fails at its next step. `--finish`, and the log |
 | The Pi does not come back | as it was at that moment | We tell the owners of the site |
@@ -243,6 +247,7 @@ model of the PHY and a small `ethtool` that says what the partner of the model g
   refused.
 - [`pi/test_run.py`](pi/test_run.py): 14 ways for a run to go, without a board. Somebody is there or the adapter is
   wrong: nothing is done. Another FPGA or another SHA-256: nothing is loaded. After every fail the end comes.
+- [`pi/look.py`](pi/look.py) in a Linux container: an open terminal, an attached tmux, a `tcpdump` and a newer folder of others are each noticed.
 - OpenOCD 0.12 takes the lines for the USB chip of the Arty, and stops because there is none here.
 
 **Not checked before the run:** JTAG over the USB of the Arty, and its speed; the read of DONE and JPROGRAM on a real
