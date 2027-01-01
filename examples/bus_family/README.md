@@ -26,7 +26,7 @@ Own lines: code lines (no comments) that only this protocol has. Resources: thre
 
 Shared by the shift devices: `ShiftDevice` (44 lines), `shift.s` (58) and `shift.v` (12). By the SPI controllers:
 `SpiRole` (8). All tests run with two busy neighbours, the chip at +100 ppm and the other side at -100 ppm (except
-SD host to SD card: both are this chip). On the RTL: pad, encoder, converter, display, SD block write, SMBus device.
+SD host to SD card: both are this chip). On the RTL: one test of each role but the EDID reader.
 
 ```python
 from quartet.board import Board

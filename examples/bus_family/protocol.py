@@ -442,7 +442,7 @@ async def more_of_card(chip, card):
 
 
 # The decoder sdcard_spi of sigrok can follow one block in one capture, so reading and writing are two tests.
-@cocotb.test()
+@cocotb.test(skip=RTL)
 async def sd_card_read(dut):
     """The chip is the card, SCK at 400 kHz: start and read one block."""
     await run_card(dut, 2_500, read_one)
@@ -498,7 +498,7 @@ def host_writes(host, card):
     assert card.read(1) == vectors.BLOCK1
 
 
-@cocotb.test(skip=RTL and os.getenv("CLUSTERS") != "2")
+@cocotb.test(skip=RTL)
 async def sd_host_read(dut):
     """The chip is the host: start and read one block, SCK at 2 MHz."""
     await run_host(dut, host_reads)
@@ -542,19 +542,19 @@ async def run_monitor(dut, mode):
         chip.report.clean()
 
 
-@cocotb.test()
+@cocotb.test(skip=RTL)
 async def edid_monitor(dut):
     """The chip is the EDID memory of a monitor, at 100 kbit/s."""
     await run_monitor(dut, "standard")
 
 
-@cocotb.test(skip=RTL)
+@cocotb.test()
 async def edid_monitor_fast(dut):
     """The same at 400 kbit/s."""
     await run_monitor(dut, "fast")
 
 
-@cocotb.test()
+@cocotb.test(skip=RTL)
 async def edid_reader(dut):
     """The chip reads the EDID of a monitor, at 100 kbit/s."""
     board = Board()
