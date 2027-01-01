@@ -1,0 +1,96 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quartet: try the chip</title>
+<meta name="description" content="The reference model of the Quartet chip in the browser. Change a program or the Verilog of an eFPGA and see the wires change.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')</script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <h1>Quartet</h1>
+  <p>A chip with no UART, SPI or I2C block inside: it learns each protocol after it is made. This page runs its reference
+     model, which is compared with the RTL clock by clock. It is not silicon.</p>
+  <div class="controls">
+    <output id="clock" title="Time of the chip since its power-up">0.000 ms</output>
+    <label>Speed
+      <select id="slow">
+        <option value="0">as fast as it goes</option>
+        <option value="1000">1/1,000</option>
+        <option value="10000">1/10,000</option>
+      </select></label>
+    <output id="speed"></output>
+    <button id="pause">Pause</button>
+    <button id="theme" aria-label="Light or dark">Theme</button>
+  </div>
+</header>
+
+<ol id="steps">
+  <li><button data-step="type">Type HAL</button> and the chip answers.</li>
+  <li><button data-step="program">Change one line</button> of its program, and HAL comes back as IBM.</li>
+  <li><button data-step="verilog">Change the Verilog</button> of the LED strip: one ~ and every colour is the opposite.</li>
+  <li><button data-step="replace">Replace the LED strip with Ethernet</button> while the others keep running.</li>
+</ol>
+
+<main>
+  <section id="editor" aria-label="Program and Verilog">
+    <nav id="parts" aria-label="Protocol"></nav>
+    <div class="files">
+      <nav id="files" aria-label="File"></nav>
+      <span id="path"></span>
+    </div>
+    <div class="code">
+      <pre id="gutter" aria-hidden="true"></pre>
+      <div class="sheet">
+        <pre id="paint" aria-hidden="true"></pre>
+        <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Source"></textarea>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="load" class="main">Load into the chip</button>
+      <button id="restore">Original</button>
+      <span id="hint">Ctrl+Enter also loads</span>
+    </div>
+    <div id="result" role="status" aria-live="polite">Starting Python and the model of the chip…</div>
+  </section>
+
+  <section id="chip" aria-label="The chip">
+    <div id="map"></div>
+    <p class="words"><b>Cluster</b>: half of the chip. <b>Thread</b> (T): a small program that runs at the same time as the
+      others. <b>Line unit</b> (LU): shift registers and timers next to the pins, with one <b>eFPGA</b> of 16 LUTs that you
+      program in Verilog. <b>Group</b>: what belongs to one protocol, here one colour; the others cannot touch it.
+      <b>Host</b>: the computer that loads the programs through an SPI port.</p>
+  </section>
+
+  <section id="scope" aria-label="Wires">
+    <div class="bar">
+      <h2>Wires</h2>
+      <button id="live" aria-pressed="true">Live</button>
+      <label>Trigger <select id="trigger"></select></label>
+      <span class="zoom"><button id="out" aria-label="See more time">−</button><output id="span"></output><button id="in" aria-label="See less time">+</button></span>
+      <span id="held"></span>
+    </div>
+    <canvas id="waves" tabindex="0" role="img" aria-label="Levels of the wires, with the decoded bytes under them. Arrow keys move, plus and minus change the scale."></canvas>
+    <div id="tip" hidden></div>
+  </section>
+
+  <section id="devices" aria-label="Devices at the other end of the wires">
+    <div data-part="terminal"><h3>UART terminal</h3>
+      <pre id="heard" aria-label="What the chip has sent"></pre>
+      <input id="typed" placeholder="Type here" autocapitalize="off" autocomplete="off" spellcheck="false" aria-label="Type to the chip"></div>
+    <div data-part="strip"><h3>LED strip</h3><div id="leds"></div><p id="strip"></p></div>
+    <div data-part="ethernet" hidden><h3>Computer on the cable</h3><p id="ethernet"></p></div>
+    <div data-part="can"><h3>CAN node</h3><p id="can"></p></div>
+    <div data-part="i2c"><h3>Reader of the I2C sensor</h3>
+      <p id="i2c"></p>
+      <label class="degrees">Host: <input id="degrees" type="range" min="-20" max="60" step="0.5" value="21.5" aria-label="Temperature"><output id="set">21.5 °C</output></label></div>
+  </section>
+</main>
+<div id="broken" role="alert" hidden></div>
+</body>
+</html>
