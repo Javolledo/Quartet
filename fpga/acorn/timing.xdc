@@ -17,19 +17,21 @@ create_clock -name pi_wire -period 16.667
 
 # ---- The flash, S25FL256S. Times in ns
 
-# Data sheet 002-19099: output valid 8.0 after SCK falls, and it may move at once (0). MOSI 1.5 before and 2 after
-# the rise of SCK. CS 3 before and 3 after it. DS181, STARTUPE2: from USRCCLKO to the pin CCLK at most 6.0 in grade -3. Its
-# least, 0.5, is from memory. With 0 the slack of MOSI and CS would be 0.5 less, and they have about 8.
-# Guess: 0.2 of difference between the traces of the card, 0.5 there and back.
-#   in,  max: 6.0 + 8.0 + 0.5      in,  min: 0.5 + 0
-#   MOSI max: 1.5 - 0.5 + 0.2      MOSI min: -(2 + 6.0 + 0.2)
-#   CS   max: 3.0 - 0.5 + 0.2      CS   min: -(3 + 6.0 + 0.2)
-set_input_delay  -clock flash_sck -clock_fall -max 14.5 [get_ports flash_miso_i]
+# S25FL256S, data sheet 001-98283 Rev. *T, AC characteristics for 2.7 to 3.6 V: output valid 8.0 after SCK falls (tV). It
+# holds the old bit for 2 more (tHO), and here that counts as 0. MOSI 1.5 before and 2 after the rise of SCK (tSU, tHD), CS 3
+# before and 3 after it (tCSS, tCSH).
+# DS181 v1.27.1, table 66, grade -3, TUSRCCLKO: from USRCCLKO to the pin CCLK 0.50 at least and 6.00 at most.
+# Traces: no public drawing gives their length. So the worst that fits on the card, M.2 2280, 22 by 80 mm: twice its diagonal,
+# 166 mm, at 7 ps for each mm is 1.2 for any trace, and 0 for the one it is compared with.
+#   in,  max: 6.0 + 8.0 + 1.2 + 1.2      in,  min: 0.5 + 0
+#   MOSI max: 1.5 - 0.5 + 1.2            MOSI min: -(2 + 6.0 + 1.2)
+#   CS   max: 3.0 - 0.5 + 1.2            CS   min: -(3 + 6.0 + 1.2)
+set_input_delay  -clock flash_sck -clock_fall -max 16.4 [get_ports flash_miso_i]
 set_input_delay  -clock flash_sck -clock_fall -min  0.5 [get_ports flash_miso_i]
-set_output_delay -clock flash_sck -max  1.2 [get_ports flash_mosi_o]
-set_output_delay -clock flash_sck -min -8.2 [get_ports flash_mosi_o]
-set_output_delay -clock flash_sck -max  2.7 [get_ports flash_cs_n_o]
-set_output_delay -clock flash_sck -min -9.2 [get_ports flash_cs_n_o]
+set_output_delay -clock flash_sck -max   2.2 [get_ports flash_mosi_o]
+set_output_delay -clock flash_sck -min  -9.2 [get_ports flash_mosi_o]
+set_output_delay -clock flash_sck -max   3.7 [get_ports flash_cs_n_o]
+set_output_delay -clock flash_sck -min -10.2 [get_ports flash_cs_n_o]
 # flash_guard moves CS and MOSI a whole clock away from each rising edge of SCK, before and after (its header, and
 # proof/). So the hold edge is one clock of the chip earlier than the one that Vivado takes.
 set_multicycle_path 1 -hold -start -from [get_clocks clk_chip] -to [get_clocks flash_sck]
