@@ -359,8 +359,8 @@ sudo fpgas-acorn-flash dump quartet-after.bin && sha256sum quartet-after.bin
 
 [`sim/test_flash.py`](sim/test_flash.py), on `top.sv` with the flash model of `examples/spi`, its identity changed and its output 8 ns late,
 behind a STARTUPE2 that swallows three clocks and adds 6 ns: the five rates, 600 bytes in one selection, the pads released before and after, six wrong
-orders of which none arrives, and 15 swallowed clocks. The early sample fails there at 15 MHz. Stage `pins` of the self-test has now
-run to its end in simulation too, with 326 checks. `pi/dry.py` runs T9 to T12 on
+orders of which none arrives, and 15 swallowed clocks. The early sample fails there at 15 MHz. Stages `pins` and `mail` of the
+self-test have now run to their end in simulation too, with 326 and 25 checks. `pi/dry.py` runs T9 to T12 on
 the fake Pi, and each of 7 planted faults fails its test.
 
 **Not checked:** whether STARTUPE2 of nextpnr-xilinx works in the real part (the bits are in Project X-Ray, and the netlist ties GTS, GSR
