@@ -7,16 +7,16 @@ The routed netlist with the delays of its layout, in Questa. Needs `PDK_ROOT`; `
 | RTL against Icarus, and with X propagation | `rtl.py` |
 | netlist without delays | `netlist.py [--netlist FILE]` |
 | annotation complete, checks off | `sdf.py --layout DIR` |
-| programs in three corners, reload, power-up | `cases.py --layout DIR --full` |
+| programs per corner, reload, power-up, self-test | `cases.py --layout DIR --full --corner slow --corner fast -j N` (`--resume` keeps results) |
 | shortest working period | `limit.py --layout DIR` |
 | delay from `clk` to the output ports | `pads.py --layout DIR` |
 | static setup paths, also through latches | `paths.py --layout DIR --plant 3` |
 | deliberate faults are detected | `faults.py --layout DIR` |
 | the netlist is the RTL, by proof | `equal.py --netlist FILE` |
 
-Run with Questa 2024.1, Icarus 14.0 (devel), Yosys 0.72, cocotb 2.1.0, Python 3.12, IHP-Open-PDK e73adb40 (`sg13cmos5l`), on the one-cluster netlist of revision fe8c355. Use a checkout with the `src/` of the netlist: the bench refuses another chip ID.
+Run with Questa 2024.1, Icarus 14.0 (devel), Yosys 0.72, cocotb 2.1.0, Python 3.12, IHP-Open-PDK e73adb40 (`sg13cmos5l`). Use a checkout with the `src/` of the netlist: the bench refuses another chip ID.
 
-Timing checks are off only in the 17 first flip-flops of the synchronisers, and everywhere during reset. Other periods are made by scaling every number of the SDF. The SRAM model checks setup and hold of its inputs and the clock high width.
+Timing checks are off only in the 17 first flip-flops of the synchronisers, and everywhere during reset. The memories start with random words, as on the model. Other periods are made by scaling every number of the SDF. The SRAM model checks setup and hold of its inputs and the clock high width.
 
 A configuration write opens latches for one clock, so `paths.py` reports apart the paths from flip-flops, through a latch by GATE and by D.
 
@@ -55,6 +55,25 @@ What it does not say:
 - That a cell does what its `.lib` says, or what is inside the memory.
 - That Yosys reads the RTL as the standard says. Synthesis uses the same reader, so both would be wrong; the simulators are others.
 
+## Results on the layout `i5`
+
+Two clusters, `src/` of d64713c, programs of dbfd946: `cases.py` (slow and fast: every example but `any`, the self-test of `sw/demo_board`, `test/`), `sdf.py` (all annotated), `netlist.py` (passes), `pads.py`. 72 simulations: **no setup, hold, recovery or width violation**. 79 of 86 tests pass. The other 7:
+
+| corner | case | only rule broken | with that limit relaxed |
+|---|---|---|---|
+| both | `spi_target` (3), `spi_flash` (1, slow) | MISO free after 50 or 51 ns; 51.17 ns measured: three clocks and the output | `spi_target` `test_limits` passes with 70 ns |
+| slow | `usb`, `usb_full`, `board` | D+ and D- 0.197 ns apart, limit 0.1 (a cable figure) | all pass with 0.5 ns |
+
+At the ports, ns:
+
+| corner | `clk` to `uo`, `uio`, `uio_oe` | SCK falls to MISO: target, flash | MISO to next rise: target, flash |
+|---|---|---|---|
+| slow | 1.66 to 2.50 | 60.0, 51.2 | 39.9, 33.7 |
+| typical | 1.10 to 1.61 | not run | not run |
+| fast | 0.78 to 1.09 | 58.8, 50.5 | 41.2, 34.7 |
+
+The README of each SPI example allows 12 ns for the output pad and 4 for the input: 21 with set-up, so both fit. No open-drain pin had level and enable at 1 together.
+
 ## What this does not prove
 
 - A path that no program exercises, or not as they configure the eFPGA.
@@ -62,5 +81,6 @@ What it does not say:
 - Nothing between these ports and the package pins: it is not in the SDF.
 - SRAM clock period and low width are not checked, and an SRAM violation does not corrupt data.
 - Metastability: the synchronisers have no checks and no random delay.
-- Beyond `spi`, `spi_target`, `jtag` and `swd`, each example ran one test of normal use, in the slow corner.
+- Beyond `spi`, `spi_target`, `jtag` and `swd`, each example ran one test of normal use (`uart` and `uart_messages` all of theirs).
+- `limit.py`, `paths.py` and `faults.py` were not run on `i5`.
 - Icarus and Questa differ before the first clock edge (test bench order).

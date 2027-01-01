@@ -84,8 +84,9 @@ def sync_list(netlist):
     return names
 
 
-def prepare(case, build, off):
+def prepare(case, build, off, watch=None):
     """The folder of one simulation. off: the cells whose checks stay off, or None for no check at all.
+    watch: {label: signal} whose changes go to the log, one line 'EV label time value' each.
 
     Checks are on only while rst_n is high. With the reset asserted the chip promises no timing: its flip-flops
     clear in the middle of a clock, and at time zero every cell is leaving its unknown start state."""
@@ -98,11 +99,16 @@ def prepare(case, build, off):
         on = "; ".join([f"{every} ON"] + [f"tcheck_set -quiet /bench/chip/{n} ALL OFF" for n in off])
         lines += [f"proc checks_on {{}} {{ {on} }}", "when {/bench/rst_n == 1'b1} { checks_on }",
                   f"when {{/bench/rst_n == 1'b0}} {{ {every} OFF }}"]
+    for label, signal in (watch or {}).items():
+        lines.append(f"when -label {label} {{{signal}'event}} {{ echo EV {label} $now [examine {{{signal}}}] }}")
     (case / "checks_off.do").write_text("\n".join(lines) + "\n")
 
 
-def sim_args(corner, sdf, case):
+def sim_args(corner, sdf, case, seed=0):
+    """seed: of the random words that the memories start with, as the bench does on the model; 0 leaves them unknown."""
     args = ["-voptargs=+acc", "+transport_int_delays", "+ntc_warn"]
+    if seed:
+        args += ["+sram_random", "-sv_seed", str(seed)]
     if corner:
         args += [CORNERS[corner][0], f"/bench/chip={Path(sdf).as_posix()}"]
     return args + ["-do", "source checks_off.do"]
@@ -130,9 +136,9 @@ class Result:
         return Counter((check, inst.split("/")[-1]) for check, _, inst, _ in self.violations)
 
 
-def run(build, case, folder, corner, layout, off, env=None, sdf=None):
+def run(build, case, folder, corner, layout, off, env=None, sdf=None, watch=None):
     """One test folder of the bench in one simulation. Returns a Result."""
-    prepare(case, build, off if corner else None)
+    prepare(case, build, off if corner else None, watch)
     log = case / "sim.log"
     extra = {"PYTHONDONTWRITEBYTECODE": "1", "BAD": "0", "CHIP": "gates",
              "QUARTET_PATH": os.pathsep.join(map(str, (folder, BENCH, DEV, DEV.parent, ROOT / "sw"))), **(env or {})}
@@ -143,7 +149,8 @@ def run(build, case, folder, corner, layout, off, env=None, sdf=None):
     try:
         runner.test(hdl_toplevel="bench", hdl_toplevel_lang="verilog", test_module="discover", build_dir=build,
                     test_dir=case, extra_env=extra, results_xml=str(xml), log_file=log,
-                    test_args=sim_args(corner, sdf or (layout.sdf(corner) if corner else None), case))
+                    test_args=sim_args(corner, sdf or (layout.sdf(corner) if corner else None), case,
+                                       int(extra.get("QUARTET_SEED", 1))))
         total, failed = get_results(xml)
     except (RuntimeError, OSError, SystemExit, ValueError, subprocess.CalledProcessError) as error:
         total, failed = 1, 1                      # $fatal, or the simulator did not start

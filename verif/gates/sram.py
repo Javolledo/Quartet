@@ -67,7 +67,10 @@ def text(sdf_path):
     connect = [f".A{p}_{n}(A{p}_{n}_DELAY)" for p in ("", "_BIST") for n in core]
     connect += [".A_DLY(A_DLY)", ".A_BIST_EN(A_BIST_EN)", ".A_DOUT(A_DOUT)"]
     lines += ["    SRAM_1P_behavioral_bm_bist #(.P_DATA_WIDTH(16), .P_ADDR_WIDTH(10)) core (",
-              "        " + ", ".join(connect) + ");", "    specify"]
+              "        " + ", ".join(connect) + ");",
+              "    integer word;                             // as at power-up: random words, asked for with the plusarg",
+              "    initial if ($test$plusargs(\"sram_random\"))",
+              "        for (word = 0; word < 1024; word = word + 1) core.memory[word] = $urandom;", "    specify"]
     lines += [f"        ({source} => {target}) = (1.0, 1.0);" for source, target in paths]
     lines += [f"        $width(posedge {signal}, 1.0, 0, notifier);" for signal in widths]
     for data, ref in checks:

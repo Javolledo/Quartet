@@ -51,7 +51,7 @@ def main():
     def sweep(name):
         passed = None
         for period in args.period or PERIODS:
-            result = cases.run_case((name, "slow", period, build, layout, off, state, expect))[3]
+            result = cases.run_case((name, 0, "slow", period, build, layout, off, state, expect, False))[3]
             if result.functional and not result.violations:
                 passed = period
                 continue

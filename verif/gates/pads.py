@@ -75,14 +75,19 @@ def main():
     netlist = Netlist(layout.netlist)
     sys.setrecursionlimit(100000)
     efpga = selected_by_efpga(netlist)
-    rows = []
+    rows, each = [], {}
     for corner, which in WHICH.items():
         for name, cut in (("without the eFPGA", efpga), ("any path", set())):
             low, high = (arrivals(netlist, Delays(layout.sdf(corner), which, pick), pick, cut) for pick in (min, max))
             first, last = min(low, key=low.get), max(high, key=high.get)
+            if not cut:
+                for port in high:
+                    each.setdefault(port, []).append(f"{low[port]:.3f} {high[port]:.3f}")
             rows.append((corner, name, f"{low[first]:.3f}", first, f"{high[last]:.3f}", last, len(high)))
     print(f"ns from the clock edge at clk to an output port ({len(efpga)} cells selected by the eFPGA)")
     table(("corner", "paths", "smallest", "port", "largest", "port", "ports"), rows)
+    print("\nshortest and longest path to each port, ns")
+    table(("port", *WHICH), [(port, *each[port]) for port in PORTS if port in each])
     return 0
 
 
