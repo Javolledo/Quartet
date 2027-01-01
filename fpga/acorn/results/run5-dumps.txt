@@ -1,0 +1,28 @@
+The flash of the card, read by fpgas-acorn-flash before and after run 5. Times are UTC, 1 January 2027.
+
+20:12:33  Reset: the board had no program and no files of anybody, but its card was not on the PCIe bus
+20:14:13  its boot check passed
+20:14:26  our two files go to the board
+
+$ python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-before.bin && sha256sum quartet-before.bin
+the card is 10ee:7021, 1e24:021f
+33554432 bytes in 53 s, sha256 bc2600161d377e3ad3aa25e410862a24c3eaa4ff7ee31277041c44e6882a9aea
+RESULT: PASS
+bc2600161d377e3ad3aa25e410862a24c3eaa4ff7ee31277041c44e6882a9aea  quartet-before.bin
+exit 0
+Fri  1 Jan 20:15:32 UTC 2027
+
+20:15:56  run 5 begins (run5.txt)
+20:21:39  and ends
+20:22:12  logs copied; Reset
+20:23:52  its boot check passed
+
+$ python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-after.bin && sha256sum quartet-after.bin
+the card is 10ee:7021, 1e24:021f
+33554432 bytes in 54 s, sha256 bc2600161d377e3ad3aa25e410862a24c3eaa4ff7ee31277041c44e6882a9aea
+RESULT: PASS
+bc2600161d377e3ad3aa25e410862a24c3eaa4ff7ee31277041c44e6882a9aea  quartet-after.bin
+exit 0
+Fri  1 Jan 20:25:08 UTC 2027
+
+20:25:19  our files deleted
