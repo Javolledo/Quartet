@@ -343,14 +343,17 @@ Every value on the right is the one of clock c, and every value on the left is t
 and `DIV - 1` wraps, so `DIV` = 0 is 4096 clocks.
 
 - **Configuration registers.** `DIV`, `MID`, `SYNC`, `PSEL`, `POLY`, `SEED` and `CFG` of a line unit take one word every two clocks. A write to one of them in
-  the clock right after one that was taken is lost and raises `ERR2[2 + u]`. One thread alone never writes that fast.
+  the clock right after one that was taken is lost and raises `ERR2[2 + u]`. One thread alone never writes that fast. `SUM` and `HERR` say nothing of this
+  loss: a host that configures a unit while a thread writes to it has to look at `ERR2` too.
+- **`TXE`** says that the buffer became free, not that it is free now. If somebody may have filled it again, look at `STAT[1]` before you write.
 - **`DIV` starts the bit timers.** In the clock in which `DIV` has its new value, `rc` and `tc` are 0. In the clock of the write everything else goes on with
   the old `DIV`. So a bit that is being sent or received starts its time again, and no timer is left above the new `DIV`, counting to 4096. A write that is
   lost does not touch the timers.
 - **Size of a received word.** It is the `RXNB` that `CTRL` had at the first bit of the word. After `RXF` a thread has the time of one bit to change it.
 - **`rx_cut`** ends a word early: with the bit of this clock if `rx_valid`, without it if not. Without any bit it does nothing. The short word can come one bit after the
   full one before it. A thread that needs longer than that to read `RXD` loses one of them, and only `ERR2[u]` tells.
-- **`TXSYNC`** makes the transmitter follow the receive bit timer, for a bus where everybody shares the bit time, such as CAN.
+- **`TXSYNC`** makes the transmitter follow the receive bit timer, for a bus where everybody shares the bit time, such as CAN. Change it only while nothing is
+  sent: the other timer may have passed the end of the bit, and that bit would last up to 4096 clocks more.
 - **`ALIGN`** is for protocols with an external clock. `restart` then ends a transfer: both directions drop what they have and begin again with a whole
   word. This is not an error. The first word of the next transfer has to be written after that.
 - **A CRC of n bits** has its polynomial and its seed in the high n bits. `crc_valid` must be 0 while a CRC word is sent. Its first half is always `h` = 0.
@@ -440,7 +443,7 @@ Each output has a configuration word `PINn`, with n the number to drive it:
 | 6:4 | line | 6 line unit, 5:4 line |
 | 8:7 | enable | 0 decided by the threads. 1 always driven. 2 driven while the neighbour line (`line XOR 1`) is 1. 3 open drain: driven only when low, and only ever to 0 |
 | 9 | invert | Inverts the level of the line or of the action |
-| 10, 11 | level, enable | Not stored: level and enable of the pin at the end of the clock of the write. In mode 3 bit 11 does not count. An action on the pin in that clock is lost without an error. The other fields count from the next clock |
+| 10, 11 | level, enable | Not stored: level and enable of the pin at the end of the clock of the write. In mode 3 bit 11 does not count. An action on the pin in that clock is lost, without an error if it was allowed. The other fields count from the next clock |
 
 In each clock an output can get several actions: the one of the executing thread (`out`, `in` with clock, `hi`, `lo`, `z`, `PORT`, `PORTZ`) and the
 pending actions that fall in this clock, up to four per cluster. An action of a thread that may not move the pin does not count. **On each pin the instruction
@@ -455,8 +458,14 @@ different pins are performed.
 - A line is 0 for a pin of another cluster or group than its line unit (section 6), and in a cluster that does not exist.
 - After reset every level and every enable is 0. The enable of `uo_out` pins does nothing.
 
-So an open-drain pin is released from the start if the host writes its word with bit 10 at 1. Turn on the eFPGA before giving a pin to one of its lines. A line
-that has to be high before the host has written anything, such as the input of a CAN transceiver, belongs on a `uio` pin with a pull-up: `uo_out` is low after reset.
+So an open-drain pin is released from the start if the host writes its word with bit 10 at 1. To make one from a pin that was used in another way, do it in two
+writes, the first one released: a write that changes the mode and pulls low moves both wires at once.
+
+Turn on the eFPGA before giving a pin to one of its lines. And take the pin away first when the eFPGA is turned off or its line unit goes to another group: the
+line becomes 0, and an open-drain pin would hold the bus low. The [board tools](../sw/quartet/board.py) write in this order.
+
+A line that has to be high before the host has written anything, such as the input of a CAN transceiver, belongs on a `uio` pin with a pull-up: `uo_out` is
+low after reset.
 
 ## 12. Host port
 
@@ -479,7 +488,8 @@ SPI mode 0, most significant bit first, words of 16 bits: `ui_in[0]` select (act
   edge, where the controller samples it.
 - The clock must be low and high at least 3 clocks of the chip each: 10 MHz with a chip at 60 MHz. The select must be high at least 3 clocks between two
   transfers, and it must not change in the 3 clocks before the first rising edge of the clock nor in the 3 after the last one.
-- Raising the select in the middle of a word drops that word. A request that was complete goes on.
+- Raising the select in the middle of a word drops that word. A request that was complete goes on. In a read, the first clock edge of a word already asks for the next
+  one, so also a word that is cut can clear `RXF`.
 
 ## 13. Reset
 

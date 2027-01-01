@@ -22,7 +22,7 @@ In use: all threads, line units, data words and `uio` pins, and 15 of 19 pins. S
 | PS/2 keyboard | 1 | 1 | 1 | none | `uio4 uio5` | 137 | 256 |
 | LIN commander, 19,200 baud | 1 | 3 | 3 | none | `uio6` | 94 | 128 |
 | **The slot:** UART messages, 115,200 baud | 1 | 2 | 2 | 1 | `uo4 ui3` | 252 | 384 |
-| or 10BASE-T | 1 | 2 | 2 | 1 | `ui5 uo0 uo1` | 128 | 384 |
+| or 10BASE-T | 1 | 2 | 2 | 1 | `ui5 uo0 uo1` | 172 | 384 |
 
 ## Measured
 

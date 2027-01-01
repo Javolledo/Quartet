@@ -805,6 +805,75 @@ async def bus_off(dut, phase):
         assert (await rig.host("status"))[:3] == ("active", 0, 0)
 
 
+async def restart(rig, pause=1):
+    await rig.chip.write(0, isa.sys_address("RUN"), 0)
+    await delay(pause)
+    await rig.chip.write(0, isa.sys_address("RUN"), 1)
+    # What came while nobody looked is lost, and the unit says so. From the start on there is no error.
+    await rig.chip.write(0, ERR2, 0xFFFF)
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(ours=(False, True), rate=(1_000_000, 500_000), part=range(3))
+async def restarts(dut, ours, rate, part):
+    """The host stops the thread in any bit of a frame, and starts it again. Nothing of that frame is left, and the chip sends and
+    receives the next one. The line unit alone can spoil the frame of the others: its eFPGA starts the error flags."""
+    async with Rig(dut, nodes=2, rate=rate) as rig:
+        node, other = rig.nodes
+        rig.chip.spawn(other.receive())
+        for at in range(part, 100, 3):
+            first, second = Frame(0x100 + at, bytes((at, 0xA5, 0))), Frame(0x300 + at, bytes((at, 0x5A)), extended=True)
+            other.received.clear()
+            if ours:
+                await rig.give(first)
+            else:
+                theirs = rig.chip.spawn(node.attempt(first))
+            await delay((1 + at * 0.8) * rig.bit)
+            await restart(rig, 1 + at % 4 * 5 * rig.bit)
+            if ours:
+                await rig.sent(2000)
+                assert same(other.received[-1], first), (at, other.received)
+            else:
+                await theirs
+            await rig.idle(30)
+            rig.chip.report.violations.clear()
+            assert await node.attempt(second) == "sent", (at, node.errors)
+            await delay(4 * rig.bit)
+            got = await rig.taken()
+            if got and not ours and at > 60 and same(got[0], first):
+                got = got[1:]                                   # it was complete before the stop
+            assert len(got) == 1 and same(got[0], second), (at, got)
+            assert (await rig.host("status"))[:4] == ("active", 0, 0, 0), (at, await rig.host("status"))
+            rig.chip.report.clean()
+            await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 500_000), part=range(3))
+async def joins(dut, rate, part):
+    """After a start the chip takes part when the bus was free for a time. A frame of the others can start in any moment around that:
+    it is received or not, but never disturbed."""
+    async with Rig(dut, nodes=2, rate=rate) as rig:
+        node, other = rig.nodes
+        rig.chip.spawn(other.receive())
+        for step in range(part, 24, 3):
+            for at in (5, 17, 33):
+                first, second = Frame(0x200 + at, b"\x01"), Frame(0x300 + step, bytes((at, 0x5A)), extended=True)
+                theirs = rig.chip.spawn(node.attempt(first))
+                await delay(at * rig.bit)
+                await restart(rig)
+                await theirs
+                rig.chip.report.violations.clear()
+                await delay((10 + step / 4) * rig.bit)          # and the 11 recessive bits at the end of the first one
+                assert await node.attempt(second) == "sent", (step, at, node.errors)
+                await delay(4 * rig.bit)
+                got = await rig.taken()
+                assert all(same(frame, second) for frame in got) and (got or step < 18), (step, at, got)
+                assert (await rig.host("status"))[:4] == ("active", 0, 0, 0), (step, at, await rig.host("status"))
+                rig.chip.report.clean()
+                await rig.healthy()
+
+
 @cocotb.test(**MODEL_ONLY)
 async def unread_frames(dut):
     """With the ring full the frames are acknowledged but dropped, and the host can see how many."""

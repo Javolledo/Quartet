@@ -126,7 +126,7 @@ So that no model confirms its own mistakes, the work crosses from one to another
 | Specification | Claude Opus 5.6 | Reviews by GPT-6.3 Astra, Gemini 4 Neon and Claude Mythos 5.2, and the two implementations |
 | RTL: sequencer and eFPGA | Claude Opus 5.6 | Lockstep, proof |
 | RTL: bus, registers, flags | Claude Sonnet 5.6 | Lockstep |
-| RTL, all of it, before the freeze | | Claude Mythos 5.2 |
+| RTL, all of it, before the freeze | | Claude Mythos 5.2 and GPT-6.3 Astra, each without the report of the other |
 | RTL: line unit, pins, host port | Gemini 4 Neon | Lockstep |
 | Model in C++, lockstep, test bench | GPT-6.3 Astra | The RTL, planted errors |
 | Devices: UART, LIN, I2C, 1-Wire, PS/2 | Gemini 4 Neon | Claude Opus 5.6 |

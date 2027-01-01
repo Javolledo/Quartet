@@ -70,23 +70,23 @@
 .equ STRICT, 0x10           ; tag: a dominant bit is an error
 .equ PASSIVE, 0x80          ; tag: the first bit of a flag is recessive
 
-        ld    r3, [GROUPS]
-join:   ld    r0, [C_OFF]           ; the search for a start bit begins with these 11 bits
-        st    r0, LU.CTRL
-        ld    r0, [C_LISTEN]
-        st    r0, LU.CTRL
+        ld    r4, [GROUPS]
+join:   ld    r1, [MINUS_1]         ; a flag that nobody sees: for what it does to the line unit
+        call  flag
+        teste LU.EV0 | LU.EV1       ; here and not after the 11 bits, where EV0 can be the start bit of somebody
         ld    r0, [BITS11]
         sync  r0
 quiet:  ld    r0, LU.STAT
         tsti  r0, S_DOMINANT
         bnz   join
         bndue quiet
-        djnz  r3, join
-        call  state                 ; comes back here after bus-off, until the host clears TEC
+        djnz  r4, join
+        call  count                 ; adds 0. But if the thread was stopped in a frame, that one is forgotten
 
 ; The deadline is after the second bit of the intermission. A dominant level before is an overload flag.
 gap:    st    r3, LU.TXC            ; the tags while nothing is sent
-        teste LU.EV0 | LU.RXF | LU.TXE      ; our acknowledge raised EV0, and the others can be from before bus-off
+        ld    r0, LU.RXD            ; nobody has read it if the thread was stopped, or after an acknowledge
+        teste LU.RXF | LU.TXE       ; they can be from before bus-off
         ld    r2, [P_LIST]
         ld    r0, [REQUEST]
         waite LU.EV1, to
@@ -188,7 +188,7 @@ finish: ld    r1, [C_LISTEN]        ; here, because after `send` there is no tim
         call  send
         ld    r1, [r2]
         sync  r1
-        ld    r0, LU.RXD            ; nothing old in it when the next frame starts
+        teste LU.EV0                ; our acknowledge raised it
         cmpi  osr, K_ACK
         bnz   gap
         st    r4, [REQUEST]         ; 0, after the loop of the words

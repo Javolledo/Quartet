@@ -50,7 +50,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [PS/2](examples/ps2) | Computer or keyboard | 83 kHz | 1, 0, 0 |
 | [LIN](examples/lin) | Commander or responder | 20 kbit/s, tried up to 400 as commander and 150 as responder | 1, 0, 0 |
 | [CAN](examples/can) | Controller, standard and extended frames, with arbitration, acknowledge, error counters and bus-off | 21 kbit/s to 1 Mbit/s | 1, 1, 16 |
-| [10BASE-T](examples/eth10) | Ethernet port, with link pulses and CRC | 10 Mbit/s. Short frames without a pause: 90 % of the line received, 69 % sent | 1, 1, 7 |
+| [10BASE-T](examples/eth10) | Ethernet port, with link pulses and CRC | 10 Mbit/s. Short frames without a pause: 90 % of the line received, 69 % sent | 1, 1, 15 |
 
 The chip has 8 threads and 4 line units. [Six protocols at once](examples/board) use them all.
 
