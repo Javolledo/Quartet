@@ -6,6 +6,8 @@ them. Words of the page as in examples/uart.
 """
 from math import ceil, floor
 
+from spare import STEP
+
 GOOD, TX_HEAD, TX_TAIL, RX_HEAD, RX_TAIL, LOST = 5, 0, 1, 2, 3, 4
 RING = 128                              # first word of the ring, and how many it has
 SLOW, FAST = 1 / (0.975 * 0.9998), 1 / (1.023 * 1.0002)     # length of a bit of the other end, V.14, and both crystals
@@ -78,20 +80,17 @@ def receiver(clocks):
 
 
 def transmitter(clocks):
-    """Case 1. One thread, one bit every `clocks`, a multiple of 4. No gap between two bytes if the host is in time.
-
-    osr has the frame that is on the wire, r5 how many were taken. A word of the ring: start bit, data, stop bit."""
+    """Case 1. One thread, one bit every `clocks`, a multiple of 4 from 8 on. No gap between two bytes of those that the host has given
+    together. osr has the frame that is on the wire, r5 how many were taken, r4 how many of them are left. A word of the ring: start
+    bit, data, stop bit."""
     step = clocks // 4
-    fixed = {bit * step: "out TX" for bit in range(9)}
-    fixed[9 * step] = "hi TX                   ; the stop bit"
-    work = ["ld r4, [TX_HEAD]", "cmp r5, r4", "bz last", "own r2, r5", "or r2, r3", "addi r5, 1", "st r5, [TX_TAIL]"]
-    lines = weave({**fixed, 9 * step - 1: "ld osr, [r2]", 10 * step - 1: "jmp loop"}, work, 10 * step)
-    after = lines.index("bz last") + 1
-    last = [fixed.get(slot, "nop") for slot in range(after, 10 * step - 1)]
+    fixed = {bit * step: "out TX" for bit in range(9)} | {9 * step: "hi TX                   ; the stop bit"}
+    take = ["own r2, r5", "or r2, r3", "addi r5, 1", "st r5, [TX_TAIL]"]
+    more = weave({**fixed, 9 * step - 1: "ld osr, [r2]", 10 * step - 1: "djnz r4, more"}, take, 10 * step)
     return "\n".join([
         ".pin TX, uio0", ".equ TX_HEAD, 0", ".equ TX_TAIL, 1", "hi TX", f"ldi r3, {RING}", "ld r5, [TX_TAIL]",
-        "idle: ld r4, [TX_HEAD]", "cmp r5, r4", "bz idle", "own r2, r5", "or r2, r3", "addi r5, 1", "st r5, [TX_TAIL]",
-        "ld osr, [r2]", "loop:", *lines, "last:", *last, "jmp idle"])
+        "idle: ld r4, [TX_HEAD]", "sub r4, r5", "bz idle", *take[:2], "ld osr, [r2]", *take[2:], "djnz r4, more", "jmp last",
+        "more:", *more, "last:", *weave({**fixed, 10 * step - 1: "jmp idle"}, [], 10 * step)])
 
 
 def wires(clocks):
@@ -130,17 +129,28 @@ def settings(clocks, bits=9):
     return clocks, max(place + clocks - 10, 0), place <= highest
 
 
-def wires_transmitter():
+def wires_transmitter(clocks):
     """Case 2, with the eFPGA as wires. The words of the ring are the opposite of the frame, so that the unit idles high.
 
-    Fast, because a byte costs five instructions: a frame of ten bits of two clocks. The thread takes all that the host has put in
-    the ring up to now, or up to its end, and only then looks at TX_HEAD again and moves TX_TAIL. There the line rests some bits."""
+    The thread takes all that the host has put in the ring up to now, or up to its end, and only then looks at TX_HEAD again and moves
+    TX_TAIL. There the line rests some bits. From 2 clocks for a bit on, a loop of five instructions for each byte is enough. At 1
+    clock a byte has two and a half: two to move it, and one left in every two bytes. So there is no loop, but a line for each byte of
+    the ring, without a look at the unit: what it writes comes at the pace at which the unit sends, and waits in its buffer."""
+    take = [".equ TX_HEAD, 0", ".equ TX_TAIL, 1", f"ldi r3, {RING}", "ld r5, [TX_TAIL]",
+            "poll: ld r4, [TX_HEAD]", "sub r4, r5", "bz poll", "own r2, r5", "or r2, r3",
+            "li r1, 256", "sub r1, r2               ; up to the end of the ring", "cmp r4, r1", "bn fits", "mov r4, r1", "fits: add r5, r4"]
+    if clocks > 1:
+        return "\n".join([*take, "next: ld r1, [r2]", "st r1, LU.TXD", "addi r2, 1", "waite LU.TXE", "djnz r4, next",
+                          "st r5, [TX_TAIL]", "jmp poll"])
+    pairs = []                                              # of 128 words, and it jumps to where there are as many left as it has
+    for k in range(0, 128, 2):
+        base, at = ("r2", k) if k < 64 else ("r4", k - 64)
+        pairs += [f"ld r1, [{base}+{at}]", "st r1, LU.TXD", f"ld r1, [{base}+{at + 1}]", "st r1, LU.TXD", "nop" if k < 126 else "bz done"]
     return "\n".join([
-        ".equ TX_HEAD, 0", ".equ TX_TAIL, 1", f"ldi r3, {RING}", "ld r5, [TX_TAIL]",
-        "poll: ld r4, [TX_HEAD]", "sub r4, r5", "bz poll", "own r2, r5", "or r2, r3",
-        "mov r0, r3", "mov r1, r5", "andi r1, 127", "sub r0, r1               ; up to the end of the ring", "cmp r4, r0", "bn fits", "mov r4, r0",
-        "fits: add r5, r4", "next: ld r1, [r2]", "st r1, LU.TXD", "addi r2, 1", "waite LU.TXE", "djnz r4, next",
-        "st r5, [TX_TAIL]", "jmp poll"])
+        *take, "mov r6, r4", "shr r1, r4               ; pairs", "shl r4, r1", "add r2, r4", "mov r3, r2               ; the word after them",
+        "addi r2, -128", "li r0, last", "sub r0, r1", "shl r1, r4", "sub r0, r1               ; five instructions for each pair",
+        "mov r4, r2", "addi r4, 64", "tsti r6, 1               ; one word more", "jr r0",
+        *pairs, "last: ld r1, [r3]", "st r1, LU.TXD", "done: st r5, [TX_TAIL]", f"ldi r3, {RING}", "li r0, poll", "jr r0"])
 
 
 def logic():
@@ -157,3 +167,9 @@ def logic():
     return "\n".join([NAMES, f"ldi r3, {RING}", "ldi r5, 0", "own r2, r5", "or r2, r3", "loop:", *lines,
                       "full:", *ROOM[:2], "sub r1, r5", "cmpi r1, 8", "bnn loop", "teste LU.RXF", "bz full", "ld r1, LU.RXD",
                       "ld r0, [LOST]", "addi r0, 1", "st r0, [LOST]", "jmp full"])
+
+
+def example_with_work(source, steps):
+    """examples/uart/uart.s for the measure of its free time: in each turn it looks at both directions, and then works."""
+    assert source.count("loop:   teste") == 1
+    return source.replace("loop:   teste", "\n".join(["loop:", *[line.format("r1") for line in STEP] * steps, "teste"]))

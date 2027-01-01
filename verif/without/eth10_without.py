@@ -4,48 +4,30 @@ of the frame with its CRC. A bit changes in its middle: its second half has its 
 from math import ceil
 
 from quartet import isa
-from uart_without import RING, RX_HEAD, weave
+from uart_without import RING, RX_HEAD
 
 FRAMES, END = 6, 7                      # words of the page: how many frames, and RX_HEAD at the end of the last one
-OFF = 210e-6                            # both clocks, 100 ppm each
 NAMES = f".pin RX, ui3\n.equ RX_HEAD, {RX_HEAD}\n.equ FRAMES, {FRAMES}\n.equ END, {END}"
 PUBLISH = ["addi r5, 1", "st r5, [RX_HEAD]", "own r2, r5", "or r2, r3"]
 CLOSE = ["st r5, [END]", "ld r1, [FRAMES]", "addi r1, 1", "st r1, [FRAMES]"]
 
 
-def schedule(clocks):
-    """Case 1: for each of the 15 bits after an edge in the middle of a bit, the instruction that looks at it, then the one that
-    looks at the first half of the 16th, and the margin in clocks that is left for the jitter of 8 ns at both edges."""
-    def place(first, last):                                 # the one in the middle, where 4n to 4n + 4 fits best
-        slot = round((first + last - 4) / 8)
-        return slot, min(4 * slot - first, last - 4 * slot - 4)
-    looks = [place(k * clocks, (k + .5) * clocks) for k in range(1, 16)]
-    before = ceil((15.5 * clocks + .48) / 4)
-    margin = min([m for _, m in looks] + [4 * before - 15.5 * clocks, 16 * clocks - 4 * before - 8, clocks / 2 - 8])
-    return [slot for slot, _ in looks], before, margin - 16 * clocks * OFF
-
-
 def thread(clocks):
-    """Case 1. Once in 16 bits the thread looks at the first half of a bit, which tells the direction of the edge in its middle,
-    and waits for that edge. The start pattern ends with two ones: the only time in it that the wire is high for half a bit."""
-    at, before, _ = schedule(clocks)
-    deadline = ceil(16 * clocks + 12 - 4 * (before - 1))
-    fixed = {slot: "in RX" for slot in at}
-    fixed |= {before - 1: "sync r4", before: "tstp RX, 1", before + 1: "bz rise"}
-    store = ["st isr, [r2]", *PUBLISH]
-    free = [slot for slot in range(at[0] + 1, before - 1) if slot not in fixed]
-    main = dict(fixed) | {3: "bz end"} | dict(zip(free, store))
-    if free[0] > at[1]:
-        raise ValueError("no time to store a word between two bits")
-    first = {slot: line for slot, line in fixed.items() if slot != at[0]}
-    fall = ["waitp RX, 0, to", "in RX", "jmp body"]
-    return "\n".join([
-        NAMES, f"ldi r3, {RING}", f"ldi r4, {deadline}", "ld r5, [RX_HEAD]", "own r2, r5", "or r2, r3",
-        "hunt: waitp RX, 0", "waitp RX, 1             ; the middle of a one", "nop", "nop", "tstp RX, 1", "bz start", "jmp hunt",
-        "start:", *weave(first, [], before + 2)[5:], *fall,
-        "body:", *weave(main, [], before + 2)[3:],
-        *fall, "rise: waitp RX, 1, to", "in RX", "jmp body",
-        "end: in RX", "st isr, [r2]", *PUBLISH, *CLOSE, "jmp hunt"])
+    """Case 1, for 18.01 clocks. Every second bit the thread waits for the edge in its middle, and then has nine instructions, 36
+    clocks: the 5th looks at the bit in between, the 7th at the first half of the next one, which tells the direction of its edge, the
+    8th jumps to the wait for that edge. There are eight copies of it, so that each word has room for its store. The start pattern
+    ends with two ones: the only time in it that the wire is high for half a bit."""
+    lines = [NAMES, f"ldi r3, {RING}", f"ldi r4, {ceil(2 * clocks - 4)}", "ld r5, [RX_HEAD]", "own r2, r5", "or r2, r3",
+             "hunt: waitp RX, 0", "waitp RX, 1             ; the middle of a one", "nop", "nop", "tstp RX, 1", "bz start", "jmp hunt",
+             "start: addi r5, -1              ; the first copy publishes a word that there is not", "sync r4", "tstp RX, 1", "bz rise1"]
+    fall, rise = (lambda k, level=level: [f"waitp RX, {level}, to", "in RX", f"jmp body{k}"] for level in (0, 1))
+    for k in (1, 2, 3, 4, 5, 6, 7, 0):
+        lines += [*fall(k), f"body{k}: " + (["bz end"] + PUBLISH + ["nop"] * 3)[k], "sync r4", "in RX", "nop" if k else "st isr, [r2]",
+                  "tstp RX, 1", f"bz rise{(k + 1) % 8}"]
+    lines += fall(1)                                        # after the last copy comes the first one
+    for k in range(8):
+        lines += [f"rise{k}:", *rise(k)]
+    return "\n".join([*lines, "end: in RX", "st isr, [r2]", *PUBLISH, *CLOSE, "jmp hunt"])
 
 
 # Case 2 at 10 Mbit/s: six clocks for a bit, and one line unit with the eFPGA as wires (eth10_wires.v). So it has no CRC: the CRC

@@ -11,6 +11,7 @@ where a shift puts it in the flag `n` and the next shift drops it. With `unit` t
 wires (can_wires.v): the thread gives it the bits in pieces.
 """
 from quartet import isa
+from spare import STEP, loop
 
 PHASE, HEAD, REQUEST, SENT, FLAGS = range(5)    # words of the page
 TAB, LIST, SLOTS, SLOT = 16, 96, 128, 16        # a slot: 16 first bits, 16 more if extended, control, 8 bytes at the right
@@ -18,8 +19,9 @@ POLY = 0x8000 | 0x4599                          # of CAN, and bit 15 to clear th
 NAMES = ".pin BUS, uio0\n" + "\n".join(f".equ {name}, {globals()[name]}" for name in ("PHASE", "HEAD", "REQUEST", "SENT", "FLAGS"))
 
 
-def program(clocks, sample=None, unit=False):
-    """`clocks`: of a bit, a multiple of 4. `sample`: clocks from the start of a bit to the place where the thread looks."""
+def program(clocks, sample=None, unit=False, work=0):
+    """`clocks`: of a bit, a multiple of 4. `sample`: clocks from the start of a bit to the place where the thread looks. `work`: steps
+    of spare.py while nobody sends."""
     sample = sample or clocks // 2
     lines = []
     add = lambda *more: lines.extend(more)                                                  # noqa: E731
@@ -60,10 +62,18 @@ def program(clocks, sample=None, unit=False):
     add("crc_error: waitt r3", "waitt r3", "nop", "tail_error: nop", "nop", "mark:", *["nop"] * max(0, (clocks - sample) // 4 - 6), "lo BUS",
         *rest(6, "flag"), "jmp hold", *rest(5, "extend"),
         "hold: waitt r3", "z BUS", "ld r0, [FLAGS]", "addi r0, 1", "st r0, [FLAGS]", "jmp bad")
-    # Nothing on the bus. It looks at the bus in two of six instructions, and for a request of the host in the others.
-    add("idle:", f"li r5, {clocks + sample - 12}", *([] if unit else [f"li osr, {POLY}"]))
-    add("look: tstp BUS, 0", "bnz start", "ld r0, [REQUEST]", "tstp BUS, 0", "bnz start", "djnz r0, look", "jmp send")
-    add("start: sync r5", "ldi r1, 0", *(["st r1, LU.CRCL"] if unit else []), *then("first"), "ldi r4, 16", "jmp D1")
+    # Nothing on the bus. It looks for a start bit, and for a request of the host.
+    if unit:                                                # EV0 and CAP have the time of the last edge, so it may look later
+        add("idle:", f"li r5, {clocks + sample - 12}", "teste LU.EV0", "tstp BUS, 0", "bnz start")
+        add("look:", *["teste LU.EV0", "bnz start", *[line.format("r0") for line in STEP] * 3] * bool(work))
+        add("teste LU.EV0", "bnz start", "ld r0, [REQUEST]", "djnz r0, look", "jmp send")
+        add("start: ld r0, LU.CAP", "add r0, r5", "addi r0, 4", "at r0", "ldi r1, 0", "st r1, LU.CRCL")
+    else:
+        add("idle:", f"li r5, {clocks + sample - 12}", f"li osr, {POLY}")
+        add("look:", *["tstp BUS, 0", "bnz start", *[line.format("r0") for line in STEP]] * work)
+        add("tstp BUS, 0", "bnz start", "ld r0, [REQUEST]", "tstp BUS, 0", "bnz start", "djnz r0, look", "jmp send")
+        add("start: sync r5", "ldi r1, 0")
+    add(*then("first"), "ldi r4, 16", "jmp D1L")
     add("bad: li r4, " + str(11 * clocks), "quiet: sync r4", "waitp BUS, 0, to", "bz idle", "waitp BUS, 1", "jmp quiet")
 
     late = clocks * 6 // 10 // 4 * 4                        # where it looks at a bit of its own
@@ -80,7 +90,7 @@ def program(clocks, sample=None, unit=False):
 
     def count(bit, after):
         """One more bit of the frame: the CRC and the end of the field. Then to the state `after`."""
-        late = after + "L" if after[0] == "R" else after    # after a field the edge may have passed already
+        late = after + "L"                                  # after a field the edge may have passed already
         end = [f"djnz r4, {after}", f"jal r0, field", f"jmp {late}"]
         if unit:
             return end
@@ -92,7 +102,7 @@ def program(clocks, sample=None, unit=False):
         if run == 2:                                        # in the middle, because a jump reaches 256 words
             add("field:", *go, "fault: jmp mark")
         if run < 5:
-            add(f"D{run}: waitt r3", "in BUS, msb", "tsti isr, 1", f"bnz D{run}_one")
+            add(f"D{run}:", f"D{run}L: waitt r3", "in BUS, msb", "tsti isr, 1", f"bnz D{run}_one")
             add(*count(0, f"D{run + 1}"))
             add(f"D{run}_one:")
             add(*count(1, "R1"))
@@ -102,7 +112,7 @@ def program(clocks, sample=None, unit=False):
             add(f"R{run}_one: waitt r3", "in BUS, msb")
             add(*count(1, f"R{run + 1}"))
         else:                                               # a stuff bit has to come
-            add("D5: waitt r3", "tstp BUS, 1", "bnz R1", "jmp fault")
+            add("D5:", "D5L: waitt r3", "tstp BUS, 1", "bnz R1", "jmp fault")
             add("R5L: tstp BUS, 0", "bz R5", "waitt r3", "jmp D1", "R5: waitp BUS, 0, to", "bz R5_bad", "sync r5", "jmp D1", "R5_bad: nop", "jmp fault")
     return "\n".join(lines)
 
@@ -117,9 +127,9 @@ def table(assembled):
 
 
 def line_unit(board, folder):
-    """Only its transmitter works: each clock one bit goes to the CRC."""
-    board.line_unit(0, fabric=folder / "can_wires.v", ctrl=isa.CTRL_TXEN | isa.CTRL_MSB | isa.CTRL_FABEN, div=1, mid=0, psel=0xFFFF,
-                    poly=0x8B320000, seed=0)
+    """Only its transmitter works: each clock one bit goes to the CRC. EV0: the bus became dominant."""
+    board.line_unit(0, fabric=folder / "can_wires.v", ctrl=isa.CTRL_TXEN | isa.CTRL_MSB | isa.CTRL_FABEN, div=1, mid=0,
+                    psel=0xFFF0 | isa.READ_PINS.index("uio0"), poly=0x8B320000, seed=0)
 
 
 def unpack(words):
@@ -140,3 +150,37 @@ def pack(bits):
         part = bits[at:at + 16]
         words += [len(part), int("".join(map(str, part)).ljust(16, "0"), 2)]
     return [*words, 0, 0]
+
+
+def example_with_work(source, between=2, steps=3, bit=60):
+    """examples/can/can.s with work in it, for the measure of its free time. In a word the next one cannot be complete before some bits,
+    but there can be an error in each of them, and its flag has to follow within the bit. So until then the thread only looks for
+    errors, with `between` instructions of work from one look to the next."""
+    def early(name, bits, spent, then, error="error"):
+        """`spent`: instructions from the last word to here."""
+        lines = loop(f"early_{name}", "teste LU.EV1", error, between, "r0", steps)
+        clocks = int(bits * bit * .985) - 4 * (spent + len(lines))
+        return [f"li r0, {clocks}", "sync r0", *lines, f"jmp {then}"]
+
+    def change(old, new):
+        nonlocal source
+        assert source.count(old) == 1, old
+        source = source.replace(old, new)
+    change("bytes:  call  word\n", "bytes:  call  word8\n")
+    change("call  word                  ; 11 bits of identifier, RTR or SRR, IDE", "call  word13")
+    change("call  resize                ; 16 bits of identifier", "call  resize16")
+    change("call  resize                ; 2 bits of identifier, RTR, r1, r0, DLC", "call  resize9")
+    change("        waite LU.RXF | LU.EV1\n", "\n".join([*early("crc", 15, 14, "crc_end"), "crc_end: waite LU.RXF | LU.EV1", ""]))
+    alone = ["or osr, osr", "bn word"]                      # in the arbitration of our frame there is more to do
+    change("        call  count                 ; adds 0.", "        call  near_count            ; adds 0.")
+    change("bnz   join\n", "bnz near_join\n")
+    change("bnz   overload\n", "bnz near_overload\n")
+    change("settled: jr   r1\n", "\n".join([              # here, because a jump reaches 256 words
+        "settled: jr r1", "near_count: jmp count", "near_overload: jmp overload", "near_join: jmp join",
+        "word8:", *early("8", 8, 14, "word"),
+        "word13:", *alone, *early("13", 10, 20, "word"),
+        "resize16: st r0, LU.CTRL", *alone, *early("16", 16, 14, "word"),
+        "resize9: st r0, LU.CTRL", *alone, *early("9", 9, 14, "word"), ""]))
+    change("        jal   r1, settle\n        ld    r0, [REQUEST]\n; From", "\n".join([    # nobody sends. A frame has 13 bits for us to come
+        "jal r1, settle", *[line.format("r0") for line in STEP] * 8, "ld r0, [REQUEST]", "; From"]))
+    return source

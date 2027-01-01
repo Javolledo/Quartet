@@ -132,7 +132,7 @@ def known(mode):
     """For SCK from 3.5 to 3.7 MHz only, with equal halves. The program above waits for both edges of each bit. This one waits for the
     rising edge, and MISO changes two instructions later: by then SCK is low, but not yet high again. So a bit costs four
     instructions, which are the 16 clocks of a bit, and A0 is read without a wait, four instructions after A1. Nor is there time to
-    wait for the select: the thread looks at it after the first edge of SCK. Inside a transfer SCK may stop for 1.3 us.
+    wait for the select: the thread looks at it after the first edge of SCK. Inside a transfer SCK may stop for 1.1 us.
 
     The names, the order of the bits and the store of the byte before are those of `program`."""
     order, other, step = {"odd": "", "even": ", msb"}, {"odd": "even", "even": "odd"}, ["addi r1, 1", "andi r1, 31"]

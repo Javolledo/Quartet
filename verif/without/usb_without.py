@@ -5,6 +5,7 @@ computer (class Computer): until it has an answer, the thread says NAK, as the s
 The place in the program says the level of the line and how many ones came last. An edge puts the time of the samples right.
 Not in case 1: the CRC16 of the data of the other side. With `unit` the line unit makes it, with its eFPGA as wires (can_wires.v).
 """
+import re
 import struct
 
 from quartet import isa
@@ -39,28 +40,28 @@ def program(clocks=40, unit=False):
             add("eop_near: jmp eop", "junk_near: jmp junk")
 
     add("reset: ld r6, [TOK_ZERO]", "st r6, [TOK0]", "ldi r6, 0", "st r6, [TOK1]", "st r6, [READY0]", "st r6, [READY1]", "st r6, [FULL]",
-        "ld r6, [RESETS]", "addi r6, 1", "st r6, [RESETS]", "waitp DM, 1")
+        "ld r6, [RESETS]", "addi r6, 1", "st r6, [RESETS]", "high: waitp DM, 1")
     add("listen: ldi r1, IN_BUF", "data_next: ldi r7, 15", *(["ldi r2, 0", "st r2, LU.CRCL"] if unit else []), "waitp DM, 0", "sync r0", "jmp K0")
 
     # ---- the end of a packet: the bytes are in the words from r1 & 0x60 on, as in examples/usb
     add("eop: li r4, " + str(round(turn * clocks)), "sync r4", "mov r4, r1", "andi r4, 0x60", "andi r1, 31",
         "ld r2, [r4]", "swap r2, r2", "andi r2, 0xFF           ; PID", "waitp DM, 1, to", "bz reset", "cmpi r1, 0", "bz listen               ; a keep-alive",
-        "tsti r2, 2", "bnz other")
-    add("ld r6, [r4+2]", "ldi r7, 0", "st r7, [OPEN]", "ld r7, [TOK0]", "cmp r6, r7", "bz ep0", "ld r7, [TOK1]", "cmp r6, r7", "bnz listen",
+        "ld r6, [OPEN]", "ldi r7, 0", "st r7, [OPEN]", "tsti r2, 2", "bnz other")
+    add("ld r6, [r4+2]", "ld r7, [TOK0]", "cmp r6, r7", "bz ep0", "ld r7, [TOK1]", "cmp r6, r7", "bnz listen",
         "cmpi r2, IN", "bnz listen", "ld r6, [READY1]", "ldi r1, TX1", "ldi r4, 2", "jmp answer")
     add("ep0: cmpi r2, IN", "bz in0", "st r2, [OPEN]", "cmpi r2, SETUP", "bz own_buffer", "ld r6, [FULL]", "or r6, r6", "bnz listen",
         "own_buffer: ldi r1, OUT_BUF", "jmp data_next")
-    add("in0: ld r6, [READY0]", "ldi r1, TX0", "ldi r4, 1", "answer: or r6, r6", "bz nak", "st r4, [OPEN]", "jal r4, send", "jmp listen")
-    add("other: ld r6, [OPEN]", "ldi r7, 0", "st r7, [OPEN]", "cmpi r2, ACK", "bnz data", "cmpi r6, 2", "bz ack1", "cmpi r6, 1", "bnz listen",
+    add("in0: ld r6, [READY0]", "ldi r1, TX0", "ldi r4, 1", "answer: or r6, r6", "bz nak", "st r4, [OPEN]", "jmp reply")
+    add("other: cmpi r2, ACK", "bnz data", "cmpi r6, 2", "bz ack1", "cmpi r6, 1", "bnz listen",
         "st r7, [READY0]", "jmp listen", "ack1: st r7, [READY1]", "jmp listen")
     add("data: cmpi r6, SETUP", "bz check", "cmpi r6, OUT", "bnz listen", "ld r7, [FULL]", "or r7, r7", "bnz nak", "check: st r1, [COUNT]")
     if unit:
         add("add r4, r1", "addi r4, -1", "ld r7, [r4]", "swap r7, r7", "st r7, LU.TXD          ; the last byte", "tsti r2, 0x80",
             "bnz kind", "addi r1, 10             ; DATA1", "kind: ld r7, [r1+GOOD]", "ld r4, LU.CRCH", "cmp r4, r7", "bnz wrong")
     add("st r6, [FULL]", "cmpi r6, SETUP", "bnz ack", "ldi r7, 0", "st r7, [READY0]",
-        "ack: ldi r1, ACKS", "jal r4, send", "jmp listen", "nak: ldi r1, NAKS", "jal r4, send", "jmp listen")
+        "jmp ack", "nak: ldi r1, NAKS", "jmp reply", "ack: ldi r1, ACKS", "reply: jal r4, send", "jmp listen")
     add("wrong: ld r7, [BAD]", "addi r7, 1", "st r7, [BAD]", "jmp listen")
-    add("junk: waitp DP, 0           ; seven ones, or no zero after six: wait for the end", "tstp DM, 1", "bnz junk", "waitp DM, 1", "jmp listen")
+    add("junk: waitp DP, 0           ; seven ones, or no zero after six: wait for the end", "tstp DM, 1", "bnz junk", "jmp high")
 
     # ---- send the list at r1, pairs of a number of bits plus one and the bits, and go back to r4. r6 bits left, r7 bits. The first bit
     # of SYNC is a zero. At the end of a word there is no time to shift the old one, so the shift is in the other way.
@@ -187,3 +188,16 @@ class Computer:
             pass
         await self.put(TX1, READY1, packet(DATA[self.toggle], data))
         self.toggle ^= 1
+
+
+def example_with_work(source):
+    """examples/usb/usb.s for the measure of its free time: the wait for the first byte of a packet is a place of its own. Nobody needs the
+    CRC right after that byte, and the next one comes 80 instructions later, so the thread may see it late."""
+    wait = "byte:   waite LU.RXF | LU.EV0, get\n"
+    first = ["first: waite LU.RXF | LU.EV0, get", "tsti r7, 2              ; RXF", "bz got", "ld r0, LU.RXD", "swap r0, r0", "st r0, [r1]",
+             "addi r1, 1", "tsti r7, F_EV0          ; a packet of one byte is over already", "bnz eop", wait + "got:", ""]
+    parts = re.split("(?=; ---- a request)|(?=^set_address:)", source, flags=re.M)
+    assert len(parts) == 3 and parts[0].count(wait) == 1 and parts[0].endswith("jmp   listen\n\n")
+    front, requests, orders = parts                         # the table has 8 bits for the address of an order, so they go before
+    back = front.rindex("jmp ")
+    return (front[:back] + "back: " + front[back:]).replace(wait, "\n".join(first)) + orders + re.sub(r"\blisten\b", "back", requests)
