@@ -34,6 +34,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | Protocol | The chip is | Speed | Threads, line units, LUTs |
 |---|---|---|---|
 | [UART](examples/uart) | Both directions at once. 7 or 8 bits, parity, 1 or 2 stop bits | 7,400 baud to 5 Mbaud. Both directions without a pause: 2 Mbaud | 1, 1, 10 |
+| [UART messages](examples/uart_messages) | The same, and it cuts whole messages: start bytes, end bytes, fixed length, a length field or a silence, alone or together. Modbus RTU ready to use | 7,330 baud to 1.25 Mbaud with any rule | 1, 1, 10 |
 | [SPI](examples/spi) | Controller, modes 0 to 3, words of 8 to 32 bits. Reads and programs a flash memory | 30 MHz | 1, 1, 6 |
 | [SPI](examples/spi_target) | A sensor with 64 registers | 3 MHz | 2, 1, 11 |
 | [SPI](examples/spi_flash) | The boot flash of a microcontroller, 1,984 bytes | 1.7 MHz, fast read 5.6 MHz | 1, 1, 14 |
