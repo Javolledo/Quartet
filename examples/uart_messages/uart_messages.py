@@ -7,11 +7,12 @@ message, which ends with the first that happens:
     end       b"" or 1 to 4 bytes
     length    None, a number of bytes, or a field: dict(at=2, size=1, order="big", add=3). at counts from the first
               byte of the message, size is 1 or 2, and the length of the message is the field plus add.
-    timeout   None, or bit times of silence after a stop bit
+    timeout   None, or bit times of silence after a stop bit. At high rates it has a smallest value, see bank()
     maximum   bytes
 
 and crc (the last two bytes are the CRC of Modbus) and gap (bit times of silence after a message that is sent).
 """
+import math
 from collections import namedtuple
 from pathlib import Path
 
@@ -24,9 +25,16 @@ FABRIC = HERE.parent / "uart" / "uart.v"
 LINE = dict(baud=115_200, data_bits=8, parity="none", stop_bits=1)
 RULES = dict(start=b"", end=b"", length=None, timeout=None, maximum=256, crc=False, gap=0)
 
-# Presets. Modbus: a sender leaves 38.5 bit times or more between frames and 16.5 at most inside one, and the limit is
-# between the two. Above 19,200 baud the standard asks for 1.75 ms: timeout=0.0015 * baud.
-MODBUS_RTU = dict(parity="even", timeout=33, crc=True, gap=38.5, maximum=256)
+# Presets.
+def modbus_rtu(baud=19_200, parity="even"):
+    """Modbus RTU, serial line specification V1.02. A character has 11 bits. A frame ends after more than 1.5
+    characters of silence, so one with such a silence inside comes as two messages with bad_crc. A sender leaves
+    3.5 characters between frames. Above 19,200 baud both are times: 750 us and 1.75 ms."""
+    times = (750e-6, 1.75e-3) if baud > 19_200 else (16.5 / baud, 38.5 / baud)
+    return dict(baud=baud, parity=parity, stop_bits=2 if parity == "none" else 1, timeout=times[0] * baud,
+                gap=times[1] * baud, crc=True, maximum=256)
+
+
 TEXT_LINES = dict(end=b"\r\n", maximum=256)
 FIXED_LENGTH = dict(length=8)
 # AA 55, one byte with the count of the data, the data, CR LF. CR LF inside the data ends the message, too.
@@ -49,7 +57,9 @@ B_LOW, B_HIGH = 24, 40
 
 TICK = 512
 # Clocks from a received byte to the look at the line, less FIRST and the ticks: the instructions in between.
-OVERHEAD = 45
+OVERHEAD = 49
+# Fewest clocks from a byte to the look: before that, the thread may still be working on the byte and look late.
+QUIET_MIN = 300
 REASONS = {1: "end", 2: "length", 3: "timeout", 4: "maximum"}
 PARITY, FRAMING, LOST, BAD_LENGTH = 0x10, 0x20, 0x40, 0x80
 
@@ -160,7 +170,9 @@ def bank(s, hz):
     else:
         # The look has to come when a byte that started in time shows in STAT: 1.5 bits after its start edge.
         clocks = round(s["timeout"] * hz / s["baud"]) + (s["stop_bits"] + 1) * line.bit - OVERHEAD
-        clocks = max(clocks, 4)
+        if clocks < QUIET_MIN:
+            least = math.ceil(10 * (QUIET_MIN + OVERHEAD - (s["stop_bits"] + 1) * line.bit) / line.bit) / 10
+            raise ValueError("at this rate the timeout is %.1f bit times or more" % least)
         ticks = (clocks - 1) // TICK
         if ticks > 0xFFFF:
             raise ValueError("the timeout is too long")
@@ -217,6 +229,7 @@ class Messages:
         self.settings = port.settings                       # configure() changes them for every user of the port
         self.taken, self.words = self._get(MSG_TAIL, 2)
         self.pending = []                                   # taken by configure(), not yet given
+        self.asked = None                                   # (bank, settings) that the thread has not taken yet
 
     def _get(self, index, count=None):
         values = self.link.read(self.port.cluster, self.page + index, count or 1)
@@ -241,6 +254,8 @@ class Messages:
     def send(self, message):
         """Sends the bytes of one message without a gap, and the silence of `gap` after it. Returns when the chip has
         them, not when they are on the wire: see flush()."""
+        if self.asked:
+            self.pending += self._take(self._get(MSG_HEAD))  # the thread may have taken the new rules
         s = self.settings
         data = bytes(message)
         if s["crc"]:
@@ -252,8 +267,9 @@ class Messages:
         line = Line(s, self.port.hz)
         words = [line.frame(byte) for byte in data]
         silence = [0xFFFF] * -int(-s["gap"] // line.bits)   # whole frames of ones: the line stays high
-        chunks = [words + silence] if len(words + silence) <= room else [words, silence]
-        for chunk in chunks:
+        if len(words) + len(silence) <= room:
+            words, silence = words + silence, []
+        for chunk in [words] + [silence[i:i + room] for i in range(0, len(silence), room)]:
             self._wait(lambda: not self._get(TX_N), "the message before does not leave: is the thread running?")
             self.link.write(self.port.cluster, address, chunk)
             self._put(TX_PTR, [address, len(chunk)])        # TX_N last: it starts the thread
@@ -285,7 +301,16 @@ class Messages:
         return result
 
     def _take(self, head):
-        """The messages from the queue of the chip up to number `head`."""
+        """The messages from the queue of the chip up to number `head`, which was read before this call."""
+        result = []
+        if self.asked and self._get(USED) == self.asked[0]:
+            result = self._cut(self._get(SWITCHED))          # what was cut by the old rules
+            self._adopt()
+            if (head - self.taken) & 0xFFFF >= 0x8000:
+                head = self.taken
+        return result + self._cut(head)
+
+    def _cut(self, head):
         result = []
         address, size = self.port.rx
         while self.taken != head:
@@ -322,27 +347,41 @@ class Messages:
     def configure(self, **settings):
         """New rules, all of them: a rule that is not given is off. The settings of the line stay unless given.
 
-        The thread takes them between two messages: one that is open ends by the old ones. A change of the line
-        needs the other end quiet, as the line unit is off while its divider is written."""
+        The thread takes them between two messages: one that is open ends by the old ones. If it does not end in
+        `patience`, TimeoutError: the change is still asked for, and receive(), send() or configure() finish it after
+        the message has ended. A change of the line needs the other end quiet until it is done."""
+        if self.asked:
+            self._follow()
         new = complete(dict({k: self.settings[k] for k in LINE}, **settings))
         words = bank(new, self.port.hz)
         address, size = self.port.rx
         if not new["maximum"] - len(new["start"]) <= size:
             raise ValueError("the ring has no room for the longest message")
+        if any(new[k] != self.settings[k] for k in LINE):
+            self.flush()
+        other = self.page * 2 + sum(BANKS) - self._get(USED)
+        self.link.write(self.port.cluster, other, words)
+        self._put(WANT, other)
+        self.asked = other, new
+        self._follow()
+
+    def _follow(self):
+        """Waits until the thread takes the bank asked for. There is no way back: the thread may be taking it."""
+        def done():
+            self.pending += self._take(self._get(MSG_HEAD))
+            return not self.asked
+        try:
+            self._wait(done, "a message is open: the rules change when it ends")
+        except TimeoutError:
+            if not done():
+                raise
+
+    def _adopt(self):
+        """The thread cuts by the new rules: the host does, too, and sets the line unit."""
+        new, self.asked = self.asked[1], None
         line = any(new[k] != self.settings[k] for k in LINE)
         if line:
             self.flush()
-        old = self._get(USED)
-        other = self.page * 2 + sum(BANKS) - old
-        self.link.write(self.port.cluster, other, words)
-        self._put(WANT, other)
-        try:
-            self._wait(lambda: self._get(USED) == other, "a message is open: the rules cannot change")
-        except TimeoutError:
-            self._put(WANT, old)
-            if self._get(USED) != other:
-                raise
-        self.pending += self._take(self._get(SWITCHED))      # what was cut by the old rules
         self.settings.update(new)
         if line:
             unit = Line(new, self.port.hz)

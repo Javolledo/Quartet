@@ -4,8 +4,9 @@
 ; Rules are in two banks of 64 words, r5 points to the one in use. The host writes the other one and then WANT: the
 ; thread takes it between two messages.
 ;
-; Silence: every byte sets the deadline. When it ends and no later byte has started, the message ends. A deadline
-; reaches 32767 clocks, so the silence is FIRST clocks and then TICKS more ticks.
+; Silence: every byte sets the deadline. When it ends and no later byte has started, the message ends, or the start
+; bytes found so far are forgotten. A deadline reaches 32767 clocks, so the silence is FIRST clocks and then TICKS
+; more ticks. A look that is due while a byte is still being worked on comes late: see QUIET_MIN in the host code.
 
 ; words of the page
 .equ WANT, 0            ; host: bank to use
@@ -304,12 +305,16 @@ quiet:  bndue after
         addi r2, -1
         st r2, [LEFT]
         jmp tick
-silent: cmpi r6, 0
-        bz tick
+silent: mov r3, r6
+        or r3, r0
+        bz tick                 ; no message open and no start on its way
         ld r3, LU.STAT
         ld r2, [r5+B_BUSY]
         and r3, r2
         bnz tick                ; a byte started in time
+        ldi r0, 0               ; the silence breaks a start, too
+        cmpi r6, 0
+        bz tick
         ldi r3, BY_TIMEOUT
         jmp finish
 tick:   ld r2, [TICK]
@@ -322,9 +327,9 @@ after:  cmpi r6, 0
         cmp r2, r5
         bz transmit
         mov r5, r2
-        st r5, [USED]
         ld r2, [MSG_HEAD]
         st r2, [SWITCHED]
+        st r5, [USED]           ; last: the host reads SWITCHED as soon as it sees this
         ldi r0, 0
 transmit:
         ld r2, [TX_N]

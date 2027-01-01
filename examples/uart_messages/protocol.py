@@ -23,7 +23,7 @@ HERE = Path(__file__).parent
 model_only = os.environ.get("CHIP", "model") != "model"
 TX, RX = "uio0", "ui3"
 HZ = 60_000_000
-LATE = 90           # clocks: a silence of the limit plus this cuts, one of the limit never does
+LATE = 120          # clocks: a silence of the limit plus this cuts up to 1 Mbaud, one of the limit never does
 LATE_SENDING = 220  # the same while the thread also sends
 
 
@@ -64,8 +64,10 @@ def cut(stream, rules, bit_ns):
 
     for byte, at_ns, parity, framing in stream:
         byte &= (1 << data_bits) - 1
-        if body is not None and timeout is not None and at_ns - last_end > timeout * bit_ns:
-            close("timeout")
+        if timeout is not None and last_end is not None and at_ns - last_end > timeout * bit_ns:
+            hunted = []                          # a silence breaks a start, too
+            if body is not None:
+                close("timeout")
         last_end = at_ns + frame_ns
         if body is None:
             if start:
@@ -198,8 +200,8 @@ def with_crc(data):
 
 
 PRESETS = {
-    "modbus": (dict(lib.MODBUS_RTU, baud=1_000_000),
-               plain(with_crc(b"\x01\x03\x00\x00\x00\x02")) + plain(with_crc(b"\x02\x06\x00\x01\x12\x34"), 40)),
+    "modbus": (lib.modbus_rtu(1_000_000),          # above 19,200 baud a frame ends after 750 us: 750 bit times
+               plain(with_crc(b"\x01\x03\x00\x00\x00\x02")) + plain(with_crc(b"\x02\x06\x00\x01\x12\x34"), 760)),
     "lines": (dict(lib.TEXT_LINES, baud=1_000_000), plain(b"one\r\ntwo\r\n\r\n")),
     "fixed": (dict(lib.FIXED_LENGTH, baud=1_000_000), plain(bytes(range(16)))),
     "framed": (dict(lib.FRAMED, baud=1_000_000),
@@ -273,7 +275,7 @@ def random_rules(rng, baud):
         at = rng.randint(first, min(first + 3, s["maximum"] - size))
         s["length"] = dict(at=at, size=size, order=rng.choice(("big", "little")), add=rng.randint(-3, at + size + 3))
     if rng.random() < 0.6:
-        s["timeout"] = rng.choice((3.5, 5, 11, 16.5, 22, 38.5))
+        s["timeout"] = rng.choice((4, 5, 11, 16.5, 22, 38.5))
     if s["data_bits"] == 8 and rng.random() < 0.25:
         s["crc"] = True
     return s
@@ -473,6 +475,85 @@ async def long_silence(dut):
         assert [m[0] for m in want] == [b"\x01\x02", b"\x03"], want
 
 
+async def one_silence(bench, data, over, trials, sending=False):
+    """Messages with one silence at a random place, just under the limit or `over` clocks above it."""
+    rng = random.Random(trials + int(over))
+    timeout, bit = bench.settings["timeout"], HZ / bench.settings["baud"]      # bit in clocks
+    for _ in range(trials):
+        at = rng.randrange(1, len(data))
+        silence = timeout + over / bit if rng.random() < 0.6 else timeout - 6 / bit
+        if sending:
+            await bench.host("send", bytes(150))
+        await delay(rng.uniform(0, 20_000))
+        await bench.compare(plain(data[:at]) + plain(data[at:], silence) + plain(data, 2 * timeout + 12))
+        if sending:
+            await bench.host("flush")
+
+
+# all the rules: the longest way through the program
+LONG_RULES = dict(parity="even", start=b"\x01\x02\x03\x04", end=b"\r\r\r\n", length=dict(at=4, size=2, add=9),
+                  maximum=40)
+LONG_MESSAGE = b"\x01\x02\x03\x04\x00\x05ab\r\r\r\n"
+
+
+@cocotb.test()
+@cocotb.parametrize(sending=[False, True])
+async def smallest_timeout(dut, sending):
+    """A timeout that the thread cannot keep is refused. At the smallest one of 1 Mbaud the limit holds."""
+    for baud, timeout in ((1_000_000, 3.5), (2_000_000, 2), (3_000_000, 11)):
+        try:
+            lib.bank(lib.complete(dict(baud=baud, timeout=timeout)), HZ)
+        except ValueError as error:
+            assert "bit times or more" in str(error), error
+        else:
+            raise AssertionError("not refused: %d baud, timeout %s" % (baud, timeout))
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=1_000_000, timeout=3.9, **LONG_RULES)
+        await bench.load()
+        await one_silence(bench, LONG_MESSAGE, (LATE_SENDING if sending else LATE) + 6, 12, sending)
+
+
+@cocotb.test(skip=model_only)
+async def silence_behind(dut):
+    """Above 1 Mbaud the thread can be behind: then a byte time more than LATE cuts."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=2_000_000, timeout=11, **LONG_RULES)
+        await bench.load()
+        await one_silence(bench, LONG_MESSAGE * 3, LATE + 11 * 30 + 6, 60)
+
+
+@cocotb.test()
+async def silence_breaks_start(dut):
+    """Start bytes with a silence over the limit between them are no start."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=1_000_000, start=b"\xAA\x55", length=3, timeout=10)
+        await bench.load()
+        want = await bench.compare([(0xAA, 0), (0x55, 50), (1, 0), (0xAA, 30), (0x55, 0), (2, 0)])
+        assert [m[0] for m in want] == [b"\xAA\x55\x02"], want
+        want = await bench.compare([(0xAA, 20), (0x55, 9), (3, 0)])          # under the limit it still is one
+        assert [m[0] for m in want] == [b"\xAA\x55\x03"], want
+
+
+@cocotb.test()
+async def modbus_times(dut):
+    """V1.02: 1.5 and 3.5 characters of 11 bits; above 19,200 baud 750 us and 1.75 ms. A frame with more than 1.5
+    characters of silence inside does not come as a good message."""
+    for baud in (1_200, 9_600, 19_200, 38_400, 115_200, 1_000_000):
+        preset = lib.modbus_rtu(baud)
+        want = (750e-6, 1.75e-3) if baud > 19_200 else (1.5 * 11 / baud, 3.5 * 11 / baud)
+        times = (preset["timeout"] / baud, preset["gap"] / baud)
+        assert all(abs(a - b) < 1e-9 for a, b in zip(times, want)), (baud, times, want)
+    assert lib.modbus_rtu(9_600, "none")["stop_bits"] == 2
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, **lib.modbus_rtu(19_200))
+        await bench.load()
+        frame = with_crc(b"\x01\x03\x00\x00\x00\x02")
+        want = await bench.compare(plain(frame[:4]) + plain(frame[4:], 18))
+        assert len(want) == 2 and all(m[5] for m in want), want
+        want = await bench.compare(plain(frame[:4]) + plain(frame[4:], 15))
+        assert [(m[0], m[5]) for m in want] == [(frame, False)], want
+
+
 # ---------------------------------------------------------------------------
 # Rates, clock errors and neighbours
 # ---------------------------------------------------------------------------
@@ -629,6 +710,68 @@ async def long_message(dut):
         assert frames[256].start_ns - frames[255].start_ns - bench.frame_ns() >= 38.5 * bench.bit_ns
 
 
+@cocotb.test()
+async def silence_in_pieces(dut):
+    """A silence that does not fit in the buffer of the message goes in pieces: nothing behind it is written."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, where=dict(rx=(0x200, 64), tx=(0x100, 32)), baud=1_000_000, maximum=32, gap=1750)
+        checker = device.UartChecker(chip.wire(TX), chip.report, bench.cfg)
+        chip.spawn(checker.run())
+        await bench.load()
+        await chip.host(lambda link: link.write(0, 0x120, [0xBEEF]))
+        for message in (b"hello", b"again"):
+            await bench.host("send", message)
+        await bench.host("flush")
+        await delay(3 * bench.frame_ns())
+        assert await chip.read(0, 0x120) == 0xBEEF
+        frames = checker.frames
+        assert bytes(f.data for f in frames) == b"helloagain", frames
+        assert frames[5].start_ns - frames[4].start_ns - bench.frame_ns() >= 1750 * bench.bit_ns
+        chip.report.clean()
+
+
+# ---------------------------------------------------------------------------
+# New rules while messages come
+# ---------------------------------------------------------------------------
+@cocotb.test(skip=model_only)          # only the model has a host without an SPI port
+async def configure_fast_host(dut):
+    """A host much faster than the thread: when it sees the new bank, what goes with it is there."""
+    rng = random.Random(3)
+    async with Chip(dut, routes(), host_hz=None) as chip:
+        bench = Bench(chip, baud=1_000_000, length=2)
+        await bench.load()
+        for i in range(12):
+            length = bench.settings["length"]
+            await bench.compare(plain(bytes(range(length))))
+            await delay(rng.uniform(0, 2_000))
+            await bench.host("configure", length=5 - length)
+            bench.settings = dict(bench.settings, length=5 - length)
+            assert await bench.host("receive") == [], i
+
+
+@cocotb.test()
+async def configure_too_early(dut):
+    """An open message that does not end in `patience`: TimeoutError, and the new rules come after it all the same,
+    for the thread and for the host."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=1_000_000, length=4)
+        await bench.load()
+        bench.line.patience = 2
+        await bench.send(plain(b"ab"))
+        for _ in range(2):                       # asked, and asked again
+            try:
+                await bench.host("configure", start=b"#", length=3)
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError("no TimeoutError with a message open")
+        await bench.send(plain(b"cd"))
+        await delay(30_000)
+        assert [m.data for m in await bench.host("receive")] == [b"abcd"]
+        bench.settings = dict(bench.settings, start=b"#", length=3)
+        await bench.compare(plain(b"#ef#gh"))
+
+
 # ---------------------------------------------------------------------------
 # Several waiting, full queue, full ring, lost bytes
 # ---------------------------------------------------------------------------
@@ -704,7 +847,7 @@ async def reconfigure(dut):
         await bench.settle()
         seen = await bench.host("receive")
         assert [m.data for m in seen] == [b"\x02one\x03", b"\x02two\x03", b"\x10\x02yes\x03"], seen
-        new = dict(lib.MODBUS_RTU, baud=7_330)
+        new = lib.modbus_rtu(7_330)
         await bench.host("configure", **new)
         bench.settings = new
         bench.use(new)
@@ -723,12 +866,12 @@ WAYS = {
     "fixed": (dict(length=1), b"a", 0),
     "field": (dict(length=dict(at=0, add=1)), b"\x01a", 0),
     "maximum": (dict(maximum=1), b"a", 0),
-    "timeout": (dict(timeout=11), b"a", 11),      # and LATE clocks more
+    "timeout": (dict(timeout=22), b"a", 22),      # and LATE clocks more
     "all": (dict(start=b"\x01\x02\x03\x04", end=b"\r\n", length=dict(at=4, add=7), timeout=22, maximum=40, crc=True,
                  parity="even"), b"\x01\x02\x03\x04\x00\r\n", 0),
 }
 # div of the fastest rate of each way
-FASTEST = dict(end=40, start=36, fixed=44, field=40, maximum=48, timeout=26, all=30)
+FASTEST = dict(end=40, start=36, fixed=44, field=40, maximum=48, timeout=16, all=30)
 FASTEST_DUPLEX = 36
 DIVS = (120, 80, 60, 52, 48, 44, 40, 36, 32, 30, 28, 26, 24, 22, 20, 18, 16)
 
@@ -765,7 +908,7 @@ async def search(dut, way, sending=False):
             break
         best = div
     print(f"fastest, {way}{', while sending' if sending else ''}: {HZ / best / 1e6:.3f} Mbaud (div {best}), fails at "
-          f"div {div}: {why}", flush=True)
+          f"div {div if why else 'none'}: {why}", flush=True)
     return best
 
 
