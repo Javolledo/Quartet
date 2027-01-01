@@ -125,6 +125,9 @@ The programs of the other side are the drivers that the kernel of the Pi has for
 | The humidity sensor becomes an infrared receiver and comes back, ten times, while Linux reads the others | No read failed or was wrong |
 | An I2C sensor is replaced 20 times under a UART that sends in both directions | Not one byte lost |
 
+On one of these boards the chip was also the controller of a real memory, the S25FL256S flash that configures the FPGA. It read its identity and 2 MB of it at 15 MHz, and the SHA-256 is the one that the makers of the card publish. The card belongs to others,
+so a guard in the FPGA lets only read orders through. It is [proved](../fpga/acorn/proof), also as it is in the netlist of the bitstream, and the 32 MiB of the flash were the same before and after.
+
 The first runs found mistakes in our self-test and in our scripts, none in the chip. About 3 in 1,000 first searches of the 1-Wire thermometer fail, and that is Linux: it counts the time of each bit in software, and an interrupt makes a bit longer.
 Without interrupts none of 238 failed.
 

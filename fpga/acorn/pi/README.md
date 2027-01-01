@@ -1,7 +1,8 @@
 # The tests of PLAN.md, on the Pi
 
 `run.py` runs T0 to T8b of [`../PLAN.md`](../PLAN.md), with their negative controls, and writes `run.jsonl` and
-`run.txt`. It needs Python 3.11 and the standard library. Nothing has run on a Pi or on a card.
+`run.txt`. It needs Python 3.11 and the standard library. What it gave on the boards is in
+[`../results/`](../results).
 
 ## Start
 

@@ -25,6 +25,7 @@ The output of each run is in [`results/`](results), also of those that fail.
 | 2 | `b3b3b49` | T0 and T1 passed, 12 of 12 stages. T2 did not start: the kernel has no `unbind` for the driver of the serial port. Now `pinctrl` takes its two pins (rule 3) |
 | 3 | `c855a22` | **T0 to T8b passed, 10 of 10**, with every negative control noticed |
 | 4 | `c855a22` | The same on another board of the same kind: **10 of 10** |
+| 5 | `688bc3f` | The flash of the card, with its own bitstream: **T0 to T2 and T9 to T12 passed, 7 of 7**, with every negative control noticed. The flash is the same before and after |
 
 Between runs 2 and 3 each test was tried alone on the loaded card ([`trials.txt`](results/trials.txt)). The chip passed. What
 was corrected, all of it outside the chip:
@@ -386,6 +387,23 @@ sudo python3 fpga/acorn/pi/run.py --bit ../quartet-acorn-flash-d40-s1.bit --flas
 python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-after.bin && sha256sum quartet-after.bin
 ```
 
+### Result: run 5
+
+Once, on one board: [`run5.txt`](results/run5.txt), [the two dumps](results/run5-dumps.txt). The commit is the one of the public repository.
+
+| Test | Result |
+|---|---|
+| T9 | Status `00` before and after. `01 02 19` in 20 of 20 at 1, 3.75, 7.5, 10 and 15 MHz. The first 8 bytes: `01 02 19 4D 01 80 32 30` |
+| T10 | 60 of 60 reads equal the other tool |
+| T11 | 2,051,024 bytes at 15 and at 7.5 MHz: both times the SHA-256 that the makers of the card publish. 20.7 kB/s at both rates: the limit is JTAG |
+| T12 | `35` closes the guard, and nothing but a load opens it |
+| The whole flash, 32 MiB, before and after | The same: `bc2600161d377e3ad3aa25e410862a24c3eaa4ff7ee31277041c44e6882a9aea` |
+
+**When the data comes back.** At 15 MHz our sample is right. The one a clock earlier, that of `examples/spi`, gives 1,307 wrong bytes of 4,096, and the one a clock later is right too. If each bit were the one before it, except the
+first after each pause of the clock, 1,307 is the number that the same block would give. So the data comes back later than the early sample and before ours, 33 ns after it, as the budget above says. That is one block on one card.
+
+So STARTUPE2 of nextpnr-xilinx works in the real part, which was open until this run. The run took 5 min 43 s, and everything from the upload to the second dump less than 11 minutes.
+
 ### Already checked without the board
 
 [`sim/test_flash.py`](sim/test_flash.py), on `top.sv` with the flash model of `examples/spi`, its identity changed and its output 8 ns late,
@@ -395,5 +413,5 @@ self-test have now run to their end in simulation too, with 326 and 25 checks. `
 the fake Pi, and each of 9 planted faults fails its test. Two of them are a status with WIP or WEL at 1: the flash gets one order `05` and nothing
 else. After every fault of T9 the others do not start.
 
-**Not checked:** whether STARTUPE2 of nextpnr-xilinx works in the real part (the bits are in Project X-Ray, and the netlist ties GTS, GSR
+**Not checked before the run:** whether STARTUPE2 of nextpnr-xilinx works in the real part (the bits are in Project X-Ray, and the netlist ties GTS, GSR
 and PACK to 0 and KEYCLEARB to 1); the routes to the pads, which the timing report leaves out; the real TCK.
