@@ -22,8 +22,9 @@ jobs:
       - name: Tools and kernel modules
         run: |
           sudo apt-get update
-          sudo apt-get install -y iverilog iputils-arping "linux-modules-extra-$(uname -r)"
-          for module in vhci-hcd cdc_acm usbhid tun; do sudo modprobe $module; done
+          sudo apt-get install -y iverilog iputils-arping
+          modules() { for module in vhci-hcd cdc_acm usbhid tun; do sudo modprobe $module || return 1; done; }
+          modules || { sudo apt-get install -y "linux-modules-extra-$(uname -r)"; modules; }   # some kernels have them in a package apart
           python -m venv .venv && .venv/bin/pip install -r test/requirements.txt
       - name: USB serial port, USB keyboard, and ping, on the model
         run: sudo .venv/bin/python -B verif/linux/run.py --native --all
