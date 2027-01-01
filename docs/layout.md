@@ -52,4 +52,4 @@ python3 phys/flow/blocks.py phys/runs/chip         # area by block
 phys/tools/venv-tt/bin/python phys/flow/picture.py phys/runs/chip docs/layout.png
 ```
 
-A clean clone gave the same netlist, DEF and OAS, byte for byte, and the same GDS except its dates. For an earlier version of the chip, this flow on a laptop and the official run of Tiny Tapeout gave the same OAS and the same netlist, byte for byte.
+A clean clone gave the same netlist, DEF and OAS, byte for byte, and the same GDS except its dates. [The official run of Tiny Tapeout](https://github.com/Javolledo/Quartet/actions/runs/53131168395), on a computer of GitHub, gave the same OAS as this flow on our laptop, byte for byte (SHA-256 `bdfb4be7bc2092e89e5067aa9df46bb88b901c746c76c2ffae4e7ddafa55da8b`). Its precheck passes the ten checks, and its last job proves that the netlist is the RTL.

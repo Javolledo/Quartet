@@ -52,6 +52,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [I2S](examples/i2s) | Audio in both directions, as target or controller. 16, 24 or 32 bits | 6.1 MHz (96 kHz in two channels of 32 bits). As controller 32, 44.1 and 48 kHz with no error on average, one clock of jitter | 1, 1, 16 or 14 |
 | [S/PDIF](examples/spdif) | Digital audio on one wire, sender or receiver. The receiver finds the rate and the clock in the signal | 44.1, 48 and 96 kHz | 1, 1, 9 or 16 |
 | [JTAG](examples/jtag) | Controller, chains of several devices | 15 MHz | 1, 1, 7 |
+| [JTAG](examples/jtag_target) | A device on a chain: IDCODE, registers of up to 64 bits that the host sees and sets, and a mailbox. No boundary scan | 1.76 MHz, or 1.15 MHz with more than 32 bits or the mailbox | 1, 1, 16 |
 | [SWD](examples/swd) | Debugger, with WAIT, FAULT and parity | 15 MHz. 30 if the other chip needs no time | 1, 1, 7 |
 | [1-Wire](examples/onewire) | Controller, standard and overdrive | 72 kbit/s | 1, 1, 7 |
 | [PS/2](examples/ps2) | Computer or keyboard | 83 kHz | 1, 0, 0 |
