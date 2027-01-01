@@ -9,12 +9,13 @@ import threading
 TUNSETIFF = 0x400454CA
 IFF_TAP = 0x0002
 IFF_NO_PI = 0x1000
+MAC = "02:00:00:00:00:02"
 
 
 class TapInterface:
     """Open a Linux TAP device, assign an IPv4 address, and queue Ethernet frames."""
 
-    def __init__(self, name="qeth0", cidr="10.77.0.2/24", retrans_ms=None):
+    def __init__(self, name="qeth0", cidr="10.77.0.2/24", retrans_ms=None, mtu=None):
         self.name = name
         self.fd = os.open("/dev/net/tun", os.O_RDWR)
         ifr = struct.pack("16sH22s", name.encode(), IFF_TAP | IFF_NO_PI, bytes(22))
@@ -32,8 +33,10 @@ class TapInterface:
             if os.path.exists(rt):
                 with open(rt, "w") as f:
                     f.write(f"{retrans_ms}\n")
+        # An address of its own. To an interface with a random one systemd gives another a moment later, and the answers get lost.
+        subprocess.run(["ip", "link", "set", "dev", self.name, "address", MAC], check=True)
         subprocess.run(["ip", "addr", "add", cidr, "dev", self.name], check=True)
-        subprocess.run(["ip", "link", "set", "dev", self.name, "up"], check=True)
+        subprocess.run(["ip", "link", "set", "dev", self.name, *(("mtu", str(mtu)) if mtu else ()), "up"], check=True)
 
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
