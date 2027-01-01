@@ -71,6 +71,7 @@ class FakeChip:
         self.to_chip, self.budget = bytearray(), [0.0, 0.0]
         self.remote = []                        # scancodes on their way
         self.flash_closed, self.selection = 0, b""     # the guard, and what the flash of the card got since CS fell
+        self.flash_orders = []                  # all that it got
 
     # -- JTAG ---------------------------------------------------------------------------
     def scan(self, ir, data, bits):
@@ -281,9 +282,14 @@ class FakeChip:
             self.flash_closed = 1
         if self.flash_closed:
             return nobody
+        if before == 0:
+            self.flash_orders.append(order)
         if order == 0x9F:
             identity = bytes.fromhex("ff01021a4d0180" if self.fault("card-flash-id") else "ff0102194d0180")
             return (identity + nobody)[before:before + count]
+        if order == 0x05:
+            status = 2 * self.fault("card-flash-wel") + 1 * self.fault("card-flash-wip")
+            return bytes([0] + [status] * (before + count))[before:before + count]
         if order != 0x03:
             return bytes(count)
         start = int.from_bytes(self.selection[1:4], "big") + before - 4

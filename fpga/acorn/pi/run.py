@@ -5,7 +5,7 @@
     sudo python3 fpga/acorn/pi/run.py --bit ... --flash FILE T0 T1 T2 T9 T10 T11 T12    # the flash of the card
     python3 fpga/acorn/pi/run.py --dry                                          # no board: fake.py
 
-After a failure of T0, T1 or T2 nothing else runs. Whatever a test changes on the Pi is put back, also after an error,
+After a failure of T0, T1 or T2 nothing else runs, and after one of T9 nothing that uses the flash of the card. Whatever a test changes on the Pi is put back, also after an error,
 Ctrl-C or a closed terminal. The log is in --out: run.jsonl and run.txt."""
 import argparse
 import contextlib
@@ -167,30 +167,44 @@ def header(rig, args, bitstream):
 
 
 def passed_before(state, digest, boot):
-    """The first three tests passed with this bitstream since the Pi booted."""
+    """Whether T0 to T2 passed with this bitstream since the Pi booted, and whether T9 did after them."""
     with contextlib.suppress(OSError, ValueError):
-        return json.loads(state.read_text()) == [digest, boot]
-    return False
+        before = json.loads(state.read_text())
+        if before[:2] == [digest, boot]:
+            return True, before[2:] == [True]
+    return False, False
 
 
 def run(rig, names, args, bitstream, state, boot):
     digest = header(rig, args, bitstream)
     missing = [name for name in FIRST if name not in names]
-    if missing and not passed_before(state, digest, boot):
+    firsts_before, t9_before = passed_before(state, digest, boot)
+    if missing and not firsts_before:
         why = "T0, T1 and T2 run first (rule 4): they have not passed here with this bitstream"
+        rig.log.add("condition", "-", why, False)
+        return False
+    if set(names) & set(FLASH[1:]) and "T9" not in names and not (t9_before and missing == list(FIRST)):
+        why = "T9 runs before T10, T11 and T12 (rule 7): it has not passed here after this load"
         rig.log.add("condition", "-", why, False)
         return False
     before = snapshot(rig)
     results, firsts = {}, set()
     try:
         for name in sorted(names, key=list(TESTS).index):
+            if name == "T9" or (name == "T0" and firsts_before):    # T9 has to pass again
+                state.write_text(json.dumps([digest, boot]))
             results[name] = run_test(rig, name, bitstream, before)
             if name in FIRST and not results[name]:
                 rig.log.add("info", "-", "%s failed: no later test runs (rule 4)" % name)
                 break
+            if name == "T9" and not results[name]:
+                rig.log.add("info", "-", "T9 failed: no other test uses the flash of the card (rule 7)")
+                break
             firsts |= {name} & set(FIRST)
-            if firsts == set(FIRST):
+            if name in FIRST and firsts == set(FIRST):
                 state.write_text(json.dumps([digest, boot]))
+            if name == "T9":
+                state.write_text(json.dumps([digest, boot, True]))
     except KeyboardInterrupt:
         rig.log.add("info", "-", "interrupted by the user")
         results["interrupted"] = False

@@ -34,6 +34,7 @@ One difference with the plan: `openFPGALoader --device` names the GPIO chip, ins
 | `.venv/bin/python -B fpga/acorn/pi/dry.py` | all tests pass on a fake Pi, and each fault of `fake.FAULTS` fails its test |
 | `... dry.py --only faults --tests T9 T10` | the same for some tests |
 | `python3 fpga/acorn/proof/guard.py` | the guard of the flash lets only reads through |
+| `python3 fpga/acorn/proof/built.py NETLIST` | the same for the guard inside the netlist of a bitstream |
 | `... dry.py --sweep 1` | after an error or a Ctrl-C at every change, the Pi is as before |
 | `python3 fpga/acorn/pi/linux_check.py` (Linux) | the parts of `rpi.py` that need no hardware |
 | `OPENOCD=1 .venv/bin/python -B fpga/acorn/sim/run.py test_cli` | `acorn.py id` and `selftest host`, `acorn.link()` and 1,024 words, with a real OpenOCD on the simulation of `top.sv` |
