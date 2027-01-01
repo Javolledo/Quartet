@@ -1,0 +1,55 @@
+# Differences
+
+Times are from the start of the capture. Capture names are paths in sigrok-dumps without `.sr`.
+
+## Our programs are wrong
+
+**1. SPI target takes address bit 1 as bit 0 when the clock is slow.** `spi/max7219/max7219` and `_4x_cascaded_chips`.
+Smallest cut: one select of 16 clocks, `09 FF` (0.002850 s in the single chip) writes register `0x08`, not `0x09`.
+With an ideal controller in mode 0, writes and reads go to the wrong register at 50, 100, 250, 500, 800, 1000 and
+1500 kHz and are right at 2000 and 3000 kHz. At 50 kHz a read of `0x21` returns `0x20`. The README states 50 kHz to
+3 MHz. `spi_target.s` samples MOSI (`tstp MOSI, 1`) soon after the 7th rising edge, but A0 is only put on MOSI at the
+following falling edge and is valid at the 8th rising edge (LIS3DH data sheet, SPI write and read protocol). The
+test at 50 kHz reads `0x0F` only, where bits 1 and 0 are equal. The max7219 clock (30 kHz) is under the stated range,
+but the fault does not depend on that.
+
+**2. The log of the SPI tap says 4 bytes for a command with 3.** `spi/spiflash/adesto_at25sf041/adesto_at25sf041`,
+0.719023 s: `9Fh` (read ID) and 3 bytes. Smallest cut: that select alone. It happens for any opcode without address
+that has bit 3 set (`9Fh`, `ABh`, `5Ah`, `4Bh`, `0Fh` tried) followed by exactly 3 bytes. In `spi_tap.py`, `_decode`
+applies the fast-read bit and its clamp to these opcodes too. A JEDEC ID is 3 bytes (W25Q64JV data sheet, `9Fh`).
+The bytes on MISO are right.
+
+## The capture is outside its standard, or too coarse
+
+**3. LIN stress: the chip rejects all 58 responses.** `uart/lin/lin_generated/stress`, first at 0.200009 s: 4 data
+bytes take 82.8 bit times; the limit is 1.4 x 10 x (4 + 1) = 70 (LIN 2.2A, 2.3.2). All 58 take 1.55 to 1.66 times the
+nominal time. Headers are equal. The chip is right; sigrok does not check time, and the note next to the capture
+("no protocol violations") is wrong.
+
+**4. UART glitches: sigrok reads another byte.** A pulse of one sample (0.5 us) falls on the instant where sigrok
+samples. The file name gives the byte, and the chip reads it.
+
+| `uart/errors/...` | Pulse at | Chip | sigrok |
+|---|--:|---|---|
+| `glitch_0x0a`, RX | 33 us | `0A` | `0E` |
+| `glitch_0x45_2`, RX | 78 us | `45` | `C5` |
+| `glitch_0x53`, RX | 76 us | `53` | `D3` |
+| `glitch_0x4f_0x4b_0x0a`, TX | 181 us, in the start bit | `0A` | frame error, then `85` |
+
+The chip samples less than 1 us away from the pulse, so do not read this as immunity to glitches.
+
+**5. `spi/spi_atmega32/spi_atmega32_11`: chip counts 300 selects, sigrok 65 bytes.** 235 selects rise in the same 2 us
+sample as the 8th clock edge (first one: select at 0.000396 s). sigrok drops that edge; the chip sees 7 clocks or more
+and counts the command. No data byte is lost: there is none after the first.
+
+## The capture cannot be replayed as it is
+
+**6. PS/2 with a host that inhibits: every frame is reported broken.** `ps2/keyboard/ps2_keyboard_asdfgh`, first at
+0.14935 s. The recorded host pulls CLK low 0.75 us after the 11th pulse, for 505 us. The chip wants CLK high for 2 us
+(its filter) to end the frame. A host may inhibit then, and a keyboard never does this by itself. In a real system the
+chip is that host and nobody else drives CLK. Without the inhibit pulses all 18 codes are equal. Limit to keep in
+mind: the program cannot listen next to another host.
+
+**7. Six captures of `spi/allmodes/*_trigger_clk_*_ok`: the chip counts one command more.** The capture begins inside a
+select (0 s). sigrok needs the fall of the select; the chip takes the 7 clocks that remain as a command and counts it.
+No register changes.
