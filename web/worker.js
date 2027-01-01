@@ -42,7 +42,7 @@ function send(news, speed) {
   const view = chip.view();
   const at = THREADS.map(name => chip.read(name + '.pc'));
   const run = [chip.read('c0.run'), chip.read('c1.run')];
-  postMessage({is: 'news', ...news, view, at, run, speed, fights: chip.fights()}, [view.buffer]);
+  postMessage({is: 'news', ...news, view, at, run, speed, faults: {fights: chip.fights(), lost: chip.lost()}}, [view.buffer]);
 }
 
 function loop() {
@@ -64,9 +64,9 @@ const actions = {
   temperature: degrees => page.temperature(degrees),
   source: name => JSON.parse(page.source(name)),
   lines: name => JSON.parse(page.lines(name)),
-  load({name, program, verilog}) {
-    const result = JSON.parse(page.load(name, program, verilog));
-    if (result.words) {
+  load({name, program, verilog, text}) {
+    const result = JSON.parse(page.load(name, program, verilog, text));
+    if ('words' in result) {
       result.layout = JSON.parse(page.layout());
       result.lines = JSON.parse(page.lines(name));
     }
@@ -78,6 +78,7 @@ const actions = {
   slow(times) { slow = times; },
   record: () => chip.record(),
   spoil: bits => page.spoil(bits),
+  steal: () => page.steal(),
 };
 
 onmessage = ({data: {id, action, value}}) => {

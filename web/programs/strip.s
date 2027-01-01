@@ -1,5 +1,5 @@
 ; SPDX-License-Identifier: Apache-2.0
-; A strip of 8 colour LEDs (WS2812). One wire: a short pulse
+; A strip of 8 colour LEDs (WS2812B). One wire: a short pulse
 ; is a 0, a long one is a 1. The eFPGA of the line unit makes
 ; the pulses (see its Verilog). This program gives it bytes.
 
@@ -7,11 +7,15 @@
 ; How far the picture turns. Write 21: the other way round
 .equ STEP, 3
 .equ TIMES, 8           ; the same picture before it turns
-.equ PAUSE, 18000       ; 300 us of silence show the picture
+.equ PAUSE, 21000       ; 350 us of silence show the picture
 
         ldi   r4, 0             ; where the picture starts
 turn:   ldi   r3, TIMES
 picture:
+        li    r0, PAUSE
+        sync  r0                ; deadline: now + PAUSE
+        waitt r0
+
         ldi   r2, BYTES
         mov   r1, r4
 byte:   own   r0, r1            ; address of this byte
@@ -24,9 +28,6 @@ byte:   own   r0, r1            ; address of this byte
         ldi   r1, 0
 more:   djnz  r2, byte
 
-        li    r0, PAUSE
-        sync  r0                ; deadline: now + PAUSE
-        waitt r0
         djnz  r3, picture
         addi  r4, STEP
         cmpi  r4, BYTES

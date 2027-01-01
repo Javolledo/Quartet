@@ -99,40 +99,71 @@ class Terminal(End):
 
 
 class Strip(End):
-    """Eight WS2812 LEDs. It reads the edges of its wire from the recording, because there are 800,000 pulses a second.
+    """Eight WS2812B LEDs. It reads the edges of its wire from the recording, because there are 780,000 pulses a second.
 
-    Data sheet: a pulse of 0.25 to 0.55 us is a 0, and one of 0.65 to 0.95 us is a 1. After 50 us of silence it shows them."""
+    There are two data sheets with this name, and a strip can have either part: V1.0 (0.4, 0.8, 0.85 and 0.45 us, each one
+    +-150 ns, a bit of 1.25 us +-600 ns, a reset of more than 50 us) and V5 (0.22 to 0.38 us for the short pulse, 0.58 to 1 us
+    for the other three times, a reset of more than 280 us). V6 adds that a bit takes at least 1.25 us. These are the limits
+    that meet all of them, in ns."""
     LEDS = 8
-    SHORT, LONG = (15, 33), (39, 57)    # clocks of the chip
-    SILENCE = 3000
+    HIGH = (250, 380), (650, 950)           # of a 0 and of a 1
+    LOW = (700, 1000), (580, 600)
+    PERIOD = 1250, 1850
+    RESET = 280_000
+    MIDDLE = 500                            # a longer pulse is a 1
 
     def start(self):
-        self.bits, self.colours, self.begin, self.rise, self.fall = [], [], 0, None, 0
         self.leds, self.wrong, self.pictures = ["#000000"] * self.LEDS, 0, 0
+        self.cut(0)
+
+    def cut(self, clock):
+        """The strip has got a new program: what its wire did during the load does not count."""
+        self.bits, self.colours, self.begin, self.rise, self.last, self.fall = [], [], 0, None, None, clock
 
     def feed(self, edges, clock):
         """edges: the clocks in which the wire has moved and its new level."""
         for at, level in edges:
             if level:
-                if at - self.fall > self.SILENCE:
-                    self._show()
+                self._low(at)
                 if not self.bits:
                     self.begin = at
                 self.rise = at
             elif self.rise is not None:
-                self._pulse(at - self.rise, at)
-        if clock - self.fall > self.SILENCE:
+                self._high(at)
+        if self._ns(clock - self.fall) > self.RESET:
             self._show()
 
-    def _pulse(self, width, at):
-        self.fall = at
-        self.wrong += not (self.SHORT[0] <= width <= self.SHORT[1] or self.LONG[0] <= width <= self.LONG[1])
-        self.bits.append(width > (self.SHORT[1] + self.LONG[0]) // 2)
+    @staticmethod
+    def _ns(clocks):
+        return clocks / 0.06
+
+    @staticmethod
+    def _within(ns, limits):
+        return limits[0] <= ns <= limits[1]
+
+    def _high(self, at):
+        width = self._ns(at - self.rise)
+        bit = width > self.MIDDLE
+        good = self._within(width, self.HIGH[bit])
+        self.fall, self.last = at, (bit, good)
+        self.wrong += not good
+        self.bits.append(bit)
         if len(self.bits) == 24:
             green, red, blue = (sum(bit << 7 - n for n, bit in enumerate(self.bits[k:k + 8])) for k in (0, 8, 16))
             self.colours.append("#%02X%02X%02X" % (red, green, blue))
             notes.append((self.name, 0, self.begin, at, self.colours[-1], self.colours[-1]))
             self.bits = []
+
+    def _low(self, at):
+        """The end of a low time: of a bit, or the reset after a picture. Each bit counts once as wrong."""
+        width = self._ns(at - self.fall)
+        if width > self.RESET:
+            self._show()
+        elif self.last:
+            bit, good = self.last
+            self.wrong += good and not (self._within(width, self.LOW[bit])
+                                        and self._within(self._ns(at - self.rise), self.PERIOD))
+        self.last = None
 
     def _show(self):
         if self.colours:
@@ -195,10 +226,11 @@ class Sensor(End):
 
 class Node(End):
     """Another node of a CAN bus. It sends a counter, and the host computer of the chip answers with the bytes reversed."""
+    EVERY = 1300 * US                       # from one frame to the next
 
     def start(self):
         self.node = can_device.Node(wire("ui4", 0), Timebase(), can_device.Timing(rate=500_000))
-        self.count, self.answered, self.last, self.asked, self.driver = 0, 0, ("", ""), "", None
+        self.count, self.answered, self.failed, self.last, self.asked, self.driver = 0, 0, 0, ("", ""), "", None
         self.spawn(self._transceiver())
         self.spawn(self._talk())
 
@@ -213,35 +245,28 @@ class Node(End):
         return "%03X  %s" % (frame.identifier, frame.data.hex(" ").upper())
 
     async def _talk(self):
+        """It always listens, as every node has to: a frame that nobody acknowledges is an error for its sender."""
         await delay(100 * US)                           # eleven quiet bits, and the chip takes part
+        due = now()
         while True:
-            data = self.count.to_bytes(4, "big")
-            frame, start = can_device.Frame(0x200 + self.count % 16, data), now()
+            if now() < due:
+                try:
+                    await self.node.bus.wait_level(0, due - now())
+                except TimeoutError:
+                    continue
+            frame = can_device.Frame(0x200 + self.count % 16, self.count.to_bytes(4, "big")) if now() >= due else None
+            start, before = now(), len(self.node.received)
             result = await self.node.attempt(frame)
-            note(self.name, 0, start, now(), self._text(frame) if result == "sent" else result,
-                 "" if result == "sent" else "bad")
-            self.count += 1
             if result == "sent":
-                self.asked = self._text(frame)
-            try:
-                await self._answer()
-            except TimeoutError:
-                pass
-            await delay(700 * US)
-
-    async def _answer(self):
-        bus = self.node.bus
-        if not await bus.wait_level(0, 1000 * US):
-            return
-        start, before = now(), len(self.node.received)
-        result = await self.node.attempt()
-        if len(self.node.received) > before:
-            text = self._text(self.node.received[-1])
-            self.last = self.asked, text
-            self.answered += 1
-            note(self.name, 0, start, now(), text)
-        else:
-            note(self.name, 0, start, now(), result, "bad")
+                note(self.name, 0, start, now(), self._text(frame))
+                self.asked, self.count, due = self._text(frame), self.count + 1, start + self.EVERY
+            elif len(self.node.received) > before:      # with both at once the chip wins: its identifier is lower
+                text = self._text(self.node.received[-1])
+                self.last, self.answered = (self.asked, text), self.answered + 1
+                note(self.name, 0, start, now(), text)
+            else:
+                self.failed += 1
+                note(self.name, 0, start, now(), result, "bad")
 
     def host(self, link, port):
         self.driver = parts.can.Can(link, port)
@@ -252,7 +277,7 @@ class Node(End):
             self.driver.start(0x100 + (frame.identifier & 15), frame.data[::-1])
 
     def state(self):
-        return {"sent": self.count, "answered": self.answered, "last": self.last}
+        return {"sent": self.count, "answered": self.answered, "failed": self.failed, "last": self.last}
 
 
 class _Station(eth_device.Endpoint):

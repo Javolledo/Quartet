@@ -3,6 +3,11 @@
 **A chip that learns protocols after it is made.** It contains no UART, SPI or I2C block. It runs eight small programs at the same time, and next to the pins it has four small eFPGAs that you
 program in Verilog. It is made for the 8x4 tile of [Tiny Tapeout](https://tinytapeout.com) in the 130 nm CMOS process of IHP, with a clock of 60 MHz.
 
+![The chip in a web page: an LED strip has been replaced with Ethernet, and the other three protocols did not notice](docs/web.png)
+
+**Try it without a chip.** [A web page](web) runs it in your browser: change a program or the Verilog of an eFPGA, and the wires change. In this picture Ethernet has just replaced an LED strip.
+The shaded time is the load, 1.11 ms, and the page has compared every pin of the other three protocols with a second chip that got no load. `web/build.sh --serve` makes the page and shows it.
+
 ![Block diagram](docs/architecture.svg)
 
 ## Words used here
@@ -84,6 +89,7 @@ details, the faults that were found, what is not checked, and how AI was used.
 | `sw/` | Assembler, compiler of the eFPGA, loader. Python, and MicroPython for the demo board |
 | `examples/` | Protocols, ready to load |
 | `verif/` | Model of the chip in C++, comparison with the RTL clock by clock, test bench, device models |
+| `web/` | The chip in a web page |
 | `test/` | The entry point of the Tiny Tapeout tests |
 | `phys/` | Layout: the flow, its checks and [the result](docs/layout.md) |
 | `docs/` | Architecture, specification, verification, coding rules |

@@ -20,6 +20,7 @@ HOST_HZ = 8_000_000
 HALF = 10**12 // HOST_HZ // 2           # ps
 US, MS = 10**6, 10**9                   # ps
 SLICE, POLL = 50 * US, MS
+BEFORE = 200 * US                           # how long a text is on its way when a load starts
 AFTER = 2 * MS                              # how long the new protocol works before the others are compared
 RECORD_CLOCKS = 60_000_000              # at most one second of the chip
 LOW = ("ui5", "ui6", "ui7")                 # wires that are low when nobody drives them
@@ -118,12 +119,14 @@ class Page:
             if path:
                 path.write_text(self.original[path])
 
-    def load(self, name, program=None, verilog=None):
+    def load(self, name, program=None, verilog=None, text=None):
         """Loads one protocol, new or changed, while the others run. Returns a JSON text:
 
         {"compile": Verilog}   its words are missing, call again when add_words has them
         {"errors": [...]}      nothing was loaded
         {"words", "ms"}        loaded. The comparison with the others comes later, in `pump`
+
+        text: typed on the terminal a moment before, so it crosses the chip during the load.
         """
         part = parts.PARTS[name]
         texts = {part.program: program, part.verilog: verilog}
@@ -141,8 +144,14 @@ class Page:
                 return json.dumps({"compile": verilog})
             return json.dumps({"errors": self._errors(error)})
         replaced = [old for old in self.names if old not in names] + [name]
-        pins = {pin for old in replaced for pin in parts.PARTS[old].pins}
-        stay = sum(1 << n for n, pin in enumerate(isa.DRIVE_PINS) if pin not in pins)
+        # The pins of the other protocols. A free pin is nobody's, and a program of its group may move it.
+        pins = {pin for other in names if other != name for pin in parts.PARTS[other].pins}
+        stay = sum(1 << n for n, pin in enumerate(isa.DRIVE_PINS) if pin in pins)
+        if text:
+            self.type_text(text)
+            kernel.run(kernel.now + BEFORE)
+        if "strip" in self.ends:
+            self.ends["strip"].feed(self._edges(), kernel.clock)
         self.chip.mark(RECORD_CLOCKS)
         start, self.loading = kernel.now, True
         if replaced[0] != name:
@@ -152,6 +161,9 @@ class Page:
         finally:
             self.loading = False
         end, self.board, self.names = kernel.now, board, names
+        if name == "strip" and name in self.ends:
+            self._edges()
+            self.ends[name].cut(kernel.clock)
         if name in self.ends:
             self.ends[name].host(self.link, ports[name])
         else:
@@ -198,6 +210,13 @@ class Page:
     def spoil(self, bits):
         """For the test: the next comparison gets these wrong input bits, and has to notice."""
         self.wrong_bits = bits
+
+    def steal(self):
+        """For the test: gives the clock wire of the I2C sensor to the group of the terminal, as a wrong board would. Then a
+        program of the terminal can disturb the sensor, which the chip does not allow otherwise."""
+        number = isa.DRIVE_PINS.index("uio3")
+        word = self.board._image().matrix[number] & ~(3 << isa.PIN_GROUP_SHIFT | 1 << isa.PIN_CLUSTER_SHIFT)
+        self.link.write(isa.CHIP, isa.CHIP_PIN0 + number, [word | isa.PIN_LEVEL])
 
     def check(self):
         (_, stay, name), spoil, self.wrong_bits = self.checking, self.wrong_bits, 0

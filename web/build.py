@@ -12,11 +12,11 @@ sys.path.insert(0, str(ROOT / "sw"))
 
 from quartet.fabric import compile_file         # noqa: E402
 
-FILES = ["src/lu_fabric.sv", "sw/quartet/*.py", "sw/quartet/fabric/*", "web/py/*.py", "web/py/cocotb/*.py", "web/programs/*.s",
+FILES = ["src/lu_fabric.sv", "sw/quartet/*.py", "sw/quartet/fabric/*", "web/py/*.py", "web/py/cocotb/*.py", "web/programs/*",
          "examples/uart/uart.*", "examples/can/can.*", "examples/eth10/eth10.*", "examples/i2c/i2c.py",
-         "examples/i2c/target*.*", "sw/fabric/ws2812.v", "verif/devices/common.py",
+         "examples/i2c/target*.*", "verif/devices/common.py",
          *(f"verif/devices/{name}/device.py" for name in ("uart", "can", "eth10", "i2c"))]
-VERILOG = ["examples/uart/uart.v", "examples/can/can.v", "examples/eth10/eth10.v", "sw/fabric/ws2812.v"]
+VERILOG = ["examples/uart/uart.v", "examples/can/can.v", "examples/eth10/eth10.v", "web/programs/strip.v"]
 
 
 def image(path):

@@ -25,7 +25,7 @@ export class Scope {
     this.span = 400 * MHZ;
     this.clear();
     this._listen();
-    new ResizeObserver(() => this.draw()).observe(canvas);
+    new ResizeObserver(() => requestAnimationFrame(() => this.draw())).observe(canvas);
   }
 
   clear() {

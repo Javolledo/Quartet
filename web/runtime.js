@@ -58,6 +58,7 @@ export async function openChip(make) {
       return value;
     },
     fights: () => m._chip_fights() >>> 0,
+    lost: () => m._chip_lost() >>> 0,
   };
   return chip;
 }

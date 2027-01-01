@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROGRAMS, EXAMPLES = ROOT / "web/programs", ROOT / "examples"
 SENSOR = 0x48                           # address of the I2C sensor
 BAUD = 1_000_000
-THIRD = 25                              # clocks of a third of a WS2812 bit: 0.417 us
+STEP = 7                                # clocks of one of the 11 steps of a WS2812B bit, see programs/strip.v
 SPI_LINES = isa.CTRL_TXEN | isa.CTRL_FABEN | isa.CTRL_MSB
 
 
@@ -35,8 +35,8 @@ class Part:
 PARTS = {
     "terminal": Part("UART terminal", 0, 0, 0, 0, ("uo4", "ui3"), PROGRAMS / "terminal.s", EXAMPLES / "uart/uart.v",
                      "1 Mbaud, 8N1"),
-    "strip": Part("LED strip", 0, 2, 1, 1, ("uo0",), PROGRAMS / "strip.s", ROOT / "sw/fabric/ws2812.v",
-                  "WS2812, 800 kbit/s"),
+    "strip": Part("LED strip", 0, 2, 1, 1, ("uo0",), PROGRAMS / "strip.s", PROGRAMS / "strip.v",
+                  "WS2812B, 780 kbit/s"),
     "ethernet": Part("Ethernet", 0, 2, 1, 1, ("uo0", "uo1", "ui5"), EXAMPLES / "eth10/eth10.s",
                      EXAMPLES / "eth10/eth10.v", "10BASE-T, 10 Mbit/s"),
     "can": Part("CAN", 1, 0, 0, 0, ("ui4", "uio7"), EXAMPLES / "can/can.s", EXAMPLES / "can/can.v", "500 kbit/s"),
@@ -60,7 +60,7 @@ def _terminal(board, part):
 def _strip(board, part):
     board.thread(part.thread, assemble_file(part.program), group=part.group, cluster=part.cluster)
     board.line_unit(part.unit, group=part.group, cluster=part.cluster, fabric=part.verilog, ctrl=SPI_LINES, txc=8 - 1,
-                    div=THIRD, psel=0xFFFF)
+                    div=STEP, psel=0xFFFF)
     board.pin(part.pins[0], line=(part.unit, 0), enable="always", cluster=part.cluster, idle=0)
 
 

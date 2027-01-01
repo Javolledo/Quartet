@@ -41,7 +41,7 @@ function broken(text) {
 }
 
 // ---------------------------------------------------------------- state
-let layout = [], clock = 0, booted = false, busy = false, speed = 0, drawn = 0;
+let layout = [], clock = 0, booted = false, busy = false, paused = false, speed = 0, drawn = 0;
 const sources = {}, drafts = {}, lines = {};         // from the worker, what one has written, line of each instruction
 let part = 'terminal', file = 'program', wrong = [];
 const scope = new Scope($('waves'), $('tip'), showScope);
@@ -56,6 +56,11 @@ function hear(data) {
   if (data.speed) speed = speed ? speed * 0.95 + data.speed * 0.05 : data.speed;
   showDevices(data.state);
   if (data.check) showCheck(data.check);
+  if (loaded?.show && clock > loaded.end + 0.35 * loaded.span) {
+    loaded.show = false;
+    scope.hold(loaded.start, loaded.span, 'held: the load is the shaded time');
+  }
+  window.quartet.faults = data.faults;
   if (data.failures) say([['error', `A device has stopped: ${data.failures.join('; ')}`]], true);
   at = data.at;
   const now = performance.now();
@@ -219,7 +224,11 @@ function reveal(line) {
 
 // ---------------------------------------------------------------- loads
 function say(rows, more = false) {
-  const made = rows.map(([kind, text]) => element('p', kind, text));
+  const made = rows.map(([kind, text, label, action]) => {
+    const row = element('p', kind, text);
+    if (label) row.append(' ', Object.assign(element('button', '', label), {onclick: action}));
+    return row;
+  });
   if (more) $('result').append(...made); else $('result').replaceChildren(...made);
   $('result').scrollTop = $('result').scrollHeight;
 }
@@ -229,34 +238,40 @@ function setBusy(on) {
   for (const button of document.querySelectorAll('#steps button, .actions button')) button.disabled = on;
 }
 
-/** Loads the drafts of a protocol. Compiles the Verilog first if nobody has done it. Returns true if the chip has it. */
-async function load(name) {
+/** Loads the drafts of a protocol. Compiles the Verilog first if nobody has done it. Returns true if the chip has it.
+    note: what to say first. text: typed on the terminal a moment before, so that it crosses the chip during the load. */
+async function load(name, note = [], text = undefined) {
   if (busy || !booted) return false;
   setBusy(true);
   try {
     const {program, verilog} = drafts[name];
-    let result = await ask('load', {name, program, verilog}), compiled = null;
-    if (result.compile) {
+    let result = await ask('load', {name, program, verilog, text}), compiled = null;
+    if (result.compile !== undefined) {
       compiled = await compile(verilog);
-      if (compiled.errors) return showErrors(name, 'verilog', compiled.errors);
+      if (compiled.errors) return showErrors(name, 'verilog', compiled.errors, note);
       await ask('words', {verilog, image: compiled});
-      result = await ask('load', {name, program, verilog});
+      result = await ask('load', {name, program, verilog, text});
     }
-    if (result.errors) return showErrors(name, 'program', result.errors);
+    if (result.errors) return showErrors(name, 'program', result.errors, note);
     sources[name].loaded = program;
     lines[name] = result.lines;
     layout = result.layout;
     wrong = [];
     showLayout();
     if (name === part) paint();
-    const rows = [];
+    const rows = [...note];
+    if (paused) {                                      // the new program has to run, and the others to be compared
+      setPaused(false);
+      rows.push(['', 'The chip was paused. Now it goes on.']);
+    }
     if (compiled) rows.push(['', `Verilog compiled in ${(compiled.ms / 1000).toFixed(1)} s: ${compiled.luts} of 16 LUTs, and proved that the RTL of the chip with these 39 words does the same as the Verilog.`]);
     rows.push(['', `${TITLES[name]} loaded: ${result.words} words in ${result.ms.toFixed(2)} ms on the host port. ${result.stay.join(', ')} went on meanwhile.`]);
     rows.push(...result.warnings.map(text => ['', `Warning: ${text}`]));
     say(rows);
     const length = result.end - result.start;
     scope.bands = [{start: result.start, end: result.end}];
-    loaded = {start: result.start - 0.15 * length, span: 1.5 * length, end: result.end};
+    loaded = {start: result.start - 0.15 * length, span: 1.5 * length, end: result.end, show: false, compared: false};
+    verdict('', 'Comparing the others with a chip without this load…');
     return true;
   } catch (error) {
     say([['error', error.message]]);
@@ -265,23 +280,34 @@ async function load(name) {
     setBusy(false);
   }
 }
-let loaded = null;
+let loaded = null;                                   // the last load: its place on the wires, and if they have to go there
 
-function showErrors(name, which, errors) {
+function showErrors(name, which, errors, note) {
   select(name, which);
   wrong = errors.map(error => error.line).filter(Boolean);
   paint();
   if (wrong.length) reveal(wrong[0]);
-  say([...errors.map(({line, text}) => ['error', line ? `Line ${line}: ${text}` : text]), ['', 'Nothing was loaded. The chip goes on as it was.']]);
+  say([...note, ...errors.map(({line, text}) => ['error', line ? `Line ${line}: ${text}` : text]), ['', 'Nothing was loaded. The chip goes on as it was.']]);
   return false;
 }
 
 function showCheck({name, clocks, edges, different, first}) {
   window.quartet.check = {name, clocks, edges, different, first};
-  const how = `A second chip ran the same ${(clocks / 60000).toFixed(1)} ms without this load.`;
+  const ms = (clocks / 60000).toFixed(1);
+  loaded.compared = true;
+  if (different) verdict('bad', `The others noticed: in ${different.toLocaleString('en')} clocks their pins are not as in a chip without this load.`);
+  else verdict('good', `The others did not notice: ${edges.toLocaleString('en')} moves of their pins in ${ms} ms, 0 in another clock than without this load.`);
+  const how = `A second chip ran the same ${ms} ms without this load.`;
   say([[different ? 'error' : '', different
     ? `${how} The pins of the other protocols differ in ${different.toLocaleString('en')} clocks, from clock ${first} on.`
     : `${how} The other protocols moved their pins ${edges.toLocaleString('en')} times, and in both chips every move is in the same clock.`]], true);
+}
+
+/** The result of the comparison, over the wires while the load can be seen there. */
+function verdict(kind, text) {
+  $('verdict').className = kind;
+  $('verdict').textContent = (kind === 'good' ? '✓ ' : kind === 'bad' ? '✗ ' : '') + text;
+  showScope();
 }
 
 // ---------------------------------------------------------------- devices
@@ -299,16 +325,18 @@ function showDevices({terminal, strip, ethernet, can, i2c}) {
   if (strip) {
     if (!$('leds').children.length) $('leds').append(...strip.leds.map(() => element('span', '')));
     strip.leds.forEach((colour, i) => { $('leds').children[i].style.background = colour; });
-    rich($('strip'), 'Pictures: ', strip.pictures.toLocaleString('en'), '. Pulses out of the limits: ', String(strip.wrong));
+    rich($('strip'), 'Pictures: ', strip.pictures.toLocaleString('en'), '. Pulses out of the limits of the WS2812B: ', String(strip.wrong));
   }
   if (ethernet) rich($('ethernet'), 'The chip pings it. Sent: ', String(ethernet.sent), '. Answered: ',
     String(ethernet.answered), ...(ethernet.trip ? ['. Last one: ', `${(ethernet.trip / 1000).toFixed(2)} ms`] : []));
+  window.quartet.failed = (can?.failed ?? 0) + (i2c?.failed ?? 0);
   if (can) rich($('can'), 'Sends ', can.last[0] || '…', ', the chip answers ', can.last[1] || '…', `. Answered: ${can.answered.toLocaleString('en')} of ${can.sent.toLocaleString('en')}`);
   if (i2c) rich($('i2c'), 'It reads from the chip: ', i2c.value === null ? '…' : `${i2c.value.toFixed(1)} °C`, `. ${i2c.reads.toLocaleString('en')} times, ${i2c.failed} failed.`);
 }
 
 function type(text, row = 0) {
   const why = 'held: what you typed, and the answer';
+  if (paused) setPaused(false);
   scope.show('terminal', row, clock, why);
   return ask('type', text);
 }
@@ -319,44 +347,78 @@ function showScope() {
   $('span').textContent = us >= 1000 ? `${+(us / 1000).toPrecision(3)} ms` : `${+us.toPrecision(3)} µs`;
   $('live').setAttribute('aria-pressed', scope.live);
   $('held').textContent = scope.live ? '' : scope.why;
+  $('verdict').hidden = scope.live || !scope.bands.some(({start, end}) => end > scope.start && start < scope.start + scope.span);
 }
 
-/** Waits until the load is over, and shows it on the wires. */
-function showLoad() {
-  if (!loaded) return;
-  const {start, span, end} = loaded;
-  const timer = setInterval(() => {
-    if (clock < end + 0.35 * span) return;
-    clearInterval(timer);
-    scope.hold(start, span, 'held: the load is the shaded time');
-  }, 50);
-}
-
+// ---------------------------------------------------------------- the four steps
 const pause = ms => new Promise(done => setTimeout(done, ms));
-function change(name, which, from, to) {
-  drafts[name][which] = drafts[name][which].includes(from) ? drafts[name][which].replace(from, to) : sources[name][which].replace(from, to);
-  select(name, which);
-  const line = drafts[name][which].split('\n').findIndex(row => row.includes(to)) + 1;
-  reveal(line);
+const made = new Set(), aside = {};                  // texts that the steps wrote, and those of the visitor that had to go
+
+const untouched = name => ['program', 'verilog'].every(which =>
+  drafts[name][which] === sources[name][which] || made.has(drafts[name][which]));
+
+/** The text of the repository again. If the visitor had changed it, it is kept, and the row that comes back says so. */
+function original(name) {
+  const {program, verilog} = sources[name], had = drafts[name], ours = untouched(name);
+  drafts[name] = {program, verilog};
+  if (ours) return [];
+  aside[name] = had;
+  return [['', `This step uses the original text of ${TITLES[name]}. Yours is kept.`, 'Bring it back', () => {
+    drafts[name] = aside[name];
+    select(name, file);
+    say([['', `Your text of ${TITLES[name]} is back. Press Load to put it into the chip.`]]);
+  }]];
 }
+
+function change(name, which, from, to) {
+  const note = original(name), text = drafts[name][which] = drafts[name][which].replace(from, to);
+  made.add(text);
+  select(name, which);
+  reveal(text.split('\n').findIndex(row => row.includes(to)) + 1);
+  return note;
+}
+
+const CROSSING = 'This text crosses the chip letter by letter while another part of the same chip gets a new protocol. '
+  + 'Nobody stops for it, and not one letter comes late.\n';
+/** The program of step 2 adds a number to each letter. What is typed has it taken away, so the answer can be read. */
+function crossing() {
+  const added = +(sources.terminal.loaded ?? sources.terminal.program).match(/^\.equ ADD, (\d+)/m)?.[1] || 0;
+  return {text: CROSSING.replace(/[^]/g, one => String.fromCharCode(one.charCodeAt(0) - added & 255)),
+    note: added ? [['', `The program of the terminal adds ${added} to each letter, so the page types each one ${added} lower. What comes back is the text.`]] : []};
+}
+
 const steps = {
   type: () => type('HAL'),
   async program() {
-    change('terminal', 'program', '.equ ADD, 0', '.equ ADD, 1');
-    if (await load('terminal')) { await pause(300); await type('HAL'); }
+    if (busy) return;
+    const note = change('terminal', 'program', '.equ ADD, 0', '.equ ADD, 1');
+    if (await load('terminal', note)) { await pause(300); await type('HAL'); }
   },
   async verilog() {
-    change('strip', 'verilog', '(tx_bit | ~ph[0])', '(~tx_bit | ~ph[0])');
-    if (await load('strip')) { scope.trigger = $('trigger').value = 'strip'; scope.span = 40 * 60; scope.follow(); }
+    if (busy) return;
+    const note = change('strip', 'verilog', '| tx_bit &', '| ~tx_bit &');
+    if (await load('strip', note)) { scope.trigger = $('trigger').value = 'strip'; scope.span = 40 * 60; scope.follow(); }
   },
-  async replace() {
-    const next = inChip('strip') ? 'ethernet' : 'strip';
-    drafts[next] = {program: sources[next].program, verilog: sources[next].verilog};
-    select(next, 'verilog');
-    await ask('type', 'This text crosses the chip while another part of it gets a new protocol. ');
-    if (await load(next)) showLoad();
+  async replace(why = []) {
+    if (busy) return;
+    const next = inChip('strip') ? 'ethernet' : 'strip', {text, note} = crossing();
+    const kept = original(next);
+    if (!why.length) select(next, 'verilog');
+    else if (part === next) select(next, file);
+    if (await load(next, [...why, ...kept, ...note], text)) loaded.show = true;
   },
 };
+
+// Somebody who only looks sees step 4 again and again, until they change a text.
+let touched = performance.now();
+for (const kind of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'])
+  addEventListener(kind, () => { touched = performance.now(); }, {capture: true, passive: true});
+setInterval(() => {
+  if (!booted || busy || paused || loaded?.compared === false || document.hidden || $('slow').value !== '0') return;
+  if (performance.now() - touched < window.quartet.rest || !Object.keys(TITLES).every(untouched)) return;
+  touched = performance.now();
+  steps.replace([['', `Nobody has touched the page for ${window.quartet.rest / 1000} seconds, so it does step 4 by itself.`]]);
+}, 1000);
 
 // ---------------------------------------------------------------- controls
 for (const button of document.querySelectorAll('[data-step]')) button.onclick = () => steps[button.dataset.step]();
@@ -365,7 +427,7 @@ $('source').onscroll = scrolled;
 $('source').onkeydown = event => {
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); $('load').click(); }
 };
-$('load').onclick = async () => { if (await load(part)) showLoad(); };
+$('load').onclick = async () => { if (await load(part)) loaded.show = true; };
 $('restore').onclick = () => {
   drafts[part] = {program: sources[part].program, verilog: sources[part].verilog};
   select(part, file);
@@ -381,11 +443,12 @@ $('degrees').oninput = event => {
   $('set').textContent = `${(+event.target.value).toFixed(1)} °C`;
   ask('temperature', +event.target.value);
 };
-$('pause').onclick = event => {
-  const on = event.target.textContent === 'Pause';
-  event.target.textContent = on ? 'Go on' : 'Pause';
+function setPaused(on) {
+  paused = on;
+  $('pause').textContent = on ? 'Go on' : 'Pause';
   ask('pause', on);
-};
+}
+$('pause').onclick = () => setPaused(!paused);
 $('slow').onchange = event => { speed = 0; ask('slow', +event.target.value); };
 $('theme').onclick = () => {
   const root = document.documentElement.dataset;
@@ -396,6 +459,6 @@ $('live').onclick = () => { if (scope.live) scope.hold(scope.start, scope.span, 
 $('trigger').onchange = event => { scope.trigger = event.target.value; scope.follow(); };
 $('out').onclick = () => scope.step(1);
 $('in').onclick = () => scope.step(-1);
-window.quartet = {ask, steps, scope, get layout() { return layout; }, get busy() { return busy || !booted; }};     // for web/test.sh
+window.quartet = {ask, steps, scope, rest: 30_000, get layout() { return layout; }, get busy() { return busy || !booted; }};     // for web/test.sh
 setBusy(true);
 showScope();

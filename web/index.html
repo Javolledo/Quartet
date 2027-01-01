@@ -34,7 +34,7 @@
   <li><button data-step="type">Type HAL</button> and the chip answers.</li>
   <li><button data-step="program">Change one line</button> of its program, and HAL comes back as IBM.</li>
   <li><button data-step="verilog">Change the Verilog</button> of the LED strip: one ~ and every colour is the opposite.</li>
-  <li><button data-step="replace">Replace the LED strip with Ethernet</button> while the others keep running.</li>
+  <li><button data-step="replace" class="main">Replace the LED strip with Ethernet</button> while the others keep running.</li>
 </ol>
 
 <main>
@@ -61,10 +61,9 @@
 
   <section id="chip" aria-label="The chip">
     <div id="map"></div>
-    <p class="words"><b>Cluster</b>: half of the chip. <b>Thread</b> (T): a small program that runs at the same time as the
-      others. <b>Line unit</b> (LU): shift registers and timers next to the pins, with one <b>eFPGA</b> of 16 LUTs that you
-      program in Verilog. <b>Group</b>: what belongs to one protocol, here one colour; the others cannot touch it.
-      <b>Host</b>: the computer that loads the programs through an SPI port.</p>
+    <p class="words"><b>Cluster</b>: half of the chip. <b>Thread</b> (T): a small program. All run at once. <b>Line unit</b> (LU): shift
+      registers and timers at the pins, and an <b>eFPGA</b>, 16 LUTs for your Verilog. <b>Group</b>: one protocol, one
+      colour. No other can touch it. <b>Host</b>: loads it all.</p>
   </section>
 
   <section id="scope" aria-label="Wires">
@@ -75,6 +74,7 @@
       <span class="zoom"><button id="out" aria-label="See more time">−</button><output id="span"></output><button id="in" aria-label="See less time">+</button></span>
       <span id="held"></span>
     </div>
+    <p id="verdict" role="status" hidden></p>
     <canvas id="waves" tabindex="0" role="img" aria-label="Levels of the wires, with the decoded bytes under them. Arrow keys move, plus and minus change the scale."></canvas>
     <div id="tip" hidden></div>
   </section>
@@ -83,7 +83,7 @@
     <div data-part="terminal"><h3>UART terminal</h3>
       <pre id="heard" aria-label="What the chip has sent"></pre>
       <input id="typed" placeholder="Type here" autocapitalize="off" autocomplete="off" spellcheck="false" aria-label="Type to the chip"></div>
-    <div data-part="strip"><h3>LED strip</h3><div id="leds"></div><p id="strip"></p></div>
+    <div data-part="strip"><h3>LED strip</h3><div id="leds"></div><p id="strip" title="A 0: 250 to 380 ns high, 700 to 1,000 low. A 1: 650 to 950 ns high, 580 to 600 low. A bit: 1,250 to 1,850 ns. Between pictures: more than 280 µs. They meet the data sheets V1.0 and V5"></p></div>
     <div data-part="ethernet" hidden><h3>Computer on the cable</h3><p id="ethernet"></p></div>
     <div data-part="can"><h3>CAN node</h3><p id="can"></p></div>
     <div data-part="i2c"><h3>Reader of the I2C sensor</h3>

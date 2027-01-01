@@ -109,7 +109,7 @@ def main(path):
         sys.exit(f"the pins differ in {different:,} of {clocks:,} clocks")
     print(f"- the same level and enable of every pin in {clocks:,} clocks, with {moves:,} moves")
     at = next(i for i, (_, command, data) in enumerate(requests) if command & 0x8000 and command >> 12 & 7 == 0
-              and command & 0xFFF == EFPGA + 0x100 and data)      # the first LUT of the strip
+              and 0 <= (command & 0xFFF) - EFPGA - 0x100 < 39 and data)     # the first LUT of the strip
     clock, command, data = requests[at]
     for bit in range(16):
         spoiled = requests[:at] + [(clock, command, data ^ 1 << bit)] + requests[at + 1:]

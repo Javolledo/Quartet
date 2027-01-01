@@ -38,6 +38,7 @@ struct Chip {
 
     std::vector<Word> words;                            // what the host still has to send, and when each word is due
     size_t word{};
+    uint32_t lost{};                                    // words that came while the one before still waited
     bool loading{};
     std::vector<uint16_t> answers;
 
@@ -85,9 +86,15 @@ void sense() {
 void tick() {
     const bool record = recording();
     const auto before = packed(chip.out);
+    const auto due = [](const Word &w) { return w.ps * CLOCK_DIV < uint64_t(chip.clock + 1) * CLOCK_PS; };
+    if (chip.request.valid && chip.word + 1 < chip.words.size() && due(chip.words[chip.word + 1])) ++chip.lost;
     if (!chip.request.valid && chip.word < chip.words.size()) {
         auto &w = chip.words[chip.word];
-        if (w.ps * CLOCK_DIV < uint64_t(chip.clock + 1) * CLOCK_PS) {
+        if (due(w)) {
+            // `dropped`, the last field, stays 0: the host port of the page cannot lose a word. A word takes 120 clocks at
+            // 8 MHz. It waits for a clock without ld or st, or for the program memory of a thread that is halted, and every
+            // cluster of the page has two threads that never run: one clock in four is free, whatever the programs do.
+            // `lost` counts the words for which this was not true, and the test wants 0.
             chip.request = {0, uint16_t(w.command & 4095), w.data, 1, uint8_t(w.command >> 15),
                             uint8_t(w.command >> 12 & 7), 0};
             if (record) chip.requests.push_back({chip.clock, w.command, w.data, chip.loading});
@@ -152,11 +159,13 @@ uint32_t chip_run(uint32_t until, uint32_t watch) {
 }
 uint32_t chip_clock() { return chip.clock; }
 uint32_t chip_fights() { return chip.fights; }
+uint32_t chip_lost() { return chip.lost; }
 
 // One command of the host (spec, section 12), as verif/bench/model.py: a write is asked for when its last bit has
 // arrived, and a read when the word before it starts. ps: when the select falls. half: half a period of its clock.
 void chip_host(const uint16_t *frame, unsigned count, double ps, uint32_t half, unsigned loading) {
     const uint16_t command = frame[0], write = command & 0x8000;
+    if (chip.word < chip.words.size()) ++chip.lost;
     chip.words.clear();
     chip.answers.clear();
     chip.word = 0;

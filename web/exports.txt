@@ -5,6 +5,7 @@ _chip_compare
 _chip_drive
 _chip_fights
 _chip_host
+_chip_lost
 _chip_mark
 _chip_pulls
 _chip_read
