@@ -1,0 +1,35 @@
+# The kernel of this runner is the other end of the wires: it finds the chip as a USB device with its own drivers, and pings it over 10BASE-T. See verif/linux.
+name: linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Tools and kernel modules
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iverilog iputils-arping "linux-modules-extra-$(uname -r)"
+          for module in vhci-hcd cdc_acm usbhid tun; do sudo modprobe $module; done
+          python -m venv .venv && .venv/bin/pip install -r test/requirements.txt
+      - name: USB serial port, USB keyboard, and ping, on the model
+        run: sudo .venv/bin/python -B verif/linux/run.py --native --all
+      - name: The same with an error planted in each
+        run: sudo .venv/bin/python -B verif/linux/run.py --native --all --bad
+      - name: The serial port and ping on the RTL
+        run: |
+          sudo .venv/bin/python -B verif/linux/run.py --native --case usb_full_cdc --chip rtl
+          sudo .venv/bin/python -B verif/linux/run.py --native --case eth10_linux --chip rtl
