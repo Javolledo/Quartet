@@ -50,8 +50,8 @@ jobs:
           [ -n "$run" ] || { echo "no layout yet"; exit 0; }
           gh run download "$run" --name tt_submission --dir build/layout
           mkdir -p web/build/layout
-          cp build/layout/*.oas web/build/layout/tinytapeout.oas
-          pdk="$(jq -r .PDK build/layout/pdk.json)"
+          cp "$(find build/layout -name '*.oas')" web/build/layout/tinytapeout.oas
+          pdk="$(jq -r .PDK "$(find build/layout -name pdk.json)")"
           cat > web/build/layout/index.html <<END
           <!DOCTYPE html>
           <html lang="en"><meta charset="utf-8"><title>Quartet: layout</title>
