@@ -63,7 +63,7 @@ FIXED = [
 # Only with a configuration: USB 2.0, section 9.4
 CONFIGURED = [
     ((0x0081, 0, 0), "ZERO", 2), ((0x0081, 0, 1), "ZERO", 2), ((0x0A81, 0, 0), "ZERO", 1), ((0x0A81, 0, 1), "ZERO", 1),
-    ((0x0B01, 0, 0), "ready", 0), ((0x0B01, 0, 1), "ready", 0),
+    ((0x0B01, 0, 0), "clear_in2", 0), ((0x0B01, 0, 1), "data_interface", 0),
     ((0x0082, 0, 0x81), "HALT_IN1", 2), ((0x0082, 0, 0x01), "HALT_OUT1", 2), ((0x0082, 0, 0x82), "HALT_IN2", 2),
     ((0x0102, 0, 0x81), "clear_in1", 0), ((0x0102, 0, 0x01), "clear_out1", 0), ((0x0102, 0, 0x82), "clear_in2", 0),
     ((0x0302, 0, 0x81), "halt_in1", 0), ((0x0302, 0, 0x01), "halt_out1", 0), ((0x0302, 0, 0x82), "halt_in2", 0)]
@@ -126,13 +126,14 @@ def add(board, *, cluster=0, threads=(0, 1, 2), unit=None, group=0, pins=("uio0"
 
     values = {"RECEIVER": receiver << 8, "GOOD": 0x800D, "GOOD_LONG": 0x001A, "TXC_SYNC": 15 | more,
               "TXC_WORD": 15 | TAG_CRC | more, "TXC_BYTE": 7 | TAG_CRC | more, "TXC_CRC": 15 | isa.TXC_CRC | more,
-              "TXC_EOP": 2 | TAG_EOP, "TXC_LONG": 15 | TAG_LONG | more, "W_NAK": word(NAK), "FLIP": word(DATA0) ^ word(DATA1),
-              "T_DATA": 4096}
+              "TXC_EOP": 2 | TAG_EOP, "TXC_LONG": 15 | TAG_LONG | more, "W_NAK": word(NAK), "W_ACK": word(ACK),
+              "FLIP": word(DATA0) ^ word(DATA1), "T_DATA": 4096}
     pages["answer"] = {a[key]: value for key, value in values.items()}
 
     page = {i: 0 for i in range(c["RECEIVER"])}
-    values = {"RECEIVER": receiver << 8, "REQUEST": receiver << 8 | r["CONTROL_BUF"], "W_ACK": word(ACK), "W_NAK": word(NAK), "W_STALL": word(STALL),
-              "W_DATA0": word(DATA0), "W_DATA1": word(DATA1), "FLIP": word(DATA0) ^ word(DATA1), "TOK_ZERO": base,
+    values = {"RECEIVER": receiver << 8, "CONTROL_FLIP": r["CONTROL_FLIP"], "W_ACK": word(ACK),
+              "W_NAK": word(NAK), "W_STALL": word(STALL), "W_DATA0": word(DATA0), "W_DATA1": word(DATA1),
+              "FLIP": word(DATA0) ^ word(DATA1), "TOK_ZERO": base,
               "TOK_EP1": base ^ token(0, 1), "TOK_EP2": base ^ token(0, 2), "TOK_NONE": none}
     page.update((c[key], value) for key, value in values.items())
     page.update((c["TOK_BITS"] + i, base ^ token(1 << i, 0)) for i in range(7))

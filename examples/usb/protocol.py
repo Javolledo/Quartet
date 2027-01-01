@@ -52,7 +52,7 @@ class Host(dev.Host):
     async def refused(self, key, length=0):
         try:
             await self.request(key, length)
-        except ValueError:
+        except dev.Stalled:
             return
         raise AssertionError("accepted %04x %04x %04x" % key)
 
@@ -146,6 +146,11 @@ class Bus:
                 self.op = event.raw[0]
             last = event if event.raw else None
         return min(result), max(result)
+
+    def forgive(self, *rules):
+        """The USB host of this test breaks these rules on purpose, each of them, and the chip may break no other."""
+        report = self.chip.report
+        report.violations = [v for v in report.violations if v.rule not in rules]
 
     async def good(self, bad_packets=0):
         """No broken rule, no error in the chip, and it still works."""
@@ -245,16 +250,14 @@ async def chapter9(dut):
         try:
             await host.transaction(dev.IN, 1, 1)
             raise AssertionError("a halted endpoint answers")
-        except ValueError:
+        except dev.Stalled:
             pass
         await host.request((0x0102, 0, 0x81))
         assert await host.request((0x0082, 0, 0x81), 2) == b"\0\0"
         host.toggle = 0
-        bus.checker.toggles[5 | 1 << 7, True] = 0                               # the checker does not know this request
         await bus.deliver(NO_KEY)
         await host.request((0x0B01, 0, 0))
         host.toggle = 0
-        bus.checker.toggles[5 | 1 << 7, True] = 0
         # HID
         await bus.deliver(KEY)
         assert await host.request((0x01A1, 0x0100, 0), 8) == KEY
@@ -342,8 +345,8 @@ async def edges(dut, neighbours, **settings):
         await host.request((0x0900, 1, 0))
         assert await host.request(CONFIG, 255) == bus.device.descriptors[CONFIG]
         assert await host.transaction(dev.IN, 1, 0) is None
-        rules = {rule.rule for rule in bus.chip.report.violations} - {"RESET", "RECOVER"}     # the reset was short
-        assert not rules, rules
+        bus.forgive("RESET", "RECOVER")                                         # the reset was short
+        bus.chip.report.clean()
         assert await bus.chip.read(0, 0x607, 2) == [0, 0]
         return times
 
@@ -527,6 +530,7 @@ async def resets(dut, *names):
                 bus.chip.pull(bus.names[1], 1)
                 await delay(5000)
                 host.due, host.address, retries = None, 0, host.retries
+                bus.chip.report.violations.clear()                              # a cut packet can break any rule
                 try:
                     if count % 2:
                         await host.eop()
@@ -536,10 +540,11 @@ async def resets(dut, *names):
                     await again()
                     errors = await bus.keyboard(lambda keyboard: keyboard.errors())
                     assert not errors["thread"] and not errors["line unit"] and host.retries == retries, errors
+                    bus.forgive("RECOVER", "KEEP")                              # no 10 ms, and no frames
+                    bus.chip.report.clean()
                 except Exception as error:
                     raise AssertionError("reset after %s, %s bits" % (name, bits)) from error
                 count += 1
-        bus.chip.report.violations.clear()                                      # the resets cut packets and are short
         print(count, "resets", flush=True)
 
 
@@ -570,7 +575,8 @@ async def setup_sizes(dut):
                 assert await host.request((0x0880, 0, 0), 1) == b"\x01"
         errors = await bus.keyboard(lambda keyboard: keyboard.errors())
         assert errors == {"bad packets": bad, "thread": 0, "line unit": 0} and not host.retries, errors
-        bus.chip.report.violations.clear()                                      # the checker does not accept these sizes
+        bus.forgive("SIZE", "KEEP")
+        bus.chip.report.clean()
 
 
 @cocotb.test(skip=HARDWARE)
@@ -634,7 +640,8 @@ async def toggles(dut):
                 await received(1, b"", lost)
                 assert await host.request((0x02A1, 0, 0), 1) == bytes([count])
                 count += 1
-        bus.chip.report.violations.clear()                                      # the checker does not expect wrong toggles
+        bus.forgive("TOGGLE", "ORDER", "KEEP")
+        bus.chip.report.clean()
         print(3 * count, "control transfers", flush=True)
 
 
@@ -651,11 +658,140 @@ async def suspend(dut):
         await host.eop()
         host.due = dev.now() + 50_000
         await host.sleep_ms(2)
-        bus.chip.report.violations.clear()
+        bus.forgive("STUFF", "KEEP")                                            # the long K
+        bus.chip.report.clean()
         bus.checker.last_keep = None
         await bus.deliver(KEY)
         assert await host.request((0x0880, 0, 0), 1) == b"\x01"
         await bus.good()
+
+
+@cocotb.test(skip=HARDWARE)
+async def idle_repeat(dut):
+    """After the idle time the same report goes again. The host computer sends a new one before, during and after that, and
+    ACKs are lost. Until its ACK comes, data cannot change (8.6.4), and no report may be lost."""
+    async with Bus(dut) as bus:
+        host, old, count = bus.host, KEY, 0
+        await bus.enumerate()
+        await bus.deliver(old)
+        await host.request((0x0A21, 0x0100, 0))                                 # every 4 frames
+        for lost in range(3):
+            for early in range(3):                                              # packets with the old report before the new one
+                count += 1
+                new = bytes((0, 0, count, 0, 0, 0, 0, 0))
+                await host.sleep_ms(6)
+                seen, task, sent = [], None, 0
+                while new not in seen:
+                    if sent == early:
+                        task = bus.chip.spawn(bus.keyboard(lambda keyboard: keyboard.send(new)))
+                        await delay(60_000)
+                    assert sent < 12, (lost, early, seen)
+                    await host.send(dev.token(dev.IN, 5, 1))
+                    raw = (await host.read(18)).raw
+                    sent += 1
+                    if raw != bytes([dev.NAK]):
+                        report = old if not seen else new
+                        assert raw == dev.data(host.toggle, report), (lost, early, sent, raw)
+                        if sent % (lost + 1) == 0:
+                            await host.time.wait(3 * dev.BIT)
+                            await host.send(bytes([dev.ACK]))
+                            host.toggle ^= 1
+                            seen.append(report)
+                    await host.time.wait(20 * dev.BIT)
+                await task
+                old = new
+        await host.request((0x0A21, 0, 0))
+        await host.sleep_ms(8)
+        assert await host.transaction(dev.IN, 1, host.toggle) is None
+        bus.forgive("ORDER", "KEEP")                                            # the lost ACKs
+        await bus.good()
+
+
+@cocotb.test(skip=HARDWARE)
+async def long_ack(dut):
+    """A handshake is one byte. A longer one is none, 8.4.5, so the same data come again."""
+    async with Bus(dut) as bus:
+        host, want = bus.host, bus.device.descriptors[DEVICE]
+        await bus.enumerate()
+        task = bus.chip.spawn(bus.keyboard(lambda keyboard: keyboard.send(KEY)))
+        await host.transaction(dev.SETUP, 0, 0, struct.pack("<4H", *DEVICE, 18))
+        await delay(60_000)
+        for endpoint, toggle, payload in ((1, 0, KEY), (0, 1, want[:8]), (0, 0, want[8:16])):
+            for extra in (b"\0", bytes([dev.ACK]), b"\x12\x34", b""):
+                await host.send(dev.token(dev.IN, 5, endpoint))
+                assert (await host.read(18)).raw == dev.data(toggle, payload), (endpoint, toggle, extra)
+                await host.time.wait(3 * dev.BIT)
+                await host.send(bytes([dev.ACK]) + extra)
+                await delay(60_000)
+                assert not endpoint or task.done() == (not extra)
+        await task
+        bus.forgive("SIZE", "KEEP")
+        await bus.good()
+
+
+@cocotb.test(skip=HARDWARE)
+async def lights_data(dut):
+    """Only the one byte after SET_REPORT changes the lights, and only once. GET_REPORT gives it back: HID 1.11, 7.2.1."""
+    async with Bus(dut) as bus:
+        host = bus.host
+        await bus.enumerate()
+
+        async def lights():
+            return await bus.keyboard(lambda keyboard: keyboard.lights())
+
+        def setup(*request):
+            return host.transaction(dev.SETUP, 0, 0, struct.pack("<4H", *request))
+
+        for value in (5, 2):
+            await setup(0x0921, 0x0200, 0, 1)
+            assert await lights() == (0 if value == 5 else 5)
+            await host.transaction(dev.OUT, 0, 1, bytes([value]))
+            for again in (value, value ^ 7, 7):                                 # as if the ACK had been lost
+                await host.transaction(dev.OUT, 0, 1, bytes([again]))
+                assert await lights() == value
+            assert await host.transaction(dev.IN, 0, 1) == b""
+            await host.transaction(dev.OUT, 0, 1, b"\x07")
+            assert await lights() == value
+            assert await host.request((0x01A1, 0x0200, 0), 1) == bytes([value])
+        # A byte in the last stage of a transfer that reads, after a request without data, and after one that cut SET_REPORT
+        for request, size in (((0x0880, 0, 0), 1), ((0x0A21, 0x0500, 0), 0)):
+            await setup(0x0921, 0x0200, 0, 1)
+            await setup(*request, size)
+            await host.transaction(dev.OUT, 0, 1, b"\x07")
+            assert await lights() == 2, request
+        bus.forgive("TOGGLE")
+        await bus.good()
+
+
+@cocotb.test(skip=HARDWARE)
+async def seventh_one(dut):
+    """Data whose CRC ends in six ones, with both levels. A seventh one in the place of the stuffed zero is an error. If the
+    zero is not there and the packet ends, it is good: up to six bits without a change may come before the end, 7.1.9.1."""
+    async with Bus(dut) as bus:
+        host, bad, now = bus.host, 0, 125
+        await bus.enumerate()
+        for idle in (0x91, 0x9E, 0x92):
+            for ending, good in (("seven", False), ("zero", True), ("seven", False), ("six", True)):
+                levels = dev.encode(dev.data(0, struct.pack("<4H", 0x0A21, idle << 8, 0, 0)))
+                assert len(set(levels[-8:-1])) == 1 and levels[-1] != levels[-2]
+                levels = {"zero": levels, "six": levels[:-1], "seven": levels[:-1] + [levels[-2]]}[ending]
+                await host.send(dev.token(dev.SETUP, 5, 0))
+                await host.time.wait(2 * dev.BIT)
+                for level in levels:
+                    dev.drive(host.pair, level)
+                    await host.time.wait(dev.BIT)
+                await host.eop()
+                event = await host.read(18)
+                assert (event and event.raw) == (bytes([dev.ACK]) if good else None), (idle, ending, event)
+                await host.time.wait(20 * dev.BIT)
+                if good:
+                    assert await host.transaction(dev.IN, 0, 1) == b""
+                    now = idle
+                assert await host.request((0x02A1, 0, 0), 1) == bytes([now]), (idle, ending)
+                bad += not good
+        assert "STUFF" in {rule.rule for rule in bus.chip.report.violations}    # the checker wants the zero from a sender
+        bus.forgive("STUFF", "ORDER", "TOGGLE")
+        await bus.good(bad)
 
 
 @cocotb.test()

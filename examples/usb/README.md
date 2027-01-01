@@ -2,7 +2,7 @@
 
 Low speed device, 1.5 Mbit/s. The chip answers the USB host alone: enumeration, HID requests, reports.
 
-One thread, one line unit: 16 LUTs, 256 program words, 245 data words.
+One thread, one line unit: 16 LUTs, 256 program words, 248 data words.
 
 Pins: `pins=(D+, D-)`, any `uio`. D- needs 1.5 kohm to 3.3 V; `attach` names a pin that feeds it.
 Settings: `hz`, `vendor`, `product`, `name`, `report`, `interval`, `self_powered`, `threads`, `group`, `cluster`.
@@ -20,7 +20,9 @@ keyboard.type("hello\n")
 print(keyboard.lights(), keyboard.errors())
 ```
 
-Measured: answers in 4.4 to 5.5 bits at 60 MHz (limit 6.5). Chip from 54 MHz, or 48 MHz with a fixed cable. Clock error ±1.49 %.
+Measured: answers in 4.1 to 5.1 bits at 60 MHz (limit 6.5). Chip from 54 MHz, or 48 MHz with a fixed cable. Clock error ±1.49 %.
 
 Standard: USB 2.0 chapters 8 and 9, HID 1.11 boot keyboard. Missing: remote wakeup, low suspend current, and the 18-bit limit
-for the ACK of the host. The analog levels are not tested.
+for the ACK and the data of the host. The analog levels are not tested.
+
+`GET_STATUS` of endpoint 0 is answered with index 0 and refused with 0x80, as 9.3.4 allows.

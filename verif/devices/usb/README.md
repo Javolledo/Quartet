@@ -52,7 +52,7 @@ violate several instances of one rule.
 | Rule | Measured requirement | Section | Negative stimulus |
 |---|---|---|---|
 | LINE | J to K starts a packet; SE1 and same-polarity SE0/SE1 glitches invalid | [§7.1.7.1][usb] | One BT at 11 or 50 ps SE0 glitch |
-| SKEW | D+/D− crossing separation below 100 ps in the ideal driver model | [§7.1.3, table 7-12][usb] | 100 ps |
+| SKEW | Distance of the D+ and D− edges ≤1.06 ns (FS) or ≤19.9 ns (LS). Derived from the crossover voltage, see below | [§7.1.2.1, table 7-7][usb] | 0.1 ns (LS) and 0.01 ns (FS) more |
 | RATE | LS 1.5 Mbit/s: host ±500 ppm, function ±15000 ppm; FS 12 Mbit/s: host ±500 ppm, function ±2500 ppm | [§7.1.11, tables 7-9, 7-10][usb] | LS +2000/+16000 ppm; FS +3000 ppm |
 | TXJ | Whole-packet driver jitter relative to recovered clock ≤25/10 ns (LS) or ≤2.0/1.0 ns (FS); total jitter relative to nominal ≤25/14 ns down, ≤95/150 ns up (LS) or ≤3.5/4.0 ns (FS) | [§7.1.13.1.1, tables 7-5, 7-9, 7-10][usb] | 15 ns paired, 26 ns consecutive, or whole-packet wander |
 | RXJ | Receiver input total jitter ≤75/45 ns down, ≤152/200 ns up (LS) or ≤18.5/9.0 ns (FS) | [§7.1.15.1, tables 7-9, 7-10][usb] | 80, 48 and 160 ns displacements |
@@ -65,7 +65,7 @@ violate several instances of one rule.
 | CRC5 | Token/SOF CRC on 11 bits | [§8.3.5.1][usb] | Invert last CRC bit |
 | CRC16 | Data CRC on unstuffed payload, including zero length (0000 hex) | [§8.3.5.2][usb] | Invert last CRC bit or FFFF on ZLP |
 | ORDER | Valid token/data/handshake sequence; host ACK required after valid IN data; no NAK/STALL on SETUP; no doubled handshake | [§§8.4.6, 8.5.3–4][usb] | Orphan ACK, missing host ACK, or NAK/STALL on SETUP |
-| TOGGLE | SETUP DATA0, control starts DATA1, interrupt starts DATA0, advance on ACK, reset non-EP0 on SET_CONFIGURATION | [§§8.6.1–4, 9.1.1.5][usb] | First interrupt DATA1 |
+| TOGGLE | SETUP DATA0, control starts DATA1, interrupt starts DATA0, advance on ACK. SET_CONFIGURATION, SET_INTERFACE and CLEAR_FEATURE(ENDPOINT_HALT) go back to DATA0 | [§§8.6.1–4, 9.1.1.5, 9.4.5][usb] | First interrupt DATA1, or no return to DATA0 after each request |
 | ADDR | Single attached device only answers assigned address after SET_ADDRESS recovery | [§9.2.6.3][usb] | Response to address 6 after SET_ADDRESS(5) |
 | TURN | SE0-to-J to next K (or keep-alive) ≥2 response BT. Within transaction ≤7.5 BT host, <7.5 BT captive function | [§7.1.18.1][usb] | 1.8 and 8 BT |
 | TIMEOUT | Host waits ≥18 BT before new token after unanswered IN, data needing handshake, or corrupted response | [§7.1.19.1][usb] | Retry at 17 BT or 5 BT after CRC16 |
@@ -82,18 +82,30 @@ violate several instances of one rule.
   same-direction differential crossings so constant rise/fall skew cancels.
   The configured edge_error bounds endpoint uncertainty per crossing, with
   2 ps rounding slack. Short traces cannot separate slow phase wander from
-  frequency error. The digital model treats paired pin edges as cable skew
-  and groups common-mode transients up to 210 ns (LS) or 14 ns (FS). It
+  frequency error. The digital model pairs the edges
+  of both pins and groups common-mode transients up to 210 ns (LS) or 14 ns (FS). It
   cannot measure analog crossover, termination or slew.
+* The 100 ps of table 7-12 (T_SKEW, §7.1.3) belong to the cable, not to
+  the driver, so they are not a rule here. For the driver the standard
+  gives the crossover voltage, 1.3 to 2.0 V. With equal edges from 0 to
+  3.3 V that last the shortest time allowed, 4 ns (FS) or 75 ns (LS), two
+  edges that start 1.06 or 19.9 ns apart still cross inside. This is our
+  derivation, for a model without analog levels.
 * Direction follows the transaction phase. Start the observer at reset or
   with default toggles. A damaged token or a capture cut mid-transaction
   can make subsequent direction and toggle attribution ambiguous. Visible
   ACK means success to the observer. It cannot prove receipt at the far
   end. The keyboard waits about 17 BT from SE0-to-J for ACK, within the
-  16–18 BT window. Only early retries are directly observable. It commits
-  address, configuration and IN state on ACK.
+  16–18 BT window. The checker does not count an ACK or host data that
+  come 18 BT or more after the last packet. For an ACK between 16 and
+  18 BT it takes either toggle next. The keyboard commits address,
+  configuration and IN state on ACK.
+* `Checker(interfaces={number: endpoint addresses})` says which toggles
+  SET_INTERFACE resets. Without it, interface 0 has all the endpoints.
+* A STALL raises `Stalled`, a ValueError, so a test can tell a refused
+  request from a broken one.
 * The tests sweep opposite ppm extremes with 0.3 ns (LS) or 0.05 ns (FS)
-  oscillator jitter and 99 ps skew. The ms parameter scales only long
+  oscillator jitter and 99 ps skew. Others use 197 ps and the limit. The ms parameter scales only long
   intervals, tested at 1000000 and 200000 ns. At the slow host frequency
   extreme, frame scheduling caps the interval at 1.0005 ms to respect the
   separate frame limit. Before each attempt the host budgets worst-case
@@ -113,8 +125,9 @@ violate several instances of one rule.
   Bus contention producing X is raised by the shared Pin.
 * Endpoints and the checker in receiver mode tolerate one apparent extra
   NRZI one at EOP (§7.1.9.1). The source checker still requires whole
-  octets. Seven consecutive ones, a missing final stuffed zero and bad
-  CRCs remain errors.
+  octets. Seven consecutive ones and bad CRCs remain errors. So does a
+  missing final stuffed zero, which a sender must send, although a
+  receiver has to accept the packet without it (§7.1.9.1).
 
 ## Independent comparison
 
@@ -123,7 +136,7 @@ real-time D+/D− capture as 48 MHz binary samples (bits 0 and 1) and
 prints the expected packet bytes. Replaying the 48 MHz capture through
 the unmodified `libsigrokdecode` `usb_signalling` decoder matched reset
 and all 107 packet byte strings verbatim. This checks decoding at sample
-resolution, which cannot resolve 100 ps skew.
+resolution, which cannot resolve the skew.
 
 ```sh
 USB_CAPTURE=usb.bin .venv/bin/python verif/devices/usb/run.py

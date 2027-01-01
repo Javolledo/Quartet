@@ -9,17 +9,16 @@
 .equ TOK0, 0                    ; token of endpoint 0 at the present address
 .equ NEXT_TOK, 1                ; TOK0 from the end of this control transfer on
 .equ CONFIG, 2
-.equ HALT, 3                    ; endpoint 1: 0 open, 1 halted, negative without a configuration
+.equ PROTOCOL, 3
 .equ PID0, 4                    ; SYNC and PID of the next data of endpoint 0
 .equ PID1, 5
-.equ REPLY, 6                   ; what is left to send in endpoint 0: page address, and bytes << 8. Bit 15: refused
-.equ IDLE, 7                    ; repeat the report after this time, unit 4 ms. 0 never
-.equ PROTOCOL, 8
-.equ N_STATE, 9
-.equ INIT, 9
+.equ IDLE, 6                    ; repeat the report after this time, unit 4 ms. 0 never
+.equ HALT, 7                    ; endpoint 1: 0 open, 1 halted, negative without a configuration. Last: see `copy`
+.equ N_STATE, 8
+.equ INIT, 8
 ; ---- counters and results, read by the host
 .equ FRAMES, 21                 ; keep-alives
-.equ TAKEN, 22                  ; the REPORT that the USB host acknowledged last
+.equ TAKEN, 22                  ; the REPORT that the USB host acknowledged last. 0: it has to go again
 .equ SENT, 23
 .equ LAST, 24                   ; FRAMES at that time
 .equ LEDS, 25                   ; low byte
@@ -42,11 +41,15 @@
 .equ AT_BUF, 27                 ; address of BUF
 .equ T_TURN, 28                 ; from the end of a packet to the answer, and longest SE0 that is not a reset
 .equ GOOD, 30                   ; CRC register after good data
-.equ STEP, 31                   ; REPLY after a packet: 4 words more, 8 bytes less
+.equ STEP, 31                   ; r6 after a packet: 4 words more, 8 bytes less
+.equ AT_STATE, 16               ; addresses
+.equ AT_TABLE, 17
+.equ AT_TOK_BITS, 18
+.equ SET_REPORT, 20             ; r6 while the data of SET_REPORT have not come
 .equ W_ACK, 55                  ; SYNC and PID
 .equ W_NAK, 56
 .equ W_STALL, 57
-.equ W_DATA1, 58
+.equ W_DATA1, INIT+PID0
 .equ W_DATA0, INIT+PID1
 .equ FLIP, 59                   ; DATA0 <-> DATA1
 .equ TOK_EP1, 19                ; what changes in a token from endpoint 0 to 1
@@ -55,7 +58,6 @@
 .equ N_REQUESTS, 24
 .equ N_CONFIGURED, 5            ; the last ones only exist with a configuration
 .equ TOK_ZERO, INIT+TOK0
-.equ TOK_BITS, 200              ; 7 words: what each bit of the address changes in a token
 
 .equ ACK, 0xD2
 .equ IN, 0x69
@@ -67,16 +69,31 @@
 
 ; r4: what the last packet left open. 0, the PID of a token whose data comes next, or PID0 or PID1 if our data waits
 ; for its ACK. r5: return address
+; r6: what is left to send in endpoint 0, page address and bytes << 8. Bit 15: the request is refused
 
-reset:  ldi   r1, 0
-        own   r1, r1
+reset:  ld    r1, [AT_STATE]
         ldi   r2, N_STATE
-copy:   ld    r7, [r1+INIT]
-        st    r7, [r1]
+copy:   ld    r6, [r1+INIT]     ; the last one is negative, so endpoint 0 refuses until the next SETUP
+        st    r6, [r1]
         addi  r1, 1
         djnz  r2, copy
         notify 2
         waitp DM, 1
+
+; ---- a keep-alive, or a reset. After the idle time the report goes again. Marked here and not at its token, because until
+; its ACK comes it has to be the same one, also if the host computer already has a new one: 8.6.4
+alive:  ld    r3, [FRAMES]
+        addi  r3, 1
+        st    r3, [FRAMES]
+        ld    r2, [IDLE]
+        shl   r2, r2
+        shl   r2, r2
+        bz    listen
+        ld    r7, [LAST]
+        sub   r3, r7
+        cmp   r3, r2
+        bn    listen
+        st    r1, [TAKEN]       ; 0, and after a reset another value that is no report
 
 ; ---- one packet
 listen: ld    r1, [AT_BUF]
@@ -125,25 +142,19 @@ eop:    ld    r7, [T_TURN]
         cmpi  r0, IN
         bnz   listen
 
-; ---- IN at endpoint 1: a new report, or the same one after the idle time
+; ---- IN at endpoint 1
         ld    r7, [HALT]
         or    r7, r7
         bn    listen
         bnz   stall
-        ld    r1, [REPORT]
+        ld    r1, [SENT]
         ld    r7, [TAKEN]
+        or    r7, r7
+        bz    again
+        ld    r1, [REPORT]
         cmp   r1, r7
-        bnz   fresh
-        ld    r2, [IDLE]
-        shl   r2, r2
-        shl   r2, r2
         bz    nak
-        ld    r3, [FRAMES]
-        ld    r7, [LAST]
-        sub   r3, r7
-        cmp   r3, r2
-        bn    nak
-fresh:  st    r1, [SENT]
+again:  st    r1, [SENT]
         ldi   r4, PID1
         ld    r0, [PID1]
         jmp   reply
@@ -152,19 +163,15 @@ ep0:    cmpi  r0, IN
         bz    in0
         mov   r4, r0            ; SETUP or OUT
         jmp   listen
-in0:    ld    r1, [REPLY]
-        or    r1, r1
+in0:    or    r6, r6
         bn    stall             ; with nothing left, the empty packet that ends a transfer
+        mov   r1, r6
         ldi   r4, PID0
         ld    r0, [PID0]
         jmp   reply
-alive:  ldi   r1, FRAMES
-        jmp   count
-bad:    ldi   r1, BAD
-count:  own   r1, r1
-        ld    r7, [r1]
+bad:    ld    r7, [BAD]
         addi  r7, 1
-        st    r7, [r1]
+        st    r7, [BAD]
         jmp   listen
 
 ; ---- send. r0 SYNC and PID, r1 what to send. A handshake if r4 = 0
@@ -206,17 +213,17 @@ end:    waite LU.TXE
 ; ---- ACK of our data. r2 is what was open
 other:  cmpi  r0, ACK
         bnz   data
+        cmpi  r1, 1
+        bnz   listen            ; 8.4.5
         cmpi  r2, PID1
         bz    ack1
         cmpi  r2, PID0
         bnz   listen
-        ld    r1, [REPLY]
         ld    r7, [STEP]
-        add   r1, r7
+        add   r6, r7
         bnn   more
-        ldi   r1, 0
-more:   st    r1, [REPLY]
-        ld    r7, [NEXT_TOK]
+        ldi   r6, 0
+more:   ld    r7, [NEXT_TOK]
         st    r7, [TOK0]
         jmp   flip
 ack1:   ld    r7, [SENT]
@@ -243,11 +250,14 @@ data:   ld    r7, [GOOD]
         bz    ack               ; the stages after SETUP start with DATA1. The wrong one gets ACK and no more: 8.6
         cmpi  r0, DATA1
         bnz   bad
-        ld    r7, [REPLY]
-        or    r7, r7
+        or    r6, r6
         bn    stall
-        cmpi  r1, 4             ; one byte: only SET_REPORT sends data. If not, the status stage
-        bnz   ack
+        ld    r7, [SET_REPORT]
+        cmp   r6, r7
+        bnz   ack               ; the status stage, or the same data again
+        cmpi  r1, 4
+        bnz   ack               ; not one byte
+        ldi   r6, 0
         ld    r7, [BUF+2]
         st    r7, [LEDS]
         notify 2
@@ -270,11 +280,9 @@ setup:  cmpi  r0, DATA0
         st    r7, [NEXT_TOK]
         ld    r7, [W_DATA1]
         st    r7, [PID0]
-        not   r7, r7            ; bit 15 is now 1: refused, unless the table has it
-        st    r7, [REPLY]
+        not   r6, r7            ; bit 15 is now 1: refused, unless the table has it
         ld    r0, [VALUE]
-        ldi   r1, TABLE
-        own   r1, r1
+        ld    r1, [AT_TABLE]
         ldi   r2, N_REQUESTS
 find:   ld    r3, [r1]
         ld    r7, [REQUEST]
@@ -298,26 +306,24 @@ found:  cmpi  r2, N_CONFIGURED+1
         ld    r7, [CONFIG]
         cmpi  r7, 0
         bz    listen
-legal:  st    r4, [REPLY]
-        ld    r1, [r1+3]
-        swap  r3, r1
+legal:  ld    r6, [r1+3]
+        swap  r3, r6
         andi  r3, 0xFF
         bz    order
         ld    r7, [LENGTH]
         cmp   r7, r3
-        bnn   whole
-        andi  r1, 0xFF          ; the host asked for less
+        bnn   listen
+        andi  r6, 0xFF          ; the host asked for less
         swap  r7, r7
-        or    r1, r7
-whole:  st    r1, [REPLY]
+        or    r6, r7
         jmp   listen
-order:  own   r1, r1            ; without data for the host, the answer is the address of some code
+order:  own   r1, r6            ; without data for the host, the answer is the address of some code
+        ldi   r6, 0
         jr    r1
 
 set_address:
         ld    r3, [TOK_ZERO]
-        ldi   r1, TOK_BITS
-        own   r1, r1
+        ld    r1, [AT_TOK_BITS]
 bit:    tsti  r0, 1
         bz    zero
         ld    r7, [r1]

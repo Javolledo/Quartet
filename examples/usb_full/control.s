@@ -5,8 +5,8 @@
 .equ TOK0, 0
 .equ TOK1, 1
 .equ TOK2, 2
-.equ IN0_FIRST, 3
-.equ OUT0_HAND, 4
+.equ OUT0_HAND, 3
+.equ IN0_FIRST, 4
 .equ IN1_FIRST, 5
 .equ IN2_FIRST, 6
 .equ IN1_STOP, 7
@@ -16,6 +16,10 @@
 .equ OUT1_PID, 11
 .equ IN0_AT, 12
 .equ IN0_BYTES, 13
+.equ N_STATE, 12
+.equ OUT0_WORDS, 15             ; words of the data that came for endpoint 0, or 0
+.equ INIT, 24
+.equ AT_CONTROL, 55
 ; ---- own page
 .equ CONFIG, 0
 .equ LINES, 1                   ; bit 0 DTR, the terminal is open. Bit 1 RTS
@@ -27,9 +31,11 @@
 .equ HALT_IN1, 10               ; 1: halted
 .equ HALT_OUT1, 11
 .equ HALT_IN2, 12
+.equ INDEX, 13                  ; of the request, and its length
+.equ LENGTH, 14
 ; ---- constants
 .equ RECEIVER, 16               ; address of its page
-.equ REQUEST, 27               ; address of the data of SETUP
+.equ CONTROL_FLIP, 27           ; what changes between the addresses of both buffers
 .equ W_ACK, 17
 .equ W_NAK, 18
 .equ W_STALL, 19
@@ -50,9 +56,18 @@
 .equ S_ANSWER, 0
 .equ S_ADDRESS, 1
 .equ S_CODING, 2
+.equ N_CODING, 7                ; bytes. With the CRC they are 5 words, and 8 bits in the last one or 9 with a stretched bit
+.equ W_CODING, 5
 
         ld    r5, [RECEIVER]
-reset:  ldi   r0, 0
+reset:  mov   r1, r5
+        ldi   r2, N_STATE
+copy:   ld    r7, [r1+INIT]
+        st    r7, [r1]
+        addi  r1, 1
+        djnz  r2, copy
+        ldi   r0, 0
+        st    r0, [r5+OUT0_WORDS]
         st    r0, [CONFIG]
         st    r0, [LINES]
         st    r0, [STAGE]
@@ -65,8 +80,9 @@ event:  cmpi  r7, 3
 
 ; ---- the USB host has the present packet, or it has sent data
         ld    r0, [STAGE]
-        cmpi  r0, S_CODING
-        bz    coding
+        ld    r1, [r5+OUT0_WORDS]
+        or    r1, r1
+        bnz   came
         cmpi  r0, S_ADDRESS
         bnz   more
         ld    r7, [NEXT_TOK]
@@ -84,14 +100,23 @@ more:   ld    r1, [r5+IN0_AT]
         ldi   r1, 0             ; an empty packet, also if the USB host asks for more than there is
 left:   st    r1, [LEFT]
         jmp   publish
-coding: ld    r4, [REQUEST]
-        ld    r7, [r4]
-        st    r7, [CODING]
-        ld    r7, [r4+1]
-        st    r7, [CODING+1]
-        ld    r7, [r4+2]
+came:   ldi   r7, 0
+        st    r7, [r5+OUT0_WORDS]
+        cmpi  r0, S_CODING
+        bnz   idle              ; the end of an answer
+        cmpi  r1, W_CODING
+        bnz   refuse
+        ld    r7, LU.STAT       ; of the same packet: the next one needs 100 clocks
+        swap  r7, r7
+        addi  r7, 0x10
+        tsti  r7, 0x80
+        bz    refuse
+        jal   r4, last
+        st    r6, [CODING]
+        st    r0, [CODING+1]
+        ld    r7, [INDEX]
         st    r7, [CODING+2]
-        ld    r7, [r4+3]
+        ld    r7, [LENGTH]
         st    r7, [CODING+3]
         notify 2
         ldi   r7, S_ANSWER      ; the next event is the ACK of the status stage
@@ -111,7 +136,19 @@ give:   teste MAIL0 | MAIL1, get
         st    r3, [r5+IN0_FIRST]
         jmp   idle
 
-setup:  ld    r4, [REQUEST]
+; ---- copies the last good packet of endpoint 0, before the receiver writes there again. Returns to r4, changes r3, r7
+last:   ld    r3, [r5+AT_CONTROL]
+        ld    r7, [CONTROL_FLIP]
+        xor   r3, r7
+        ld    r6, [r3]          ; type and request
+        ld    r0, [r3+1]        ; value
+        ld    r7, [r3+2]
+        st    r7, [INDEX]
+        ld    r7, [r3+3]
+        st    r7, [LENGTH]
+        jr    r4
+
+setup:  jal   r4, last
         ld    r7, [W_DATA1]
         st    r7, [PID]
         ldi   r7, S_ANSWER
@@ -119,8 +156,6 @@ setup:  ld    r4, [REQUEST]
         ld    r7, [W_NAK]       ; the receiver did it before, but this thread can have had an old answer on its way
         st    r7, [r5+IN0_FIRST]
         st    r7, [r5+OUT0_HAND]
-        ld    r6, [r4]          ; type and request
-        ld    r0, [r4+1]        ; value
         ldi   r1, TABLE
         own   r1, r1
         ldi   r2, N_REQUESTS
@@ -133,7 +168,7 @@ find:   ld    r3, [r1]
         addi  r3, 1             ; 0xFFFF: any value
         bnz   next
 value:  ld    r3, [r1+2]
-        ld    r7, [r4+2]
+        ld    r7, [INDEX]
         cmp   r3, r7            ; index
         bz    found
 next:   addi  r1, 4
@@ -155,7 +190,7 @@ legal:  ld    r7, [W_ACK]
         andi  r1, 0xFF
         bz    order
         st    r7, [r5+IN0_AT]
-        ld    r7, [r4+3]
+        ld    r7, [LENGTH]
         cmp   r7, r1
         bnn   whole
         mov   r1, r7            ; the USB host asked for less
@@ -166,6 +201,9 @@ order:  st    r1, [LEFT]
         jr    r7                ; without data for the USB host, the answer is the address of some code
 
 set_coding:
+        ld    r7, [LENGTH]
+        cmpi  r7, N_CODING
+        bnz   refuse
         ldi   r7, S_CODING
         st    r7, [STAGE]
         jmp   idle
@@ -218,12 +256,18 @@ tokens: st    r3, [r5+TOK1]
         st    r2, [r5+TOK2]
         jmp   ready
 
-clear_in1:                      ; r0 is 0 and r3 is W_NAK
+data_interface:                 ; SET_INTERFACE: as if both endpoints were new, 9.1.1.5
+        jal   r4, open_in1
+        jmp   clear_out1
+open_in1:                       ; r0 is 0 and r3 is W_NAK
         ld    r7, [W_DATA0]
         st    r7, [r5+IN1_PID]
         st    r0, [HALT_IN1]
         st    r0, [r5+IN1_STOP]
         st    r3, [r5+IN1_FIRST]
+        jr    r4
+clear_in1:
+        jal   r4, open_in1
         jmp   ready
 clear_out1:
         ld    r7, [W_DATA0]

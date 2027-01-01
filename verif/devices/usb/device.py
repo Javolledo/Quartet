@@ -14,6 +14,11 @@ SE0, J, K, SE1 = range(4)
 OUT, IN, SOF, SETUP = 0xe1, 0x69, 0xa5, 0x2d
 DATA0, DATA1, ACK, NAK, STALL = 0xc3, 0x4b, 0xd2, 0x5a, 0x1e
 TOKENS, DATA, HAND = (OUT, IN, SETUP), (DATA0, DATA1), (ACK, NAK, STALL)
+T_MIN, T_MAX = 16, 18                       # §7.1.19.1: who waits for a packet gives up between these bit times
+
+
+class Stalled(ValueError):
+    """The device answered STALL."""
 
 
 @dataclass(frozen=True)
@@ -35,12 +40,20 @@ class Speed:
     eopt: tuple
     eopt_both: bool
     max_payload: int
+    rise_min: float
+
+    @property
+    def skew_max(self):
+        """Distance of both edges that still cross between 1.3 and 2.0 V (§7.1.2.1, V_CRS). Our derivation: with equal
+        edges from 0 to 3.3 V, 10 to 90 % in rise_min, a skew s moves the crossing by s / 2 times the slope."""
+        slope = .8 * 3.3 / self.rise_min
+        return 2 * min(3.3 / 2 - 1.3, 2.0 - 3.3 / 2) / slope
 
 
 LOW = Speed("low", 1e3 / 1.5, 1, 2, .015, 1250, 1500, 670, 210,
-            (25, 14), (95, 150), (75, 45), (152, 200), (25, 10), (-40, 100), False, 8)
+            (25, 14), (95, 150), (75, 45), (152, 200), (25, 10), (-40, 100), False, 8, 75)
 FULL = Speed("full", 1e3 / 12, 2, 1, .0025, 160, 175, 82, 14,
-             (3.5, 4.0), (3.5, 4.0), (18.5, 9.0), (18.5, 9.0), (2.0, 1.0), (-2, 5), True, 64)
+             (3.5, 4.0), (3.5, 4.0), (18.5, 9.0), (18.5, 9.0), (2.0, 1.0), (-2, 5), True, 64, 4)
 SPEEDS = {"low": LOW, "full": FULL}
 
 
@@ -223,8 +236,10 @@ async def receive(pair, report, clock=None, timeout=None, speed="low", dribble=T
             ev.end = end
             if final != sp.j:
                 report.add("EOP", "SE0 not followed by J")
+            elif end - t > 2500:
+                ev.kind = "reset"                               # also if it cuts a packet
             elif not ev.edges:
-                ev.kind = "reset" if end - t > 2500 else ("keep" if sp is LOW else "se0")
+                ev.kind = "keep" if sp is LOW else "se0"
                 if ev.kind == "se0":
                     report.add("EOP", "unexpected isolated SE0 at full speed")
             elif end - t < sp.eop_rx_min - .001:
@@ -327,6 +342,8 @@ class Keyboard(Port):
         elif not typ and not index and not length and ((req == 5 and value < 128) or
                                                         (req == 9 and value in (0, 1))):
             self.action, self.ctrl = (req, value), b""
+        elif (typ, req, value, index, length) in ((1, 11, 0, 0, 0), (2, 1, 0, 0x81, 0)) and self.configuration:
+            self.action, self.ctrl = ("restart", 0), b""        # SET_INTERFACE, CLEAR_FEATURE(ENDPOINT_HALT)
 
     def commit(self):
         ep = self.pending
@@ -338,6 +355,8 @@ class Keyboard(Port):
             req, value = self.action
             if req == 5:
                 self.address = value
+            elif req == "restart":
+                self.toggle = 0
             else:
                 self.configuration, self.toggle = value, 0
             self.action = self.ctrl = None
@@ -471,7 +490,7 @@ class Host(Port):
                 await self.time.wait((3 if ev.raw else 19) * bt)
             pid = ev.raw[0] if ev and ev.raw else None
             if pid == STALL:
-                raise ValueError("endpoint stalled")
+                raise Stalled("endpoint stalled")
             if pid == NAK:
                 self.naks += 1
                 if op == SETUP:
@@ -553,11 +572,12 @@ class Host(Port):
 class Checker:
     """Independent bus observer. Infer direction from the transaction phase."""
     def __init__(self, pair, report, ms=1e6, receiver=False, edge_error=0, reset_ms=50,
-                 speed="low", single_device=True):
+                 speed="low", single_device=True, interfaces=None):
+        """interfaces: {number: addresses of its endpoints}. None: interface 0 has all of them."""
         self.pair, self.report, self.ms = pair, report, ms
         self.sp = get_speed(speed)
         self.receiver, self.edge_error, self.reset_ms = receiver, edge_error, reset_ms
-        self.single_device = single_device
+        self.single_device, self.interfaces = single_device, interfaces
         self.events, self.packets, self.keeps = [], [], []
         self.ready = self.previous = self.last_keep = None
         self.phase, self.toggles = None, {}
@@ -578,7 +598,7 @@ class Checker:
     def timing(self, ev, upstream):
         r, sp = self.report, self.sp
         edges = ev.edges
-        if ev.skew >= .0995:
+        if ev.skew > sp.skew_max:
             r.add("SKEW", f"crossing separation {ev.skew:.3f} ns")
         if len(edges) < 2:
             return sp.bit
@@ -616,7 +636,21 @@ class Checker:
                 r.add("TXJ", "opposite-edge whole-packet residual exceeds limit")
         return period
 
-    def track(self, raw, end_time):
+    def restart(self, request):
+        """Endpoints that go back to DATA0 when this request ends: (number, IN) of each, §§9.1.1.5, 9.4.5."""
+        typ, req, value, index, length = request
+        every = {(key >> 7, direction) for key, direction in self.toggles if key >> 7}
+        if (typ, req, length) == (0, 9, 0):
+            return every
+        if (typ, req, length) == (1, 11, 0):
+            addresses = None if self.interfaces is None else self.interfaces.get(index, ())
+            return every if addresses is None else {(a & 15, bool(a & 0x80)) for a in addresses}
+        if (typ, req, value, length) == (2, 1, 0, 0):
+            return {(index & 15, bool(index & 0x80))}
+        return set()
+
+    def track(self, raw, end_time, gap=0):
+        """gap: bit times since the packet before."""
         p = raw[0]
         if p == SOF:
             if self.phase in ("out", "host_ack"):
@@ -630,11 +664,22 @@ class Checker:
             self.key = int.from_bytes(raw[1:], 'little') & 2047
             self.phase = "in" if p == IN else "out"
             return
+        if p in DATA and self.phase == "out" and gap >= T_MAX:
+            self.phase = None                               # the device has given up: no answer
+            return
+        if p == ACK and self.phase == "host_ack" and gap > T_MIN:
+            # The same for the ACK of its data. In between it may have given up or not, so any toggle is right.
+            if gap < T_MAX:
+                self.toggles[self.key, True] = None
+            self.phase = None
+            return
         if p in DATA and self.phase in ("in", "out"):
             if self.op == SETUP and len(raw) != 11:
                 self.report.add("SIZE", f"SETUP data must be 8 bytes, got {len(raw) - 3}")
             key = (self.key, self.op == IN)
             expected = 0 if self.op == SETUP else self.toggles.get(key, 0)
+            if expected is None:
+                expected = DATA.index(p)
             if p != DATA[expected]:
                 self.report.add("TOGGLE", f"expected DATA{expected}, got {p:02x}")
             if self.op == SETUP and len(raw) == 11:
@@ -650,13 +695,10 @@ class Checker:
                 self.toggles[self.key, self.op == IN] = self.next_toggle
                 if self.op == IN and (self.key >> 7) == 0 and self.setup_req:
                     typ, req, val, idx, length = self.setup_req
-                    if not typ and not idx and not length:
-                        if req == 5 and val < 128:
-                            self.pending_addr = (val, end_time + 2 * self.ms)
-                        elif req == 9:
-                            dev = self.key & 127
-                            for k in [k for k in self.toggles if (k[0] & 127) == dev and (k[0] >> 7)]:
-                                self.toggles[k] = 0
+                    if (typ, req, idx, length) == (0, 5, 0, 0) and val < 128:
+                        self.pending_addr = (val, end_time + 2 * self.ms)
+                    for endpoint, direction in self.restart(self.setup_req):
+                        self.toggles[self.key & 127 | endpoint << 7, direction] = 0
                     self.setup_req = None
         elif p in (NAK, STALL) and self.phase in ("in", "device_ack"):
             if self.op == SETUP:
@@ -703,7 +745,7 @@ class Checker:
             r.add("RECOVER", "packet before reset recovery")
         token_start = bool(ev.raw and ev.raw[0] in TOKENS + (SOF,))
         upstream = not token_start and self.phase in ("in", "device_ack")
-        period = self.timing(ev, upstream)
+        period, gap = self.timing(ev, upstream), 0
         if self.previous is not None:
             gap = (ev.start - self.previous) / period
             if gap < 2 - .0001:
@@ -730,7 +772,7 @@ class Checker:
         self.previous = ev.end
         if ev.raw:
             self.packets.append(ev.raw)
-            self.track(ev.raw, ev.end)
+            self.track(ev.raw, ev.end, gap)
         else:
             self.phase = "corrupt_wait" if self.phase in ("in", "out", "device_ack") else None
 

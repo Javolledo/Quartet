@@ -26,6 +26,7 @@
 ; longest wait for the end: 18 bits, a packet of 64 bytes and its stuffing. And for the CRC of SETUP
 .equ T_DATA, 11
 .equ T_CRC, 90
+.equ W_ACK, 12
 .equ IN_BUF, 64                 ; 2 buffers of 64 words, 32 of them for data. The last word: bytes
 .equ BUF_MASK, 63
 
@@ -56,7 +57,7 @@ arm:    ld    r7, [T_DATA]
         teste LUX.EV0           ; the end of the token
         jmp   hear
 ; ---- job: the same for SETUP, when 8 bytes have come. In a packet that is too short, 1 or 2 of them are its CRC
-setup:  ld    r0, [r4+HAND]
+setup:  ld    r0, [W_ACK]
         ld    r6, [TXC_SYNC]
         ld    r7, [TXC_LONG]
         teste LUX.EV0           ; the end of the token, or of 6 or 7 bytes. 3 instructions later could be that of 8

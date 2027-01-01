@@ -14,7 +14,7 @@ from quartet.asm import assemble_file
 
 HERE = Path(__file__).parent
 BIT_RATE = 1_500_000
-HZ_MIN = 48_000_000                 # measured: 7.1 bits. From 54 MHz on, 6.5: the limit without a fixed cable
+HZ_MIN = 48_000_000                 # measured: 6.8 bits, good with a fixed cable. From 54 MHz on, 5.9, and the limit is 6.5
 RATE_ERROR = 0.015                  # USB 2.0, section 7.1.11
 ANY = 0xFFFF                        # value of a request that is not looked at
 SYNC = 0x80
@@ -102,7 +102,7 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui
     replies = descriptors(vendor, product, release, name, report, interval, self_powered, milliamps)
     n_requests = N_FIXED + len(replies)
     settings = {"N_REQUESTS": n_requests, "N_CONFIGURED": len(CONFIGURED)}
-    program = assemble_file(HERE / "usb.s", pins={"DM": dm}, defines={**settings, "TOK_BITS": 0})
+    program = assemble_file(HERE / "usb.s", pins={"DM": dm}, defines=settings)
     at = {key: entry["value"] for key, entry in program.names.items() if entry["kind"] != "pin"}
 
     base = token(0, 0)
@@ -111,15 +111,16 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui
     more = isa.TXC_MORE
     word = lambda pid: pid << 8 | SYNC
     initial = {"TOK0": base, "NEXT_TOK": base, "CONFIG": 0, "HALT": 0xFFFF, "PID0": word(DATA1), "PID1": word(DATA0),
-               "REPLY": 0x8000, "IDLE": 125, "PROTOCOL": 1}                 # 500 ms, and not the boot protocol
+               "IDLE": 125, "PROTOCOL": 1}                 # 500 ms, and not the boot protocol
     values = {
         "RX_OFF": ctrl, "RX_ON": ctrl | isa.CTRL_RXEN,
         "TXC_SYNC": 15 | TAG_SYNC | more, "TXC_WORD": 15 | TAG_CRC | more, "TXC_BYTE": 7 | TAG_CRC | more,
         "TXC_CRC": 15 | isa.TXC_CRC | more, "TXC_EOP": 3 | TAG_EOP,
-        "AT_BUF": thread << 8 | at["BUF"], "T_TURN": round(2.5e-6 * hz), "GOOD": 0x800D, "STEP": 4 - 0x800 & 0xFFFF,
-        "W_ACK": word(ACK), "W_NAK": word(NAK), "W_STALL": word(STALL), "W_DATA1": word(DATA1),
+        "AT_BUF": thread << 8 | at["BUF"], "AT_STATE": thread << 8, "AT_TABLE": thread << 8 | at["TABLE"],
+        "SET_REPORT": at["BAD"] | 1 << 8, "T_TURN": round(2.5e-6 * hz), "GOOD": 0x800D, "STEP": 4 - 0x800 & 0xFFFF,
+        "W_ACK": word(ACK), "W_NAK": word(NAK), "W_STALL": word(STALL),
         "FLIP": word(DATA0) ^ word(DATA1), "TOK_EP1": base ^ token(0, 1),
-        "FRAMES": 0, "SENT": 0, "LAST": 0, "LEDS": 0, "BAD": 0, "TAKEN": 0, **(constants or {})}
+        "FRAMES": 0, "SENT": 0, "LAST": 0, "LEDS": 0, "BAD": 0, "TAKEN": 0, "AT_TOK_BITS": 0, **(constants or {})}
     data = {at[key]: value for key, value in values.items()}
     data.update((at["INIT"] + at[key], value) for key, value in initial.items())
     data.update((i, 0) for i in range(at["N_STATE"]))
@@ -131,29 +132,31 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui
     for key, raw in sorted(replies.items(), key=lambda item: -len(item[1])):
         padded = raw + bytes(len(raw) % 2)
         answers[key] = page.put(struct.unpack("<%dH" % (len(padded) // 2), padded), True) | len(raw) << 8
+    data[at["AT_TOK_BITS"]] = thread << 8 | page.put([base ^ token(1 << i, 0) for i in range(7)], False)
     reports = [page.put([0] * 4, True) | 8 << 8 for _ in range(2)]
-    tok_bits = page.put([base ^ token(1 << i, 0) for i in range(7)], False)
-    zero = page.put([0], False)
-    power = page.put([int(self_powered)], False)
-    data[at["TAKEN"]] = reports[0]
+    data[at["TAKEN"]] = data[at["SENT"]] = reports[0]
 
     one, two = 1 << 8, 2 << 8
     fixed = [
         ((0x01A1, 0x0100, 0), reports[0]),                                  # GET_REPORT: first, see REPORT in usb.s
-        ((0x0921, 0x0200, 0), at["listen"]),                                # SET_REPORT: its byte comes later
+        ((0x0921, 0x0200, 0), values["SET_REPORT"]),                        # its byte comes later
+        ((0x01A1, 0x0200, 0), at["LEDS"] | one),
         ((0x02A1, 0, 0), at["IDLE"] | one), ((0x0A21, ANY, 0), at["set_idle"]),
         ((0x03A1, 0, 0), at["PROTOCOL"] | one),
         ((0x0B21, 0, 0), at["set_protocol"]), ((0x0B21, 1, 0), at["set_protocol"]),
         ((0x0500, ANY, 0), at["set_address"]),
         ((0x0900, 0, 0), at["set_config"]), ((0x0900, 1, 0), at["set_config"]), ((0x0880, 0, 0), at["CONFIG"] | one),
-        ((0x0080, 0, 0), power | two), ((0x0082, 0, 0), zero | two)]
+        ((0x0080, 0, 0), None), ((0x0082, 0, 0), None)]
+    # Words that are always 0 and 1: the values of two keys
+    keys = [key for key, _ in fixed]
+    zero, set_one = (at["TABLE"] + 4 * keys.index((0x0B21, value, 0)) + 1 for value in (0, 1))
+    fixed[-2:] = [((0x0080, 0, 0), (set_one if self_powered else zero) | two), ((0x0082, 0, 0), zero | two)]
     answer = {**at, "zero": zero}                                         # last: the program also has a label `zero`
     last = [(key, answer[where] | size) for key, where, size in CONFIGURED]
     assert len(fixed) == N_FIXED - len(CONFIGURED)
     for i, (key, reply) in enumerate(fixed + sorted(answers.items()) + last):
         data.update((at["TABLE"] + 4 * i + j, word) for j, word in enumerate((*key, reply)))
 
-    program = assemble_file(HERE / "usb.s", pins={"DM": dm}, defines={**settings, "TOK_BITS": tok_bits})
     board.thread(thread, program, data=data, group=group, cluster=cluster)
     pin = isa.READ_PINS.index
     board.line_unit(unit, fabric=HERE / "usb.v", group=group, cluster=cluster, ctrl=ctrl, txc=values["TXC_SYNC"], div=div, mid=div // 2,
@@ -169,7 +172,7 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui
 CONFIGURED = [
     ((0x0081, 0, 0), "zero", 2 << 8), ((0x0082, 0, 0x81), "HALT", 2 << 8), ((0x0A81, 0, 0), "zero", 1 << 8),
     ((0x0B01, 0, 0), "clear_halt", 0), ((0x0102, 0, 0x81), "clear_halt", 0), ((0x0302, 0, 0x81), "set_halt", 0)]
-N_FIXED = 13 + len(CONFIGURED)
+N_FIXED = 14 + len(CONFIGURED)
 
 
 class Keyboard:

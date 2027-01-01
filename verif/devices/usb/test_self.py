@@ -1,10 +1,11 @@
 import os
+import struct
 
 import cocotb
 from cocotb.triggers import First, Timer, with_timeout
 
 from common import Report, Timebase, pin, set_wire, settle
-from device import (ACK, BIT, CONFIG, DATA, DEVICE, FULL, HID_REPORT, IN, J, K, NAK, OUT, SE0, SE1,
+from device import (ACK, BIT, CONFIG, DATA, DEVICE, FULL, HID_REPORT, IN, J, K, LOW, NAK, OUT, SE0, SE1,
                     SETUP, SOF, STALL, Checker, Host, Keyboard, crc5, crc16, data, delay, drive,
                     encode, now, release, sof, token)
 
@@ -156,7 +157,7 @@ async def negatives(dut):
         ppm = (2000 if case == "RATE" else 0, 16000 if case == "RATE-device" else 0)
         h, k, m, tasks = await setup(dut, ppm=ppm, ms=200000 if rule == "ADDR" else 1e6,
                                      live=rule == "ADDR",
-                                     skew=.100 if rule == "SKEW" else 0, receiver=rule == "RXJ")
+                                     skew=LOW.skew_max + .1 if rule == "SKEW" else 0, receiver=rule == "RXJ")
         if rule == "ADDR":
             await h.reset()
             await h.control(0, 5, 5, 0)
@@ -311,7 +312,7 @@ async def blind_spots(dut):
     drive(h.pair, J)
     await delay(BIT)
     drive(h.pair, SE0)
-    await Timer(50, "ps")  # < 100 ps SKEW limit, returns to J (no polarity change!)
+    await Timer(50, "ps")  # below the SKEW limit, returns to J (no polarity change!)
     drive(h.pair, J)
     await delay(BIT)
     await h.eop()
@@ -510,6 +511,196 @@ async def full_speed(dut):
             await h.send(sof(1), fault="CRC5")
         await stop(tasks)
         m.report.expect(rule)
+
+
+@cocotb.test()
+async def full_speed_negatives(dut):
+    """The rules that full_speed does not break, each with one error."""
+    await settle()
+    bt, limit = FULL.bit, FULL.skew_max
+    ending = len(encode(data(0, b"\xe7\xff"), None, FULL))           # the CRC ends in six ones and their stuffed zero
+    for case in ("SKEW", "EOPT-early", "EOPT-late", "RXJ-next", "RXJ-paired", "KEEP-late", "KEEP-missing", "LINE-SE1", "LINE-glitch",
+                 "ORDER-ACK", "ORDER-SOF", "EOP-alone", "EOP-receiver", "STUFF", "STUFF-end", "STUFF-dribble", "SIZE", "TURN",
+                 "TIMEOUT", "TOGGLE", "SYNC", "PID", "CRC16"):
+        rule, _, how = case.partition("-")
+        h, k, m, tasks = await setup(dut, skew=limit + .01 if rule == "SKEW" else 0, speed="full",
+                                     receiver=rule == "RXJ" or how in ("receiver", "dribble"))
+        poll = token(IN, 0, 1)
+        if rule == "EOPT":
+            await h.send(token(OUT, 0, 1))
+            await delay(2 * bt)
+            raw = data(0, b"\xff" * 8)                            # its last bit begins with an edge
+            await h.send(raw, offsets={len(encode(raw, None, FULL)): -2.5 if how == "early" else 5.5})
+        elif rule == "RXJ":
+            # Consecutive edges may move 18.5 ns, and every second one 9 ns.
+            await h.send(poll, offsets={2: 19} if how == "next" else {2: 9.5})
+        elif rule == "KEEP":
+            await h.send(sof(1))
+            await delay((1_000_600 if how == "late" else 1_100_000) - 35 * bt)
+            if how == "late":
+                await h.send(sof(2))
+        elif rule == "LINE":
+            drive(h.pair, SE1 if how == "SE1" else FULL.k)
+            await delay(bt)
+            if how == "glitch":
+                drive(h.pair, SE0)
+                await delay(.05)
+                drive(h.pair, FULL.k)                           # shorter than SKEW, and the same level as before: no edge
+            else:
+                drive(h.pair, FULL.j)
+            await delay(bt)
+            drive(h.pair, FULL.j)
+            await delay(bt)
+            release(h.pair)
+        elif case == "ORDER-ACK":
+            await k.send(bytes([ACK]))
+        elif case == "ORDER-SOF":
+            await h.send(token(OUT, 0, 1))
+            await delay(2 * bt)
+            await h.send(sof(1))
+        elif case == "EOP-alone":
+            await h.eop()
+        elif case == "EOP-receiver":
+            await h.send(poll, eop=80)
+        elif case in ("STUFF-end", "STUFF-dribble"):
+            # The stuffed zero is a one. With receiver=True the checker takes one bit more from a hub, but not this one.
+            await h.send(token(OUT, 0, 1))
+            await delay(2 * bt)
+            await states(h, encode(data(0, b"\xe7\xff"), None, FULL)[:-1] + [None], ending)
+        elif rule in ("TURN", "TOGGLE"):
+            await h.send(poll)
+            await delay((8 if rule == "TURN" else 2) * bt)
+            await k.send(data(int(rule == "TOGGLE"), b"fs"))
+        elif rule == "TIMEOUT":
+            await h.send(poll)
+            await delay(16 * bt)
+            await h.send(poll)
+        elif rule == "SIZE":
+            await h.send(data(0, bytes(65)))
+        elif rule in ("CRC16", "STUFF"):
+            await h.send(data(0, b"\x00\x3f"), fault=rule)
+        else:
+            await h.send(poll, fault=rule)
+        await stop(tasks)
+        try:
+            m.report.expect(rule)
+        except AssertionError as error:
+            raise AssertionError(case) from error
+
+
+async def states(port, levels, count):
+    """Sends these levels, one in each bit. None: no change."""
+    assert len(levels) == count
+    for level in levels:
+        if level is not None:
+            drive(port.pair, level)
+        await delay(port.sp.bit)
+    await port.eop()
+
+
+@cocotb.test()
+async def skew_limit(dut):
+    """Just below the limit of each speed, and what a real chip has, break no rule."""
+    await settle()
+    for speed, limit in (("low", LOW.skew_max), ("full", FULL.skew_max)):
+        assert 1 < limit < (20 if speed == "low" else 1.1), limit
+        for skew in (.197, limit - .01):
+            h, k, m, tasks = await setup(dut, skew=skew, speed=speed)
+            await h.send(token(IN, 0, 1))
+            await delay(2 * h.sp.bit)
+            await k.send(data(0, b"\xff" * 8))
+            await stop(tasks)
+            m.report.clean()
+            k.errors.clean()
+
+
+@cocotb.test()
+async def toggles_restart(dut):
+    """SET_INTERFACE and CLEAR_FEATURE(ENDPOINT_HALT) take their endpoints back to DATA0, §§9.1.1.5, 9.4.5, and no other."""
+    await settle()
+
+    async def transfer(h, k, op, endpoint, toggle):
+        await h.send(token(op, 0, endpoint))
+        await delay(2 * h.sp.bit)
+        sender, other = (k, h) if op == IN else (h, k)
+        await sender.send(data(toggle, b"12"))
+        await delay(2 * h.sp.bit)
+        await other.send(bytes([ACK]))
+        await delay(2 * h.sp.bit)
+
+    async def request(h, k, *fields):
+        await h.send(token(SETUP, 0, 0))
+        await delay(2 * h.sp.bit)
+        await h.send(data(0, struct.pack("<BBHHH", *fields)))
+        await delay(2 * h.sp.bit)
+        await k.send(bytes([ACK]))
+        await delay(2 * h.sp.bit)
+        await h.send(token(IN, 0, 0))
+        await delay(2 * h.sp.bit)
+        await k.send(data(1))
+        await delay(2 * h.sp.bit)
+        await h.send(bytes([ACK]))
+        await delay(2 * h.sp.bit)
+
+    interfaces = {0: (0x82,), 1: (0x01, 0x81)}
+    both = ((IN, 1), (OUT, 1))
+    for fields, restarted in (((1, 11, 0, 1, 0), both), ((1, 11, 0, 0, 0), ((IN, 2),)), ((2, 1, 0, 0x81, 0), ((IN, 1),)),
+                              ((2, 1, 0, 0x01, 0), ((OUT, 1),)), ((0, 9, 1, 0, 0), (*both, (IN, 2))), ((2, 3, 0, 0x81, 0), ())):
+        for wrong in (None, *both, (IN, 2)):
+            h, k, m, tasks = await setup(dut, speed="full")
+            m.interfaces = interfaces
+            for op, endpoint in (*both, (IN, 2)):
+                await transfer(h, k, op, endpoint, 0)
+            await request(h, k, *fields)
+            for where in (*both, (IN, 2)):
+                await transfer(h, k, *where, int((where in restarted) == (where == wrong)))
+            await stop(tasks)
+            try:
+                m.report.clean() if wrong is None else m.report.expect("TOGGLE")
+            except AssertionError as error:
+                raise AssertionError((fields, wrong)) from error
+    # The keyboard of this library does both
+    h, k, m, tasks = await setup(dut, ms=200000, live=True)
+    k.reports.extend([KEY, bytes(8), KEY])
+    await h.enumerate()
+    for fields in ((1, 11, 0, 0), (2, 1, 0, 0, 0x81)):
+        assert await h.poll() is not None
+        await h.control(*fields)
+        h.toggle = 0
+    assert await h.poll() == KEY
+    await stop(tasks)
+    m.report.clean()
+
+
+@cocotb.test()
+async def late_packets(dut):
+    """Who waits for a packet gives up 16 to 18 bits after the last one, §7.1.19.1. An ACK of the host that comes later does not
+    count, so the device has to repeat its data, and data that come later get no answer."""
+    await settle()
+    for speed in ("low", "full"):
+        for gap, toggle, rules in ((2, 1, set()), (2, 0, {"TOGGLE"}), (17, 0, {"TURN"}), (17, 1, {"TURN"}), (19, 0, {"TURN"}),
+                                   (19, 1, {"TURN", "TOGGLE"})):
+            h, k, m, tasks = await setup(dut, speed=speed)
+            bt = h.sp.bit
+            for toggled, wait in ((0, gap), (toggle, 2)):
+                await h.send(token(IN, 0, 1))
+                await delay(2 * bt)
+                await k.send(data(toggled, b"12"))
+                await delay((wait - 1) * bt)
+                await h.send(bytes([ACK]))
+                await delay(20 * bt)
+            await stop(tasks)
+            assert {v.rule for v in m.report.violations} == rules, (speed, gap, toggle, m.report.violations)
+        for gap, answer, rules in ((2, True, set()), (19, False, {"TURN"}), (19, True, {"TURN", "ORDER"})):
+            h, k, m, tasks = await setup(dut, speed=speed)
+            await h.send(token(OUT, 0, 1))
+            await delay((gap - 1) * h.sp.bit)
+            await h.send(data(0, b"12"))
+            await delay(2 * h.sp.bit)
+            if answer:
+                await k.send(bytes([ACK]))
+            await stop(tasks)
+            assert {v.rule for v in m.report.violations} == rules, (speed, gap, answer, m.report.violations)
 
 
 @cocotb.test()
