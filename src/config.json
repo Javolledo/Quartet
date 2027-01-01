@@ -64,6 +64,7 @@
     "flow": "Classic",
     "substituting_steps": {
       "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes",
+      "-OpenROAD.RepairDesignPostGRT": "Project.BufferSramInputs",
       "OpenROAD.IRDropReport": "Project.SramIRDropReport"
     }
   },
