@@ -19,6 +19,8 @@ FOLLOW_ERROR = 0.05                 # the same, when the time of a bit comes fro
 FOLLOW_HOLD = 0.35                  # of a cycle: the last chip stays so long after its sample
 SETUP = HOLD = 0.25                 # of a cycle, if the description says nothing
 REACTION = 3                        # clocks from an edge of CLK until the pin of data has changed, at most. A pulse has two more
+STARTS = 4                          # clocks from the first level of a device until CLK begins, at most. If the unit also sends, one more
+LOOKS = 0.05                        # of a cycle: a device that waits for the first level of a frame begins with CLK so much later
 
 
 def makes_clock(spec):
@@ -91,10 +93,20 @@ def pulse_ticks(spec):
 
 
 # ---------------------------------------------------------------- the chip makes the clock
-def own_clock(spec, d, listens, sends=True):
-    """Adds CLK on line[1], and data on line[0]. listens: also while the device speaks.
+def turns(spec, listens, sends=True):
+    """(lengths that the pattern of timing.uneven() may have, which tick of it a frame begins with)."""
+    counted = spec["line_code"]["kind"] in PULSES or spec["line_code"]["kind"] == "ppm4"
+    sizes = range(2, FEW_TICKS + 1)
+    if sends and counted:
+        sizes = (4 if spec["line_code"]["kind"] == "ppm4" else (pulse_ticks(spec) or (1,))[0],)
+    return sizes, ("any" if free_running(spec) else "run") if listens else "load"
 
-    The receive timer gives the time then, and TXSYNC has to be 1. It has to be 0 to send, so that a frame begins at once."""
+
+def own_clock(spec, d, listens, sends=True, pattern=()):
+    """Adds CLK on line[1], and data on line[0]. listens: also while the device speaks. pattern: see timing.period().
+
+    The receive timer gives the time then, and TXSYNC has to be 1. To send it has to be 0, so that a frame begins at once, if there is no
+    pattern."""
     kind, count, on = spec["line_code"]["kind"], None, "tx_act"
     if listens:
         on = "(run | tx_act)" if sends else "run"
@@ -116,6 +128,7 @@ def own_clock(spec, d, listens, sends=True):
         _data(spec, d, kind)
     if listens:
         _run(spec, d, count)
+    d.stretch(pattern, on)
 
 
 def _data(spec, d, kind):
@@ -150,8 +163,45 @@ def spare(spec, hz, steps=None):
     cycle. With them it comes so many clocks later than a change that follows the sample before."""
     clock, drift, cycle = 1e9 / hz, 1 + spec["clock"]["ppm"] * 1e-6, cycle_ns(spec)
     setup, shake = spec["wires"].get("setup_ns", SETUP * cycle), 2 * spec["clock"]["jitter_ns"]
-    late = (REACTION + 2 * has_shape(spec) + (steps or 0)) * clock
-    return ((cycle if steps else cycle / 2) / drift - shake - setup - late) / clock
+    if has_shape(spec):
+        return (pulse_room(spec) / drift - shake) / clock - REACTION - 2
+    return ((cycle if steps else cycle / 2) / drift - shake - setup) / clock - REACTION - (steps or 0)
+
+
+def half_step_ns(spec):
+    """A pulse that is so far from its place has come to the next one: half a slot, or half a bit if there is one pulse in each bit."""
+    return 1e9 / spec["rate_bps"] / (4 if spec["line_code"]["kind"] == "ppm4" else 2)
+
+
+def pulse_room(spec):
+    """Time that a pulse may come late without that. All of them follow their edge of CLK, but the first one of a frame may come before any edge,
+    and a device begins with CLK a little after it: to the device the other pulses are later by that, too."""
+    return half_step_ns(spec) - LOOKS * cycle_ns(spec) * rising(spec)
+
+
+def late_start(spec, hz):
+    """(ns from the first level of a device until CLK begins, how much later than its place the second pulse can be), at most. The first pulse
+    comes before any edge of CLK and the others follow theirs."""
+    begins = (STARTS + (spec["conversation"]["mode"] == "cmd_resp")) * 1e9 / hz
+    return begins, begins + spec["wires"]["data_delay_ns"] + 2 * spec["clock"]["jitter_ns"]
+
+
+def starting_in_time(spec, choose):
+    """The clocks of choose(spec) with which the second pulse of a device is less than half a step late, and so not in the next place. NoFit if
+    there is none, with the rate that has one."""
+    clocks = choose(spec)
+    if not makes_clock(spec) or not has_shape(spec) or spec["line_code"]["kind"] == "pwm" or free_running(spec):       # PWM only counts pulses
+        return clocks
+    good = lambda spec, clocks: [clock for clock in clocks if late_start(spec, clock[0])[1] <= half_step_ns(spec)]
+    found, rate = good(spec, clocks), spec["rate_bps"]
+    if found or not clocks:
+        return found
+    slower = ((spec | {"rate_bps": part * rate // 100}) for part in range(99, 0, -1))
+    kept = next((slow["rate_bps"] for slow in slower if good(slow, choose(slow))), 0)
+    begins, late = late_start(spec, max(clock[0] for clock in clocks))
+    from timing import NoFit
+    raise NoFit("rate", rate, kept, f"CLK begins up to {begins:.0f} ns after the first pulse of the device, so the second one can be {late:.0f} ns "
+                f"late, and after {half_step_ns(spec):.0f} ns it is in the place of another one: it keeps about {kept} bit/s")
 
 
 def steps(spec, hz):
@@ -243,6 +293,15 @@ def follow_shape(spec, hz):
         if off <= FOLLOW_ERROR and places[1] < ticks:
             found.append((off > EDGE_ERROR, ticks, places))
     return min(found)[1:] if found else None
+
+
+def no_shape(spec, hz):
+    """NoFit for a protocol without follow_shape(), with the rate that has one."""
+    from timing import NoFit
+    rate, room = spec["rate_bps"], _room(spec, hz)
+    kept = next((part * rate // 100 for part in range(99, 0, -1) if follow_shape(spec | {"rate_bps": part * rate // 100}, hz)), 0)
+    return NoFit("rate", rate, kept, f"the edges of CLK leave {room:.3g} clocks of each cycle for its pulses, and no whole number of clocks for a "
+                 f"step gives their lengths: it keeps about {kept} bit/s")
 
 
 def shape_fills(spec, hz, shape):

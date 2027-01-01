@@ -6,7 +6,7 @@ from cocotb.triggers import Event, First, with_timeout
 from cocotb.simtime import get_sim_time
 
 from common import delay
-from engine import ClockSource, Receiver, Transmitter
+from engine import ClockSource, Receiver, Transmitter, _fit_rate
 import clockwire
 import exchange
 import frame as wire
@@ -15,6 +15,7 @@ PATIENCE = 2                        # times that a frame may last
 GAP_SLACK = 0.05                    # bits: the checker measures the silence from edges that have jitter
 HOLDS = 0.1                         # periods: the chip may keep the last level so long after the end, and the checker counts from there
 ASKED = 0.9                         # part of the longest answer time. The description does not say when a device begins to ask
+APART = 1.85                        # periods without an edge: with less, the checker takes a command and its answer for one frame
 STILL = 1.2                         # periods without CLK between a command and its answer
 READY_NS = 30_000                   # the chip has seen the words of the host by then
 
@@ -56,14 +57,16 @@ class ShownClock:
         return self.end + (0 if clockwire.rising(spec) else clockwire.cycle_ns(spec) / 2)
 
     def steady(self, spec, hz):
-        """The chip makes CLK: in each frame its mean period is inside the tolerance, and no period is a clock of the chip away from it."""
+        """The chip makes CLK. The engine judges the rate of each frame, as it does with data: the edges are inside the jitter of a clock that is
+        inside the tolerance. And no period is more than a clock of the chip away from its length."""
         period, frames = clockwire.cycle_ns(spec), []
         for at in self.rises:
             if not frames or at - frames[-1][-1] > 1.5 * period:
                 frames.append([])
             frames[-1].append(at)
         drift = spec["clock"]["ppm"] * 1e-6
-        return all(abs((f[-1] - f[0]) / (len(f) - 1) / period - 1) <= drift + 1e-7
+        clock = spec["clock"]
+        return all(_fit_rate([(n * period, at) for n, at in enumerate(f)], clock["ppm"], clock["jitter_ns"])
                    and all(abs(b - a - period) <= 1e9 / hz + drift * period for a, b in zip(f, f[1:])) for f in frames if len(f) > 1)
 
     async def _run(self):
@@ -131,12 +134,12 @@ def only_clock(spec, payload):
     return wire.quiet_cycles(spec) or wire.ends_stuffed(spec, payload)
 
 
-async def takes_frames(spec, device, ready, frames, report, shown=None):
+async def takes_frames(spec, device, ready, frames, report, gap, shown=None):
     """A device that gives the clock takes frames from the chip, each one as soon as the description allows it.
 
     If the chip can show its first level before CLK moves, the device waits for it. If not, nothing tells that there is a frame, and the device
-    starts when the shortest gap is over. ready: an Event for each frame, when the host has given it. Gives the payloads, or None for a frame that
-    only the checker reads."""
+    starts when the gap is over. gap: bits of silence. ready: an Event for each frame, when the host has given it. Gives the payloads, or
+    None for a frame that only the checker reads."""
     idle, bit, got = spec["wires"]["idle"], 1e9 / spec["rate_bps"], []
     end, moved = None, LastMove(spec, device.pins)
     for number, payload in enumerate(frames):
@@ -144,14 +147,14 @@ async def takes_frames(spec, device, ready, frames, report, shown=None):
         late = not ready[number].is_set()
         await ready[number].wait()
         if end is not None:                         # the last level of a frame is not the first one of the next
-            await delay(max(end + wire.gap_bits(spec) * bit / 2 - get_sim_time("ns"), 0))
+            await delay(max(end + gap * bit / 2 - get_sim_time("ns"), 0))
         if clockwire.shows_start(spec):
             assert await leaves_rest(device.pins["data"], idle, 200 * bit + READY_NS), "the chip shows nothing"
-            await device.time.wait(0.05 * clockwire.cycle_ns(spec))
+            await device.time.wait(clockwire.LOOKS * clockwire.cycle_ns(spec))
         elif late or end is None:
-            await delay(READY_NS + (4 + wire.gap_bits(spec)) * bit)
+            await delay(READY_NS + (4 + gap) * bit)
         else:
-            await delay(max(end + (wire.gap_bits(spec) * max(device.time.scale, 1) + GAP_SLACK) * bit - get_sim_time("ns"), 0))
+            await delay(max(end + (gap * max(device.time.scale, 1) + GAP_SLACK) * bit - get_sim_time("ns"), 0))
         if shown:
             shown.frame(cycles)
         start = get_sim_time("ns")
@@ -213,7 +216,7 @@ class Conversation:
         """The chip gives CLK. It stops between the command and the answer."""
         idle, limit = self.spec["wires"]["idle"], self.limit + 20 * self.bit
         if answer is None:
-            await delay(exchange.LOOKS * self.bit)
+            await delay(exchange.QUIETS * self.bit)
             return await leaves_rest(self.pins["data"], idle, limit)
         if not await self.shown.still(STILL * clockwire.cycle_ns(self.spec), limit):
             return False
@@ -227,12 +230,12 @@ class Conversation:
         """The device gives CLK. Without a first level to see, it asks near the end of the time that the chip has."""
         spec, idle, end = self.spec, self.spec["wires"]["idle"], get_sim_time("ns")
         if clockwire.shows_start(spec):
-            await delay(exchange.LOOKS * self.bit)  # the last level of the command is not the first one of the answer
+            await delay(exchange.QUIETS * self.bit)  # the last level of the command is not the first one of the answer
             if not await leaves_rest(self.pins["data"], idle, self.limit + 20 * self.bit):
                 return False
-            await self.time.wait(0.05 * clockwire.cycle_ns(spec))
+            await self.time.wait(clockwire.LOOKS * clockwire.cycle_ns(spec))
         else:
-            await delay(ASKED * self.limit)
+            await delay(max(ASKED * self.limit, min(APART * clockwire.cycle_ns(spec), self.limit)))
         clock = ClockSource(spec, self.pins["clk"], self.time)
         if answer is None:
             cycles = ceil(wire.min_gap_bits(spec) / clockwire.cycle_bits(spec))

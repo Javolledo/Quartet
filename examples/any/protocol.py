@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "verif" / "draw")]
 
 from bench import Chip  # noqa: E402
-from common import Timebase, delay  # noqa: E402
+from common import delay  # noqa: E402
+import common  # noqa: E402
 from draw import draw_protocols  # noqa: E402
 from engine import Checker, ErrorInjection, Receiver, Transmitter  # noqa: E402
 from quartet.board import Board  # noqa: E402
@@ -27,34 +28,57 @@ import answer  # noqa: E402
 import clock_bench  # noqa: E402
 import clockwire  # noqa: E402
 import frame as wire  # noqa: E402
+import maker  # noqa: E402
 import linecode  # noqa: E402
 import receive as rx  # noqa: E402
 import send as tx  # noqa: E402
 
 SEED, COUNT = os.environ.get("ANY_SEED", "rehearsal"), int(os.environ.get("ANY_COUNT", "300"))
 SPECS = {spec["id"]: spec for spec in draw_protocols(SEED, COUNT)[0]}
-IDS = [int(i) for i in os.environ.get("ANY_IDS", "8,54,55,16,119,234,295,88,217,40").split(",")]
+IDS = [int(i) for i in os.environ.get("ANY_IDS", "8,35,54,55,16,119,140,234,295,88,217,40").split(",")]
 OF = {mode: [i for i in IDS if SPECS[i]["conversation"]["mode"] == mode] for mode in ("only_listen", "only_speak", "cmd_resp")}
 FRAMES = 6
 SPOIL = os.environ.get("ANY_SPOIL", "")             # negative control: "program" or "fabric"
 TRIES = 300                         # payloads, to find one that the checker can read
 STREAM = 50                         # frames without a pause
+FLOOD = 4                           # frames that the host does not read: more than the ring of a receiver holds
 DATA, SECOND, SHOWN = "uio0", "uio1", "uio7"      # SHOWN: CLK as the checker may see it, see clock_bench.py
 
 
+class Timebase(common.Timebase):
+    """The worst one that the description allows: every edge is off by the whole jitter, to one side or to the other."""
+
+    def wait(self, ns):
+        error = self.random.choice((-self.jitter_ns, self.jitter_ns))
+        length = max(ns * self.scale + error - self.error_ns, 0.01)
+        self.error_ns = error
+        return delay(length)
+
+
 @cache
-def compiled(number):
-    """What the compiler accepts, or its refusal. Or that the checker of the engine cannot judge it."""
-    spec = SPECS[number]
-    if not readable(spec, bytes(spec["frame"]["fixed_length"] or 1)):
-        most = wire.patience(spec)
-        return rx.NoFit("checker", most, most, "the compiler was not asked: a level of the header lasts longer than the "
-                        f"{most:.3g} bits without an edge that the checker of the engine takes for the end")
-    make = {"only_listen": tx.sender, "only_speak": rx.receiver, "cmd_resp": answer.answerer}
+def fitted(number):
+    """What the compiler accepts, or its refusal. Anything else that it raises is a mistake of the compiler, and the test fails."""
     try:
-        return make[spec["conversation"]["mode"]](spec)
-    except rx.NoFit as reason:
+        return protocols.fit(SPECS[number])
+    except protocols.NoFit as reason:
         return reason
+
+
+def compiled(number):
+    return fitted(number).found
+
+
+def not_run(dut, number):
+    """True if the compiler refuses the protocol, or if the checker of the engine cannot judge what the compiler accepts."""
+    found, spec = fitted(number), SPECS[number]
+    if isinstance(found, protocols.NoFit):
+        dut._log.info("%d no fit: %s: %s", number, found.key, found)
+    elif not readable(spec, bytes(spec["frame"]["fixed_length"] or 1)):
+        dut._log.info("%d not judged: a level of the header lasts longer than the %.3g bits without an edge that the checker of the engine takes "
+                      "for the end", number, wire.patience(spec))
+    else:
+        return False
+    return True
 
 
 def checker_gap(spec, frames=()):
@@ -89,10 +113,22 @@ def wires(chip, spec, driver=0):
 
 
 def payloads(spec, rng):
-    """Random lengths and contents, with the shortest and the longest one."""
+    """Random lengths and contents, with the shortest and the longest one. The last one goes on with the last level of the start pattern."""
     fixed = spec["frame"]["fixed_length"]
     lengths = [fixed] * FRAMES if fixed else [1, 64] + [rng.randint(1, 64) for _ in range(FRAMES - 2)]
-    return [readable(spec, bytes(rng.randrange(256) for _ in range(n))) for n in lengths]
+    return [readable(spec, bytes(rng.randrange(256) for _ in range(n))) for n in lengths[:-1]] + [readable(spec, goes_on(spec, rng, lengths[-1]))]
+
+
+def goes_on(spec, rng, size):
+    """A payload whose first bits would be stuffed one too soon if the start pattern counted too. Random data almost never shows that."""
+    first, n = spec["frame"]["start_bits"][-1], spec["stuffing"]["n"]
+    begins = len(spec["frame"]["preamble_bits"] + spec["frame"]["start_bits"])
+    for _ in range(TRIES * 10 if n else 0):
+        payload = bytes(rng.randrange(256) for _ in range(spec["frame"]["fixed_length"] or rng.randint(1, 64)))
+        payload = bytes([payload[0] & 0xFC | (FRAMES - 1) % 4]) + payload[1:]         # as commands() wants it
+        if wire.frame_bits(spec, payload)[begins:begins + n - 1] == [first] * (n - 1):
+            return payload
+    return bytes(rng.randrange(256) for _ in range(size))
 
 
 def readable(spec, payload):
@@ -122,6 +158,10 @@ def spoiled(board, sends, logic=None, clocked=False):
         thread["words"] = tuple(words)
     elif SPOIL == "fabric" and sends and clocked:   # CLK samples one moment of each bit, so all of it is wrong
         board._units[0, 1 if (0, 1) in board._units else 0]["cfg"] = tuple(rx.compiled(re.sub(r"(?<!input )\btx_bit\b", "(~tx_bit)", logic)))
+    elif SPOIL == "fabric" and sends and "chip0" in logic:             # see maker.py: nothing of the first half of each tick
+        wrong = re.sub(r"(assign line\[0\] = .*);", r"\1 & ~tx_half;", logic)
+        wrong = wrong if "input tx_half" in wrong else wrong.replace("input tx_bit", "input tx_bit, input tx_half")
+        board._units[0, 0]["cfg"] = tuple(rx.compiled(wrong))
     elif SPOIL == "fabric" and sends:               # the level turns in the middle of each tick. Only to invert it would be legal in NRZI
         wrong = re.sub(r"(?<!input )\btx_bit\b", "(tx_bit ^ tx_half)", logic)
         wrong = wrong if "input tx_half" in wrong else wrong.replace("input tx_bit", "input tx_bit, input tx_half")
@@ -156,7 +196,8 @@ async def receives(dut, spec, sign):
         port = await chip.host(lambda link: rx.Port(link, receiver))
         bit = 1e9 / spec["rate_bps"]
         await delay(20_000 + 20 * bit)
-        sent, bad, got = payloads(spec, rng), rng.randrange(1, FRAMES), []
+        sent, bad, got = payloads(spec, rng), rng.randrange(1, FRAMES - 1), []
+        gap = (checker_gap(spec) if checker and checker_gap(spec) else wire.min_gap_bits(spec)) * bit
         for number, payload in enumerate(sent):
             await device.send_frame(payload, inject=ErrorInjection(bad_bit=number == bad))
             if number % 2:                          # two frames one right after the other, and then the host reads them
@@ -164,12 +205,14 @@ async def receives(dut, spec, sign):
                 got += await chip.host(lambda _: port.receive())
                 await delay(10 * bit)
             else:
-                await delay((checker_gap(spec) if checker and checker_gap(spec) else wire.min_gap_bits(spec)) * bit)
+                await delay(gap)
         lost = await chip.host(lambda _: port.lost())
+        flood = await flooded(chip, spec, device, port, gap, rng)
     assert lost == (0, False), f"lost {lost}"
+    assert flood == (rx.SLOTS - 1, FLOOD - rx.SLOTS + 1, 1, False), f"a full ring: {flood}"
     if checker:
         assert shown.steady(spec, receiver.hz) and not [v for v in chip.report.violations if v.rule == "RATE"], "the rate of CLK"
-        seen = [frame.payload for frame in checker.frames]
+        seen = [frame.payload for frame in checker.frames][:FRAMES]
         assert [p for n, p in enumerate(seen) if n != bad] == [p for n, p in enumerate(sent) if n != bad], seen
     assert len(got) == FRAMES, f"{len(got)} frames of {FRAMES}"
     checked = spec["check"]["kind"] != "none"
@@ -178,6 +221,22 @@ async def receives(dut, spec, sign):
             assert (data, good) == (payload, True), f"frame {number}: {payload.hex()} came as {data.hex()}, {good}"
         else:
             assert not good if checked else data != payload, f"the wrong bit of frame {number} was not seen"
+
+
+async def flooded(chip, spec, device, port, gap, rng):
+    """The host does not read for some frames. Gives how many good ones it finds, how many were lost, and the same after one frame more."""
+    size, bit = spec["frame"]["fixed_length"] or 1, 1e9 / spec["rate_bps"]
+
+    async def give(count):
+        for _ in range(count):
+            await device.send_frame(bytes(rng.randrange(256) for _ in range(size)))
+            await delay(gap)
+        await delay(max(30 * bit, 20_000))
+        return sum(good for _, good in await chip.host(lambda _: port.receive()))
+    first = await give(FLOOD)
+    lost, _ = await chip.host(lambda _: port.lost())
+    again = await give(1)
+    return first, lost, again, (await chip.host(lambda _: port.lost()))[1]
 
 
 async def sends(dut, spec, sign):
@@ -189,7 +248,10 @@ async def sends(dut, spec, sign):
     async with Chip(dut, {DATA: 0, SECOND: 1, SHOWN: 2}, hz=sender.hz) as chip:
         free(chip)
         listener = wires(chip, spec, None)
-        sent, ready = payloads(spec, rng), clock_bench.events(FRAMES)
+        sent = payloads(spec, rng)
+        short = spec["frame"]["fixed_length"] or 1                     # the ring of the chip is full, and it begins again
+        sent += [readable(spec, bytes(rng.randrange(256) for _ in range(short))) for _ in range(len(sent), sender.slots + 2)]
+        ready = clock_bench.events(len(sent))
         device = taker(chip, spec, sign, listener, ready, sent) if clockwire.follows_clock(spec) else None
         faults = watched(chip, spec)
         await chip.load(board, {0: sender.program})
@@ -205,10 +267,17 @@ async def sends(dut, spec, sign):
         await chip.host(lambda _: port.flush())
         await delay(80 * 1e9 / spec["rate_bps"])
         late = await chip.host(lambda _: port.late())
+        if device:
+            of_the_chip(chip.report)
         chip.report.clean()
         assert not faults, faults[:5]
     assert [frame.payload for frame in checker.frames] == sent, [frame.payload for frame in checker.frames]
     assert not late, "a word came late"
+
+
+def of_the_chip(report):
+    """Without the rate of what the device gives. The engine takes the first edge as exact, and here it is off by the whole jitter."""
+    report.violations = [v for v in report.violations if v.rule != "RATE"]
 
 
 def watched(chip, spec):
@@ -228,7 +297,8 @@ def taker(chip, spec, sign, listener, ready, sent):
         shown = clock_bench.ShownClock(chip, chip.wire(SECOND), SHOWN)
         listener["clk"] = shown.seen
     device = Receiver(spec, pins, Timebase(sign * clock["ppm"], clock["jitter_ns"], seed=spec["id"]))
-    return chip.spawn(clock_bench.takes_frames(spec, device, ready, sent, chip.report, shown))
+    gap = max(checker_gap(spec) or 0, wire.gap_bits(spec))
+    return chip.spawn(clock_bench.takes_frames(spec, device, ready, sent, chip.report, gap, shown))
 
 
 async def streams(dut, spec, bytes_each):
@@ -335,7 +405,7 @@ async def answers(dut, spec, sign):
             device.release()
             assert await edge(listener, bit, limit + 20 * bit), "no answer"
             chosen = table[payload[0] & 3]
-            await delay(wire.edges(spec, chosen)[1] * a.div * a.ticks * 1e9 / a.hz - 0.2 * bit)
+            await delay(wire.edges(spec, chosen)[1] * a.period * a.ticks * 1e9 / a.hz - 0.2 * bit)
             await ended(listener, spec["wires"]["idle"], 0.2 * bit)
             await delay((checker_gap(spec, [chosen]) or wire.min_gap_bits(spec)) * bit)
             return chosen
@@ -350,6 +420,9 @@ async def answers(dut, spec, sign):
                     got += await chip.host(lambda _: port.receive())
             await delay(80 * bit)
             assert not clockwire.makes_clock(spec) or talk.shown.steady(spec, a.hz), "the rate of CLK"
+            by_device = clockwire.follows_clock(spec)           # then the rate of an answer is the one of its CLK
+            assert by_device or all(answered.rate_ok for answered in checker.frames[1::2]), "the rate of an answer"
+            of_the_chip(chip.report)
             chip.report.clean()
             assert not faults, faults[:5]
             assert [frame.payload for frame in checker.frames] == wanted, [frame.payload for frame in checker.frames]
@@ -369,29 +442,30 @@ async def answers(dut, spec, sign):
             assert [good for _, good in await chip.host(lambda _: port.receive())] == [False], "the wrong bit was not seen"
         await exchange(payloads(spec, rng)[-2:])
         assert await chip.host(lambda _: port.lost()) == (0, False)
+        for _ in range(FLOOD):                      # the host does not read, and the chip answers all the same
+            await command(readable(spec, bytes(rng.randrange(256) for _ in range(spec["frame"]["fixed_length"] or 1))))
+        await delay(20_000)
+        kept = [good for _, good in await chip.host(lambda _: port.receive())]
+        flood = kept, await chip.host(lambda _: port.lost())
+        assert flood == ([True] * (rx.SLOTS - 1), (FLOOD - rx.SLOTS + 1, False)), f"a full ring: {flood}"
 
 
 @cocotb.test()
 @cocotb.parametrize(number=OF["cmd_resp"], sign=(-1, 1))
 async def cmd_resp(dut, number, sign):
-    refusal = compiled(number)
-    if isinstance(refusal, rx.NoFit):
-        dut._log.info("%d no fit: %s: %s", number, refusal.key, refusal)
+    if not_run(dut, number):
         return
     await answers(dut, SPECS[number], sign)
-    dut._log.info(" %d speaks", number)
+    dut._log.info(" %d speaks, chip at %d Hz", number, fitted(number).hz)
 
 
 @cocotb.test()
 @cocotb.parametrize(number=OF["only_speak"], sign=(-1, 1))
 async def only_speak(dut, number, sign):
-    refusal = compiled(number)
-    if isinstance(refusal, rx.NoFit):
-        dut._log.info("%d no fit: %s: %s", number, refusal.key, refusal)
+    if not_run(dut, number):
         return
-    start = get_sim_time("us")
     await receives(dut, SPECS[number], sign)
-    dut._log.info(" %d speaks, %.0f us", number, get_sim_time("us") - start)
+    dut._log.info(" %d speaks, chip at %d Hz", number, fitted(number).hz)
 
 
 @cocotb.test()
@@ -400,12 +474,11 @@ async def only_listen(dut, number, sign):
     """sign: of the error of a device that gives the clock. In the other protocols the clock is the one of the chip, and once is enough."""
     if sign == 1 and not clockwire.follows_clock(SPECS[number]):
         return
-    refusal = compiled(number)
-    if isinstance(refusal, rx.NoFit):
-        dut._log.info("%d no fit: %s: %s", number, refusal.key, refusal)
+    if not_run(dut, number):
         return
     await sends(dut, SPECS[number], sign)
-    dut._log.info(" %d speaks", number)
+    how = fitted(number)
+    dut._log.info(" %d speaks, chip at %d Hz, wave made by the %s", number, how.hz, "chip" if isinstance(how.found, maker.Maker) else "host")
 
 
 @cocotb.test(skip="ANY_CONTROL" not in os.environ)
@@ -428,14 +501,16 @@ async def control(dut, number, sign):
         checker, clock = Checker(spec, wires(chip, spec, None), chip.report), spec["clock"]
         chip.spawn(checker.run())
         exact = Transmitter(spec, wires(chip, spec, 1), Timebase(0, 0, seed=1))
-        device = Transmitter(spec, wires(chip, spec, 0), Timebase(sign * clock["ppm"], clock["jitter_ns"], seed=number)) if talks else exact
+        time = Timebase(sign * clock["ppm"], clock["jitter_ns"], seed=number)
+        device = Transmitter(spec, wires(chip, spec, 0), time) if talks else exact
         await delay(20 * bit)
         for place, payload in enumerate(frames):
             sends = exact if place % 2 or not talks else device
             start = get_sim_time("ns")
             await sends.send_frame(payload)
             sends.release()
-            left = wire.edges(spec, payload)[1] * bit - (get_sim_time("ns") - start)       # the last bits may rest at the idle level
+            own_bit = bit * time.scale if sends is not exact else bit
+            left = wire.edges(spec, payload)[1] * own_bit - (get_sim_time("ns") - start)   # the last bits may rest at the idle level
             silence = checker_gap(spec, [payload]) or wire.min_gap_bits(spec)
             await delay(max(left, 0) + (silence + answer.MARGIN) * bit)
         await delay(80 * bit)
@@ -487,8 +562,7 @@ async def by_hand(dut):
 @cocotb.test(skip="ANY_STREAM" not in os.environ)
 @cocotb.parametrize(number=IDS, size=(1, 64))
 async def stream(dut, number, size):
-    found = compiled(number)
-    if SPECS[number]["conversation"]["mode"] == "cmd_resp" or isinstance(found, rx.NoFit):
+    if SPECS[number]["conversation"]["mode"] == "cmd_resp" or isinstance(fitted(number), protocols.NoFit):
         return
     rate, part, _ = await streams(dut, SPECS[number], size)
     dut._log.info("STREAM %d %s %d bit/s, %d bytes: %.0f bit/s of payload, %.0f %%", number, SPECS[number]["conversation"]["mode"],

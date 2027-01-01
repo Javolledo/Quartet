@@ -1,10 +1,11 @@
 // The threads and the line units of one cluster, written from sections 2 to 10 of the specification, for rehearse.py.
 // Files: prog.hex, data.hex (1024 words each), wave.hex (clock of each change and the levels of the pins 0 to 3).
-module unit #(parameter U = 0, DIV = 0, MID = 0, SYNC = 0, POLY = 0, SEED = 0, CTRL = 0, TXC = 0)
+module unit #(parameter U = 0, DIV = 0, MID = 0, SYNC = 0, POLY = 0, SEED = 0, CTRL = 0, TXC = 0, PHASE = 0)
    (input clk, input start, input [15:0] now, input [3:0] pin, output [3:0] line, input wr, input rd, input [3:0] addr, input [15:0] wd,
     input [3:0] clear, output reg [3:0] flag, output reg [15:0] q);
    reg [15:0] tbuf, tsh, rsh, rxd, cap; reg [12:0] ctrl; reg [10:0] txc, tctl; reg [11:0] div, mid, tc, rc; reg [31:0] crc, poly, seed;
    reg [7:0] sync; reg [3:0] tpos, tcnt, tag, rcnt, rnb, rlen; reg tfull, tact, tmore, ron, hunt, rfull; reg [1:0] pin_q, ev_q;
+   reg [15:0] early;                                              // bits since the receiver looks for the start pattern
    wire txen = ctrl[0], rxen = ctrl[1], msb = ctrl[2], faben = ctrl[7], follow = ctrl[12];
    wire [3:0] f_line; wire f_bit, f_valid, f_stall, f_restart, f_cbit, f_cvalid, f_cut; wire [1:0] f_ev;
    assign line = faben ? f_line : 0;
@@ -44,7 +45,7 @@ module unit #(parameter U = 0, DIV = 0, MID = 0, SYNC = 0, POLY = 0, SEED = 0, C
    always @(posedge clk) pin_q <= pin[1:0];
    always @(posedge clk) if (start) begin
       ctrl <= CTRL; txc <= TXC; div <= DIV; mid <= MID; sync <= SYNC; poly <= POLY; seed <= SEED; crc <= SEED; flag <= 0; cap <= 0;
-      tbuf <= 0; tsh <= 0; rsh <= 0; rxd <= 0; tctl <= 0; tc <= 0; rc <= 0; tpos <= 0; tcnt <= 0; tag <= 0; rcnt <= 0; rnb <= 0; rlen <= 0;
+      tbuf <= 0; tsh <= 0; rsh <= 0; rxd <= 0; tctl <= 0; tc <= 0; rc <= PHASE; tpos <= 0; tcnt <= 0; tag <= 0; rcnt <= 0; rnb <= 0; rlen <= 0;
       tfull <= 0; tact <= 0; tmore <= 0; ron <= 0; hunt <= 0; rfull <= 0; ev_q <= 0;
    end else begin
       ev_q <= ev;
@@ -67,12 +68,13 @@ module unit #(parameter U = 0, DIV = 0, MID = 0, SYNC = 0, POLY = 0, SEED = 0, C
          if (~txen | (tfull & ~load & ~flush)) $display("error %0d: a word to send is lost at %0d", U, now);
       end
       rc <= restart | rx_end ? 12'd0 : rc + 12'd1; ron <= rxen;
-      if (~ron | flush) begin hunt <= ctrl[3]; rcnt <= 0; end
+      if (~ron | flush) begin hunt <= ctrl[3]; rcnt <= 0; early <= 1; end
       else if (hunt) begin
          rsh <= next;
          if (rx_valid) begin
+            early <= early + 16'd1;
             if (rcnt < 7) rcnt <= rcnt + 4'd1;
-            else if ((msb ? next[7:0] : turned) == sync) begin hunt <= 0; rcnt <= 0; end
+            else if ((msb ? next[7:0] : turned) == sync) begin hunt <= 0; rcnt <= 0; $display("sync %0d %0d", U, early); end
          end
       end else begin
          rsh <= next; rnb <= size;
@@ -85,12 +87,13 @@ module unit #(parameter U = 0, DIV = 0, MID = 0, SYNC = 0, POLY = 0, SEED = 0, C
          1: txc <= wd;  5: ctrl <= wd;  6: div <= wd;  7: sync <= wd;  11: poly[15:0] <= wd;  12: poly[31:16] <= wd;
          13: seed[15:0] <= wd;  14: seed[31:16] <= wd;  15: mid <= wd;  default: ;
       endcase
+      if (wr & addr == 6) begin tc <= 0; rc <= 0; end
    end
 endmodule
 
 module rehearse;
    parameter N = 1, LAST = 1000, RUN = 1, DIV = 0, MID = 0, SYNC = 0, POLY0 = 0, SEED0 = 0, POLY1 = 0, SEED1 = 0, CTRL = 0, PAGE = 0;
-   parameter TXC = 0, TWO = 1, WATCH = 0, DIV1 = DIV, MID1 = MID;
+   parameter TXC = 0, TWO = 1, WATCH = 0, DIV1 = DIV, MID1 = MID, PHASE = 0;
    // The second unit answers on the wire. A change with bit 4 waits until the answer is over, and all that follow start from there
    parameter ANSWER = 0, IDLE = 0, DRAIN = 0, PATIENCE = 100000;
    // The second unit makes CLK on its line 1 for a device. A change with bit 6 waits for the edge that begins a cycle, as with bit 4. Bit 7
@@ -121,7 +124,8 @@ module rehearse;
       was_on <= on; if (was_on & ~on) gone = 1;
       if (ASKED && ANSWER && held && level[0] != IDLE[0]) $display("error 2: two drivers at %0d", now);
       was_clk <= line1[1]; if (line1[1] != was_clk) moved = now; if (ASKED && line1[1] != was_clk && line1[1] == EDGE) asks = 1;
-      while (at < N && (wave[at][4] ? gone : wave[at][6] ? asks : wave[at][8] ? wave[at][47:16] + offset <= now && now - moved > STILL : wave[at][47:16] + offset <= now && (~wave[at][5] | shows))) begin
+      while (at < N && (wave[at][4] ? gone : wave[at][6] ? asks : wave[at][47:16] + offset <= now
+                        && (wave[at][8] ? now - moved > STILL : ~wave[at][5] | shows))) begin
          if (wave[at][7]) asks = 0;
          if (wave[at][6]) begin offset = now - wave[at][47:16]; asks = 0; $display("cycle %0d", now); end
          else if (wave[at][4] | wave[at][5] | wave[at][8]) begin offset = now - wave[at][47:16]; gone = 0; $display("resume %0d", now); end
@@ -130,7 +134,9 @@ module rehearse;
       end
       if (WATCH && !start && line0 !== shown) begin $display("line %0d %b", now, line0); shown <= line0; end
       if (ANSWER && !start && seen1 !== shown) begin $display("line %0d %b", now, seen1); shown <= seen1; end
-      if ((at >= N && now >= LAST + offset) || ((ANSWER || WATCH || ASKED) && now > LAST + PATIENCE && now - quiet > PATIENCE)) begin $display("end"); $finish; end
+      if ((at >= N && now >= LAST + offset) || ((ANSWER || WATCH || ASKED) && now > LAST + PATIENCE && now - quiet > PATIENCE)) begin
+         $display("end"); $finish;
+      end
    end
    // ---- the thread of this clock
    wire [1:0] t = now[1:0]; wire run = RUN[t] & ~start;
@@ -210,7 +216,7 @@ module rehearse;
       (.clk(clk), .start(start), .now(now[15:0]), .pin({cross1, pins[1:0]}), .line(line0), .wr(st & address[11:8] == 4), .rd(ld & address[11:8] == 4),
        .addr(address[3:0]), .wd(d), .clear(taken0[3:0]), .flag(flag0), .q(q0));
    generate if (TWO) begin : g_two
-   unit #(.U(1), .DIV(DIV1), .MID(MID1), .SYNC(SYNC), .POLY(POLY1), .SEED(SEED1), .CTRL(CTRL), .TXC(TXC)) b
+   unit #(.U(1), .DIV(DIV1), .MID(MID1), .SYNC(SYNC), .POLY(POLY1), .SEED(SEED1), .CTRL(CTRL), .TXC(TXC), .PHASE(PHASE)) b
       (.clk(clk), .start(start), .now(now[15:0]), .pin({pins[1:0], cross0}), .line(line1), .wr(st & address[11:8] == 5), .rd(ld & address[11:8] == 5),
        .addr(address[3:0]), .wd(d), .clear(taken1[3:0]), .flag(flag1), .q(q1));
    end else begin : g_one

@@ -35,7 +35,7 @@ instruction set.
 
 ## Protocols
 
-Each one is a folder with the program, the Verilog of its eFPGA, the driver for the host computer and its tests. The device at the other end of the wires is a model written from the standard, by somebody else except for I2S and S/PDIF.
+Each one is a folder with the program, the Verilog of its eFPGA, the driver for the host computer and its tests. The device at the other end of the wires is a model written from the standard, by somebody else except for I2S, S/PDIF and the four families of protocols. Those four were [checked against the standards](docs/verification.md) by another model, and corrected.
 
 | Protocol | The chip is | Speed | Threads, line units, LUTs |
 |---|---|---|---|
@@ -79,6 +79,8 @@ We did not choose the last eight. [A public random number drew them](verif/draw#
 
 The chip has 8 threads and 4 line units. [Six protocols at once](examples/board) use them all.
 
+**A protocol without a name.** [`examples/any`](examples/any) writes the Verilog and the program from a description: line code, rate, start pattern, length, check. In random draws 849 of 900 descriptions that it had never seen worked on the model of the chip at their worst clock and jitter, 50 were refused before they ran, one could not be judged, and none failed after it was accepted.
+
 ## Try it
 
 You need Python 3.11 to 3.14 (cocotb does not install on 3.15 yet), a C++ compiler and [Icarus Verilog](https://github.com/steveicarus/iverilog).
@@ -97,7 +99,7 @@ To write your own protocol, read [Programming the chip](sw/README.md) (threads),
 ## How it was checked
 
 The RTL and a model in C++, written by different authors from the same text, are compared in every clock: 160 million clocks in a minute, without a difference. Each function of the eFPGA comes with a proof, and another one shows that no group can disturb its neighbours.
-Each protocol talks to a device that somebody else wrote from the standard. The chip also runs in an FPGA, where the stock drivers of a Raspberry Pi 5 use [six of its devices on four wires](fpga/acorn/PLAN.md#runs). And each of these checks is tested with errors planted on purpose. [How the chip was verified](docs/verification.md) has the
+Each protocol talks to a device written from the standard, nearly always by somebody else. The chip also runs in an FPGA, where the stock drivers of a Raspberry Pi 5 use [six of its devices on four wires](fpga/acorn/PLAN.md#runs), and where it read 2 MB from a real flash memory. And each of these checks is tested with errors planted on purpose. [How the chip was verified](docs/verification.md) has the
 details, the faults that were found, what is not checked, and how AI was used.
 
 ## Where everything is

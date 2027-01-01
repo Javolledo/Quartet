@@ -37,6 +37,25 @@ class Design:
     regs: dict = field(default_factory=dict)
     counter: tuple = None
 
+    def stretch(self, pattern, on):
+        """Some ticks of the receive bit timer last one clock more: it starts again while it is still at 0. pattern: see timing.period(). The
+        counter of the ticks in a bit gives the place in the pattern, or one of its own that is 0 while `on` is. If something else has the hard
+        counter, that one is made of flip-flops."""
+        if not pattern:
+            return
+        size, last = (len(pattern) - 1).bit_length(), len(pattern) - 1
+        if not self.counter:
+            self.counter = ("rx_end", f"~{on}", last, "turn", 0)
+        if self.counter[3] in ("turn", "tick"):
+            names = [f"{self.counter[3]}_q[{bit}]" for bit in range(size)]
+        else:
+            names = [f"turn[{bit}]" for bit in range(size)] if size > 1 else ["turn"]
+            self.regs["turn"] = (size, f"if (~{on}) turn <= 0; else if (rx_end) turn <= (turn == {last}) ? 0 : turn + 1;")
+        longer = table_expression({tuple(n >> bit & 1 for bit in range(len(names))): one for n, one in enumerate(pattern)}, names)
+        self.regs["began"] = (1, "began <= rx_end;")
+        again = f"(began & {longer})"
+        self.assigns["restart"] = f"({self.assigns['restart']}) | {again}" if "restart" in self.assigns else again
+
     def text(self, title):
         body = [f"   {w}" for w in self.wires]
         if self.counter:
@@ -88,12 +107,14 @@ def illegal_word(code, state, idle):
     return best
 
 
-def looks(code, idle, illegal, limit=4):
+def looks(code, idle, illegal, limit=4, silent=False):
     """Choices of the chips that tell the words of each state apart: [{state: positions}], the simplest first.
-    illegal: they also tell the word that ends a frame."""
+    illegal: they also tell the word that ends a frame. silent: they also tell a quiet line, in the states where it is not a word."""
     options = []
     for state, row in enumerate(code["table"]):
         words = [tuple(way["out"]) for way in row] + ([illegal_word(code, state, idle)] if illegal else [])
+        if silent and (idle,) * code["chips"] not in words:
+            words.append((idle,) * code["chips"])
         fits = []
         for mask in range(1, 1 << code["chips"]):
             places = tuple(i for i in range(code["chips"]) if mask >> i & 1)
@@ -210,7 +231,9 @@ def first_edge(spec):
     """Chips, or slots, from the start of a frame to its first edge: the receiver begins to count there, or at the first edge of CLK."""
     from frame import edges
     size = {"ppm4": 2}.get(spec["line_code"]["kind"], chips_of(spec))
-    return round(edges(spec, bytes(spec["frame"]["fixed_length"] or 1))[0][0][0] * size) if not (takes_clock(spec) and spec["wires"]["kind"] == "clk_dev") else 0
+    if takes_clock(spec) and spec["wires"]["kind"] == "clk_dev":
+        return 0
+    return round(edges(spec, bytes(spec["frame"]["fixed_length"] or 1))[0][0][0] * size)
 
 
 def phase_counter(design, size, tick, needs_busy, hard, skipped=0):
@@ -271,7 +294,7 @@ def invented(spec, design, choice, tick, phase, now, wants_bad):
     return here, table_expression(rows["bit"], inputs), f"{here} & {table_expression(rows['bad'], inputs)}" if wants_bad else None
 
 
-def destuff(spec, design, valid, bit, hard=True, strict=False):
+def destuff(spec, design, valid, bit, strict=False):
     """Returns when a bit is not a stuffed one, and when a stuffed one has the wrong value. strict: that ends the frame."""
     mode, n = spec["stuffing"]["mode"], spec["stuffing"]["n"]
     if mode == "none":
@@ -282,11 +305,8 @@ def destuff(spec, design, valid, bit, hard=True, strict=False):
         design.regs["newest"] = (1, f"if ({valid}) newest <= {bit};")
         design.regs["first"] = (1, f"if ({valid}) first <= rx_hunt;")
         clear, limit, wrong = f"({bit} ^ newest) | first", n - 1, f"~({bit} ^ newest)"
-    if hard:
-        design.counter = (valid, clear, limit, "run")
-        return f"{valid} & ~run_end", f"{valid} & run_end & {wrong}" if strict else None
-    design.regs["run"] = (3, f"if ({valid}) run <= ({clear}) ? 0 : run + 1;")
-    return f"{valid} & (run != {limit})", None
+    design.counter = (valid, clear, limit, "run")
+    return f"{valid} & ~run_end", f"{valid} & run_end & {wrong}" if strict else None
 
 
 def descramble(spec, design, valid, bit, in_flops):
@@ -354,19 +374,47 @@ def early_pattern(spec):
     return max([i for i in range(8, len(header)) if header[i - 8:i] == header[-8:]], default=0)
 
 
-class Units(list):
-    """Verilog of each unit. tail: what the end of a frame looks like, see tail.py."""
+def known(spec, bits):
+    """When the receiver knows each of these first bits of a frame, in bits from its start. Not all of them last the same: a pulse distance ends
+    with the next pulse, and 4-PPM tells two bits in the last two slots of a symbol."""
+    kind, now, out = spec["line_code"]["kind"], 0, []
+    for number, bit in enumerate(bits):
+        if kind == "pdm":
+            now += 4 / 3 if bit else 2 / 3
+            out.append(now)
+        elif kind == "ppm4":
+            out.append(number // 2 * 2 + 1.25 + number % 2 / 2)
+        else:
+            out.append(number + (0.5 if kind.startswith("nrz") else 0.75))
+    return out
 
-    def __init__(self, texts, tail):
+
+@dataclass(frozen=True)
+class Crc:
+    """How the CRC register keeps its value until the program reads it, when the next bit comes too soon."""
+    hold: bool = False              # HOLD_TAG stops it at the end of a word. Only if the program knows which word is the last one
+    late: int = 0                   # clocks that the second unit waits with each bit. The first unit cannot wait: it still hunts
+    apart: bool = False             # the second unit computes it in any case, because its bits come a clock later
+
+
+HOLD_TAG = 2
+
+
+class Units(list):
+    """Verilog of each unit. tail: what the end of a frame looks like, see tail.py. crc: a Crc."""
+
+    def __init__(self, texts, tail, crc=Crc()):
         super().__init__(texts)
-        self.tail = tail
+        self.tail, self.crc = tail, crc
 
 
 def ways_to_end(spec):
     """[(chips to look at in an invented code, a wrong stuffed bit ends the frame, Tail)], the simplest first."""
     from tail import Tail, silence
     code, illegal, idle = spec["line_code"], spec["frame"]["length_mode"] == "illegal_symbol", spec["wires"]["idle"]
-    choices = looks(code, idle, illegal, 4 if not ends_by_silence(spec) else 99) if code["kind"] == "invented" else [None]
+    choices = [None]
+    if code["kind"] == "invented":
+        choices = looks(code, idle, False, 99) + looks(code, idle, False, 99, True) if ends_by_silence(spec) else looks(code, idle, illegal)
     if not ends_by_silence(spec):                   # 4-PPM may have one bit more, to fill the last symbol
         return [(choice, False, Tail(0, int(illegal and code["kind"] == "ppm4"), 0)) for choice in choices]
     found = [(choice, strict, silence(spec, choice, strict)) for strict in (False, True) for choice in choices
@@ -378,7 +426,7 @@ def ways_to_end(spec):
 def unclear_end(spec):
     """(need, have, text) for NoFit, when no way_to_end() is left."""
     from tail import silence
-    tails = [silence(spec, choice, True) for choice in (looks(spec["line_code"], spec["wires"]["idle"], False, 99)
+    tails = [silence(spec, choice, True) for choice in (looks(spec["line_code"], spec["wires"]["idle"], False, 99, True)
                                                         if spec["line_code"]["kind"] == "invented" else [None])]
     spreads = [(t.most - t.least, t) for t in tails if t]
     if not spreads:
@@ -387,8 +435,8 @@ def unclear_end(spec):
     return wide, 7, f"the silence after a frame looks like {tail.least} to {tail.most} more bits, so the number of bytes is not clear"
 
 
-def receivers(spec, drive=None):
-    """Candidates for receiving: (way, [Units]), the cheapest first. drive(design) makes the second unit send, too."""
+def receivers(spec, drive=None, crc=Crc()):
+    """Candidates for receiving: (way, [Units]), the cheapest first. drive(design) makes the second unit send, too. crc: a Crc."""
     code = spec["line_code"]
     ends = [(*end, stops) for end in ways_to_end(spec)
             for stops in ((True, False) if ends_open(spec) and listens_to_line(spec) else (False,))]
@@ -405,6 +453,13 @@ def receivers(spec, drive=None):
         width, step = d.regs["busy"]
         d.regs["busy"] = (width, step.replace("busy <= ", "busy <= (").replace(";", f") & ~({over});"))
 
+    def held(d, valid):
+        """When a bit counts for the CRC."""
+        if not crc.hold:
+            return valid
+        d.regs["kept"] = (1, f"kept <= tag[{HOLD_TAG}] & (kept | ({valid} & rx_last));")
+        return f"{valid} & ~kept"
+
     def whole(end, pipe, in_flops, to_other, hard_phase):
         choice, strict, tail, stops = end
         d = Design()
@@ -412,7 +467,7 @@ def receivers(spec, drive=None):
         valid = without_illegal(spec, valid, bad)
         if pipe:
             valid, bit, bad = registered(d, valid, bit, bad)
-        valid, wrong = destuff(spec, d, valid, bit, hard=not hard_phase, strict=strict)
+        valid, wrong = destuff(spec, d, valid, bit, strict=strict)
         plain = descramble(spec, d, valid, bit, in_flops)
         finish(d, valid, plain, either(bad, wrong))
         if stops:
@@ -420,19 +475,21 @@ def receivers(spec, drive=None):
         if early_pattern(spec):
             d.assigns["ev[0]"] = next(name for name in ("busy", "going", "open") if name in d.regs)
         if (mixed and not in_flops) or has_crc:
-            d.assigns["crc_bit"], d.assigns["crc_valid"] = plain, valid
+            d.assigns["crc_bit"], d.assigns["crc_valid"] = plain, valid if to_other or not has_crc else held(d, valid)
         if to_other:
-            d.assigns["line[2]"], d.assigns["line[3]"] = plain, valid
+            d.assigns["line[2]"], d.assigns["line[3]"] = plain, held(d, valid)
         return d.text("Receives")
 
     variants = [(e, p, h) for h in ((False,) if stuffed else (True, False)) for e in ends for p in pipes]
     if mixed and has_crc:
-        yield "whole, scrambler in flops", [Units([whole(e, p, True, False, h)], e[2]) for e, p, h in variants]
-        yield "whole + sum", [Units([whole(e, p, False, True, h), adder(drive)], e[2]) for e, p, h in variants]
+        if not crc.apart:
+            yield "whole, scrambler in flops", [Units([whole(e, p, True, False, h)], e[2], crc) for e, p, h in variants]
+        yield "whole + sum", [Units([whole(e, p, False, True, h), adder(drive, crc.late)], e[2], crc) for e, p, h in variants]
     else:
-        yield "whole", [Units([whole(e, p, False, False, h)], e[2]) for e, p, h in variants]
+        if not crc.apart:
+            yield "whole", [Units([whole(e, p, False, False, h)], e[2], crc) for e, p, h in variants]
         if has_crc:                                 # the other unit gets each bit a clock later, and the program has it to read the register
-            yield "whole + sum", [Units([whole(e, p, False, True, h), adder(drive)], e[2]) for e, p, h in variants]
+            yield "whole + sum", [Units([whole(e, p, False, True, h), adder(drive, crc.late)], e[2], crc) for e, p, h in variants]
 
     def first(end, hard_phase, pipe):
         d = Design()
@@ -449,7 +506,7 @@ def receivers(spec, drive=None):
         if early_pattern(spec):
             d.assigns["ev[0]"] = next(name for name in ("busy", "going", "open") if name in d.regs)
         if has_crc:
-            watch(d, "pin[2]", "pin[3]")
+            watch(d, "pin[2]", "pin[3]", crc.late)
         return d.text("Finds the bits")
 
     def second(end):
@@ -460,12 +517,12 @@ def receivers(spec, drive=None):
         if mixed:
             d.assigns["crc_bit"], d.assigns["crc_valid"] = plain, valid
         if has_crc:
-            d.assigns["line[2]"], d.assigns["line[3]"] = plain, valid
+            d.assigns["line[2]"], d.assigns["line[3]"] = plain, held(d, valid)
         if drive:
             drive(d)
         return d.text("Takes out stuffing and scrambling")
     if stuffed or mixed:
-        yield "front + back", [Units([first(e, h, p), second(e)], e[2]) for e in ends for p in (False, True) for h in (True, False)]
+        yield "front + back", [Units([first(e, h, p), second(e)], e[2], crc) for e in ends for p in (False, True) for h in (True, False)]
 
 
 def ends_open(spec):
@@ -481,8 +538,12 @@ def listens_to_line(spec):
     return kind != "pwm" and (waits or not takes_clock(spec))
 
 
-def watch(design, bit, valid):
-    """CRC of the bits of the other unit. It looks for the start pattern too, so that its CRC starts in the same bit."""
+def watch(design, bit, valid, late=0):
+    """CRC of the bits of the other unit. It looks for the start pattern too, so that its CRC starts in the same bit. late: clocks of delay."""
+    for name, source in (("bits", bit), ("valids", valid)) if late else ():
+        design.regs[name] = (late, f"{name} <= {source};" if late == 1 else f"{name} <= {{{name}[{late - 2}:0], {source}}};")
+    if late:
+        bit, valid = (f"{name}[{late - 1}]" if late > 1 else name for name in ("bits", "valids"))
     for name in ("crc", "rx"):
         design.assigns[f"{name}_bit"], design.assigns[f"{name}_valid"] = bit, valid
 
@@ -494,9 +555,9 @@ def alone(drive):
     return d.text("Sends, or makes CLK")
 
 
-def adder(drive):
+def adder(drive, late=0):
     d = Design()
-    watch(d, "pin[0]", "pin[1]")
+    watch(d, "pin[0]", "pin[1]", late)
     if drive:
         drive(d)
     return d.text("CRC of the other unit")

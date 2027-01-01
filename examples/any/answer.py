@@ -4,6 +4,7 @@ The first unit receives as in receive.py. If the check is right, the program tak
 the second unit sends it as in send.py. The host prepares the four blocks. Its ring also gets every command, but nobody waits for the host.
 """
 from dataclasses import dataclass, field
+from functools import partial
 from math import ceil
 import random
 
@@ -31,12 +32,14 @@ AFTER_EDGE = 0.05                   # without a clock wire, bits between the mom
 AFTER_BIT = 0.35                    # the same from the end of the last bit, and it needs a quarter of a bit
 LATEST = 0.03                       # bits before the longest answer time: another command may take a bit more than the ones of the rehearsal
 OVERHEAD = 50                       # clocks of the program from the end of a command to its answer, besides the wait: only to begin near
+TIMES = (1.5, 2, 3, 4, 6, 9, 14, 20)  # longer answer times that it tries, to know if that is the limit
 TRIALS = 8                          # of the wait before an answer
 REACTION = 36                       # clocks of the program around the wait before an answer
 
 
-def reply(s):
-    """What follows a good check, and a bad one. r5: the block, r1: next word of it. r2: first word of the slot for the host, later."""
+def reply(s, restarts=None):
+    """What follows a good check, and a bad one. r5: the block, r1: next word of it. r2: first word of the slot for the host, later.
+    restarts: DIV, if the sender follows the receive timer: writing it starts that timer, and the answer always comes the same time later."""
     # the first bits of the byte may be at the top. order() turns the numbers of the blocks
     turn = "        shl r0, r0\n        shl r0, r0\n        swap r0, r0\n" if s.turned else ""
     own, follows = clockwire.makes_clock(s.spec), clockwire.follows_clock(s.spec)
@@ -44,7 +47,7 @@ def reply(s):
         ldi r0, {send.TXEN | send.FABEN}
         st r0, LUX.CTRL
 """
-    if follows and clockwire.follow_bits(s.spec):
+    if follows and clockwire.follow_bits(s.spec) or restarts is not None:
         ctrl = ctrl.replace("ldi r0, ", "li r0, ").replace(str(send.TXEN | send.FABEN), str(send.TXEN | send.FABEN | clockwire.TXSYNC))
     after = _after_clock(s) if follows else _after_time(s, own)
     return f"""\
@@ -61,8 +64,9 @@ good:   ld r0, [r4+1]
         ld r3, [r5+{send.TAIL}]
         ld r2, [r5+{send.FULL}]
 {"".join(line + chr(10) for line in s.waits)}\
-        ldi r0, 0
+        {"ldi r0, 0" if restarts is None else f"li r0, {restarts}"}
         waitt r0                ; the shortest silence before an answer
+{"" if restarts is None else "        st r0, LUX.DIV" + chr(10)}\
 {"        lo DATA                 ; the pin takes the level of the line" + chr(10) + ctrl if own else ""}\
         cmpi r2, 0
         bz k_tail
@@ -188,6 +192,7 @@ class Answerer:
     div: int                        # of the second unit
     mid: int
     ticks: int                      # periods of the second unit in a bit
+    period: float                   # clocks of one of them
     answers: list = field(default_factory=list)
     words: list = field(default_factory=list)       # configuration of both eFPGA
     blocks: int = 0                 # address of the answers
@@ -205,7 +210,7 @@ class Answerer:
         """(address of each answer, words of all of them)."""
         starts, words = [], []
         for payload in self.answers:
-            block = send.slot(self.spec, payload, self.hz, self.div, ROOM, 0, release=not linecode.clocked(self.spec))
+            block = send.slot(self.spec, payload, self.hz, self.period, ROOM, 0, release=not linecode.clocked(self.spec))
             starts.append(self.blocks + len(words))
             words += block
         if len(words) > ROOM:
@@ -228,27 +233,29 @@ def order(turned):
 
 
 def build(spec, way, units, clock, answers, turn, shape=None, thread=0, cluster=0, pins=("uio0", "uio1")):
-    """clock: (hz, div, mid) of the receiver and div of the sender. turn: clocks from the last word of a command to the answer. shape: see
+    """clock: (hz, div, mid) of the receiver, and div and pattern of the sender, see timing.both_clocks(). turn: clocks
+    from the last word of a command to the answer. shape: see
     clockwire.follow_shape()."""
-    r = receive.build(spec, way, units, clock[:3], thread, cluster, pins, reply, turn)
+    r = receive.build(spec, way, units, clock[:3], thread, cluster, pins,
+                      partial(reply, restarts=timing.register(clock[3]) if clock[4] else None), turn)
     div, mid = clock[3], round(clock[3] * spec["line_code"].get("duty_pct", 50) / 100)
     if clockwire.makes_clock(spec):
         mid = div // 2
     elif clockwire.follows_clock(spec):
         div, mid, _ = clockwire.follow_timer(spec, clock[0], shape)
-    a = Answerer(spec, r, list(units), div, mid, send.ticks_per_bit(spec), [bytes(p) for p in answers],
+    a = Answerer(spec, r, list(units), div, mid, send.ticks_per_bit(spec), timing.period(div, clock[4]), [bytes(p) for p in answers],
                  blocks=isa.data_address((thread ^ 2) & 2))
     starts, _ = a.memory()
     r.data |= {BLOCKS + place: starts[number] for place, number in enumerate(order(r.turned))}
     return a
 
 
-def clock_of(spec):
-    """(hz, div, mid, div to send), the fastest that receives and sends this rate. None: no clock does."""
+def clock_of(spec, pattern=()):
+    """(hz, div, mid, div to send, pattern), the fastest that receives and sends this rate. None: no clock does."""
     if not clockwire.follows_clock(spec):
-        return next(timing.both_clocks(spec, send.ticks_per_bit(spec)), None)
+        return next(timing.both_clocks(spec, send.ticks_per_bit(spec), pattern), None)
     found = timing.receive_clock(spec)
-    return found and (*found[:3], 1)                # the device gives the time to send
+    return found and (*found[:3], 1, ())            # the device gives the time to send
 
 
 def slower(spec, clock):
@@ -258,7 +265,7 @@ def slower(spec, clock):
         return [clock]
     if clockwire.follows_clock(spec):
         shape = clockwire.follow_shape(spec, clock[0]) if clockwire.has_shape(spec) else None
-        return [(*trial[:3], 1) for trial in rehearse.rehearsal_clocks(spec, clock[:3], shape) if trial[0] < clock[0]] + [clock]
+        return [(*trial[:3], 1, ()) for trial in rehearse.rehearsal_clocks(spec, clock[:3], shape) if trial[0] < clock[0]] + [clock]
     ticks = send.ticks_per_bit(spec)
     chips = max(linecode.chips_of(spec), ticks / 2)
     return timing.slower_clocks(spec, clock, ticks, (rehearse.BUSY, rehearse.RELAXED * chips)) + [clock]
@@ -319,12 +326,12 @@ def one_clock(spec, make, clock, silence, gap, commands, wrong, start):
         turn = round(start * clock[0]) - OVERHEAD
     asks = clockwire.follows_clock(spec) and not clockwire.shows_start(spec)
     talk = exchange.exchange if linecode.clocked(spec) else rehearse.exchange
-    for sign in (1, -1):
+    for phase, sign in enumerate((1, -1) * max(rehearse.phases(spec) // 2, 1)):
         kept = None                                 # a wait that is good, if a shorter one may be good too
         for _ in range(TRIALS):
             a = make(spec, clock, answers, max(turn, 0))
             try:
-                found, problem = talk(spec, a, commands, silent, sign, gap, most), None
+                found, problem = talk(spec, a, commands, silent, sign, gap, most, phase), None
             except NoFit as error:
                 found, problem = getattr(error, "found", None), error
                 if not found and start:             # too soon, perhaps
@@ -367,8 +374,13 @@ def one_clock(spec, make, clock, silence, gap, commands, wrong, start):
     return max(turn, 0), extremes
 
 
+def _with_time(spec, times):
+    talk = spec["conversation"]
+    return spec | {"conversation": talk | {"response_max_ns": talk["response_max_ns"] * times}}
+
+
 def with_limit(spec, make, clock, silence):
-    """rehearsed(), and if it fails, the gap or the rate that the program can do."""
+    """rehearsed(), and if it fails, the gap, the answer time or the rate that the program can do."""
     gap = wire.min_gap_bits(spec)
     try:
         return rehearsed(spec, make, clock, silence, gap)
@@ -389,9 +401,21 @@ def with_limit(spec, make, clock, silence):
     if longer:
         raise NoFit("gap", longer, gap, f"the receiver is ready again {longer} bits after an answer, and the next command may come after {gap:.3g}")
 
-    def at(part):
-        slow = spec | {"rate_bps": round(spec["rate_bps"] * part)}
-        found = clock_of(slow)
+    def patient(times):
+        """A device that begins by itself asks before the chip is ready, and then the command looks wrong."""
+        try:
+            return rehearsed(_with_time(spec, times), make, clock, silence, gap) is not None
+        except NoFit:
+            return False
+    times = rehearse.smallest(TIMES, patient)
+    if times:
+        have = spec["conversation"]["response_max_ns"]
+        raise NoFit("answer time", round(have * times), have, f"the answer is ready {have * times:.0f} ns after a command, and the device wants it "
+                    f"before {have:.0f} ns")
+
+    def at(part, times=1):
+        slow = _with_time(spec | {"rate_bps": round(spec["rate_bps"] * part)}, times)
+        found = clock_of(slow, clock[4])
         try:
             return found and rehearsed(slow, make, found, silence, gap) is not None
         except NoFit:
@@ -400,32 +424,39 @@ def with_limit(spec, make, clock, silence):
     if part:
         rate = round(spec["rate_bps"] * part)
         raise NoFit("rate", spec["rate_bps"], rate, f"the program keeps up to {rate} bit/s, and this is {spec['rate_bps']}: {problem}")
+    part = rehearse.smallest(rehearse.RATES, lambda part: at(part, TIMES[-1]))       # both limits at once
+    if part:
+        rate = round(spec["rate_bps"] * part)
+        raise NoFit("rate", spec["rate_bps"], rate, f"the program keeps up to {rate} bit/s, and only if the answer may take longer than "
+                    f"{spec['conversation']['response_max_ns']:.0f} ns. This is {spec['rate_bps']}: {problem}")
     raise problem
 
 
 def answerer(spec, silence=None):
     """(what build() needs, configuration words of both units), rehearsed, or NoFit with the limit."""
-    shape = None
     if linecode.clocked(spec):
         receive.clear_end(spec)
     if clockwire.follows_clock(spec):
         send.in_time(spec, timing.FASTEST)
-    clock = clock_of(spec)
-    if not clock:
-        if not timing.receive_clock(spec):
-            raise timing.why_no_clock(spec)
+        clocks = [clock for clock in (clock_of(spec),) if clock]
+    else:
+        clocks = clockwire.starting_in_time(spec, lambda s: timing.choices(s, send.ticks_per_bit(s), *send.turns(s, True)))
+    if not clocks and timing.receive_clock(spec):
         raise NoFit("clock, both", 0, 0, "no clock of the chip receives and sends this rate")
-    word = round(send.WORD * clock[0] / spec["rate_bps"] / send.given_per_bit(spec)) if linecode.clocked(spec) else send.WORD * clock[3]
-    if word < 28:
-        raise NoFit("rate", 28, word, f"a word lasts {word} clocks and the loop needs 28")
+    return receive.first_that_fits(spec, clocks, lambda spec, clock: _answerer(spec, clock, silence))
+
+
+def _answerer(spec, clock, silence):
+    shape = None
+    send.words_in_time(spec, clock[0])
     if clockwire.follows_clock(spec) and clockwire.has_shape(spec):
         shape = clockwire.follow_shape(spec, clock[0])
         if not shape:
-            raise NoFit("clock, send", 0, 0, "the chip is too slow for the pulses inside a cycle of CLK")
+            raise clockwire.no_shape(spec, clock[0])
     longest(spec)
     reasons = []
     try:
-        for way, units, words in receive.ways(spec, lambda d: send.drive(spec, d, shape, True)):
+        for way, units, words in receive.ways(spec, clock, lambda d: send.drive(spec, d, shape, True, clock[4])):
             make = lambda s, c, answers, turn: build(s, way, units, c, answers, turn, shape)
             try:
                 return (way, units, clock, with_limit(spec, make, clock, silence), shape), words
@@ -433,7 +464,7 @@ def answerer(spec, silence=None):
                 reasons.append(error)
     except NoFit as error:
         reasons.append(error)
-    raise min(reasons, key=lambda r: (r.key == "eFPGA", r.need / max(r.have, 1e-9)))
+    raise receive.nearest(reasons)
 
 
 def add(board, spec, answers, *, cluster=0, thread=0, group=0, pins=("uio0", "uio1"), silence=None, found=None):
@@ -466,5 +497,5 @@ class Port(receive.Port):
         """Another answer. It has to fit in the place of the old one, and no command may come meanwhile."""
         a, cluster = self.a, self.r.cluster
         start, old, loose = a.memory()[0][number], a.answers[number], not linecode.clocked(a.spec)
-        room = len(send.slot(a.spec, old, a.hz, a.div, ROOM, 0, release=loose))
-        self.link.write(cluster, start, send.slot(a.spec, bytes(payload), a.hz, a.div, room, 0, release=loose))
+        room = len(send.slot(a.spec, old, a.hz, a.period, ROOM, 0, release=loose))
+        self.link.write(cluster, start, send.slot(a.spec, bytes(payload), a.hz, a.period, room, 0, release=loose))

@@ -28,12 +28,13 @@ LIMIT = 900                         # seconds of a simulation: a busy computer n
 MOST_BITS = 2600                    # of all the frames of a rehearsal
 CLOCKS = 250_000                    # a rehearsal gets more frames until it lasts so long: at high rates some errors need a rare phase
 ENDINGS, ENDINGS_TRIED = 40, 600    # different ends of a frame, and random payloads to find them
+SILENT = 100_000                    # clocks without any change, besides the silence between two frames, until a simulation gives up
+REAL = 8                            # frames with the real clock, if slower ones have had the others
 TRIES = 3000                        # random payloads, to find one that ends with a stuffed bit
 FORGET, ASKS = 128, 64              # a device that follows CLK: it looks for an edge from now on, and it waits for the next one
 SHOWN = 32                          # a change of the wires that waits until the chip shows a first level
 START = 1500                        # clocks until a device gives the first CLK: the program has a frame ready by then
-REACTS = 7                          # clocks from an edge of CLK to the last edge of data that it causes
-HARSH = 3                           # clocks that the silence is shorter
+HARSH = 3                           # clocks that the silence is shorter: one for the rounding of each end, and one for the phase
 GAPS = (2, 2.5, 3, 3.5, 4, 5, 6, 8, 11, 16, 23, 32, 45, 64)
 RATES = (0.95, 0.9, 0.8, 0.7, 0.6, 0.5, 0.35, 0.2)
 
@@ -126,23 +127,24 @@ def asked_wave(spec, frames, hz, sign, gap, rng):
 
 
 def asked_frame(spec, symbols, now, hz, bit, rng, out):
-    """Adds a frame that begins now, and gives its end. Each cycle waits for its edge of CLK, and the times after it count from there."""
+    """Adds a frame that begins now, and gives its end. Each cycle waits for its edge of CLK, and the times after it count from there. The jitter
+    may be longer than the delay of the data, but nothing moves before the edge that it follows."""
     cycle, idle = clockwire.cycle_bits(spec) * hz / spec["rate_bps"], spec["wires"]["idle"]
     jitter, late = spec["clock"]["jitter_ns"] * hz * 1e-9, spec["wires"].get("data_delay_ns", 0) * hz * 1e-9
     first, end = clockwire.rising(spec), len(symbols) - 1      # the first symbol does not wait, if the device shows it before CLK moves
     level = out[-1][1] & 1
     out.append((ceil(now), level | FORGET))
     for number, changes in enumerate(symbols):
-        waits, begins = number > 0 or not first, 0
+        waits, edge = number > 0 or not first, 0
         if number == end and not first:             # the last sample is over, and nobody knows if CLK goes on
-            waits, begins = False, cycle * (1 if clockwire.has_shape(spec) else 0.5) + late
+            waits, edge = False, cycle * (1 if clockwire.has_shape(spec) else 0.5) + 1
         if waits:
             now = max(now, out[-1][0] + 1)
             out.append((ceil(now), level | ASKS))
             now = ceil(now)
         for time, level in changes:
-            at = now + begins + time * bit + late * waits + rng.choice((-jitter, jitter))
-            out.append((max(ceil(at), out[-1][0]), level))
+            at = now + edge + time * bit + late * (waits or edge > 0) + rng.choice((-jitter, jitter))
+            out.append((max(ceil(at), ceil(now + edge), out[-1][0]), level))
     assert level == idle
     return now if first else now + cycle
 
@@ -157,8 +159,9 @@ def with_clock(data, clocks):
 
 
 def rehearsal_clocks(spec, clock, shape=None):
-    """[(hz, div, mid)]: the clock of the chip. If a bit is long, two slower ones: in the first the program is busy during some chips, and in the
-    second it always finishes within one, as with any longer bit. The program is made again for each. shape: of the pulses, if the chip follows a clock."""
+    """[clock]: (hz, div, mid, ...) of the chip. If a bit is long, two slower ones: in the first the program is busy during some chips, and in the
+    second it always finishes within one, as with any longer bit. The program is made again for each. shape: of the pulses, if the chip follows
+    a clock."""
     hz, run = clock[0], timing.longest_run(spec)
     if hz / spec["rate_bps"] <= 2 * BUSY:
         return [clock]
@@ -175,12 +178,21 @@ def rehearsal_clocks(spec, clock, shape=None):
     return found or [clock]
 
 
-def simulate(spec, r, changes, last):
-    """Lines of the simulation of a Receiver."""
+def phases(spec):
+    """CLK that the chip gives all the time keeps for ever the phase to the thread that it got when the chip started, and the thread has one turn
+    in four. Each simulation of a rehearsal takes another one."""
+    return 4 if clockwire.free_running(spec) else 1
+
+
+def simulate(spec, r, changes, last, phase=0):
+    """Lines of the simulation of a Receiver. phase: clocks that the timer of CLK is ahead of the thread."""
     curves = r.curves + [(0, 0)] * (2 - len(r.curves))
     settings = dict(MID=r.mid, SYNC=r.sync, POLY0=curves[0][0], SEED0=curves[0][1], POLY1=curves[1][0], SEED1=curves[1][1])
     if clockwire.makes_clock(spec):
         settings |= dict(ASKED=1, EDGE=int(not clockwire.rising(spec)), DIV1=timing.register(r.other_div), MID1=r.other_div // 2)
+        settings["PHASE"] = phase % r.other_div
+    times = [at for at, _ in changes]               # it does not give up during the longest silence
+    settings["PATIENCE"] = SILENT + 2 * max(after - before for before, after in zip(times, times[1:]))
     return run(r.program, r.data, r.units, changes, dict(LAST=last, DIV=timing.register(r.div), **settings))
 
 
@@ -213,9 +225,12 @@ def shortened(spec, most=2):
     return spec | {"frame": spec["frame"] | {"fixed_length": min(fixed, most)}} if fixed else spec
 
 
-def trials(spec, clock, few):
-    """[(protocol, frames(rng), signs)] of the rehearsal of a receiver with one clock. few: another clock has had all the others."""
+def trials(spec, clock, few, real=False):
+    """[(protocol, frames(rng), signs)] of the rehearsal of a receiver with one clock. few: another clock has had all the others. real: only some
+    frames, with a stuffed bit at the end if there can be one. They are equal, because the jitter of two edges has to go against each other."""
     short = shortened(spec)
+    if real:
+        return [(short, lambda rng: payloads(short, rng, True)[1:2] * REAL, (1, -1))]
     if few:
         return [(short, lambda rng: payloads(short, rng, True), (1,))]
     return [(spec, lambda rng: payloads(spec, rng, False), (1, -1)),
@@ -224,27 +239,30 @@ def trials(spec, clock, few):
 
 def heard(spec, make, clock, gap):
     """None if every frame arrives, or what goes wrong. With the slowest clock the program has the least time in a bit and the wires are the
-    coarsest. If it fails, the next one has to do it all."""
+    coarsest. If it fails, the next one has to do it all. Then the real clock: the instructions around a wait are long with a slow one, and hide
+    that it is too short by a small part of a bit."""
     passed, problem = False, None
     for scaled in rehearsal_clocks(spec, clock):
         problem = _heard(spec, make, scaled, gap, passed)
         if problem and passed:
             return problem
         passed = not problem
-    return problem
+    return _heard(spec, make, clock, gap, False, True) if passed and scaled[0] != clock[0] else problem
 
 
-def _heard(spec, make, clock, gap, few):
-    for protocol, frames_of, signs in trials(spec, clock, few):
+def _heard(spec, make, clock, gap, few, real=False):
+    phase = 0
+    for protocol, frames_of, signs in trials(spec, clock, few, real):
         r = make(protocol, clock)
-        for sign in signs:
+        for sign in signs * (1 if len(signs) * len(signs) >= phases(spec) else phases(spec)):
             rng = random.Random(spec["rate_bps"] + sign)
             frames = frames_of(rng)
             signals = asked_wave if clockwire.makes_clock(spec) else wave
             changes, last = signals(protocol, frames, clock[0], sign, gap, rng)
-            problem = judge(r, frames, simulate(protocol, r, changes, last))
+            problem = judge(r, frames, simulate(protocol, r, changes, last, phase))
             if problem:
                 return problem
+            phase += 1
     return None
 
 
@@ -253,14 +271,42 @@ def reader(r):
     return "error 1" if r.shape.unit == "LUX" else "error 0"
 
 
+def left(r, line):
+    """What the thread leaves for the host: the payload if its check is right, or None."""
+    first, body = line.split(" ", 3)[3].split(":")
+    data = bytes(int(word, 16) & 0xFF for word in body.split())
+    data = bytes(int(f"{b:08b}"[::-1], 2) for b in data) if r.turned else data
+    return data if int(first, 16) == 0x8000 | len(data) else None
+
+
+def stray_bits(r, lines):
+    """None, or what is wrong: a bit that came after the end of a frame counts for the next one, and some headers look finished too soon then."""
+    if clockwire.free_running(r.shape.spec):        # CLK goes on between the frames, and an idle wire gives bits too
+        return None
+    header = len(r.shape.spec["frame"]["preamble_bits"] + r.shape.spec["frame"]["start_bits"])
+    most = max((int(line.split()[2]) for line in lines if line.startswith("sync " + reader(r)[-1])), default=0)
+    return f"the receiver gets {most} bits until the start pattern is over, and a frame has {header}" if most > header else None
+
+
+def commands_arrive(r, commands, silent, lines):
+    """Raises NoFit if the host does not get each command as it was. Without a check in the protocol nothing else would notice."""
+    if stray_bits(r, lines):
+        raise NoFit("rehearsal", 1, 0, stray_bits(r, lines))
+    frames = [line for line in lines if line.startswith("frame")]
+    for number, (payload, line) in enumerate(zip(commands, frames)):
+        if left(r, line) != (None if number in silent else payload):
+            raise NoFit("rehearsal", 1, 0, f"command {number} of {len(payload)} bytes arrives wrong")
+    if len(frames) != len(commands):
+        raise NoFit("rehearsal", 1, 0, f"{len(frames)} commands of {len(commands)}")
+
+
 def judge(r, frames, lines):
+    if stray_bits(r, lines):
+        return stray_bits(r, lines)
     wrong = [line for line in lines if line.startswith(reader(r))]
     got = [line for line in lines if line.startswith("frame")]
     for number, (payload, line) in enumerate(zip(frames, got)):
-        first, body = line.split(" ", 3)[3].split(":")
-        data = bytes(int(word, 16) & 0xFF for word in body.split())
-        data = bytes(int(f"{b:08b}"[::-1], 2) for b in data) if r.turned else data
-        if (int(first, 16), data) != (0x8000 | len(payload), payload):
+        if left(r, line) != payload:
             return f"frame {number} of {len(payload)} bytes arrives wrong"
     if len(got) != len(frames):
         return f"{len(got)} frames of {len(frames)}"
@@ -291,7 +337,7 @@ def receiving(spec, make, clock):
     def at(part):
         slower = spec | {"rate_bps": round(spec["rate_bps"] * part)}
         if clockwire.makes_clock(spec):
-            found = next(timing.both_clocks(slower, 1 / clockwire.cycle_bits(spec)), None)
+            found = next(timing.both_clocks(slower, 1 / clockwire.cycle_bits(spec), clock[4]), None)
         else:
             found = timing.receive_clock(slower)
             found = found and found[:3]
@@ -312,7 +358,7 @@ def sending(spec, s, slot):
     page = memory_of(s, frames, slot)
     bit, now = s.hz / spec["rate_bps"], 0.0
     for payload in frames:
-        now += (wire.edges(spec, payload)[1] + wire.min_gap_bits(spec)) * bit
+        now += (wire.edges(spec, payload)[1] + wire.min_gap_bits(spec)) * bit + s.before
     settings = dict(LAST=ceil(now * 1.02 + 2000), DIV=timing.register(s.div), MID=s.mid, CTRL=s.ctrl, WATCH=1)
     lines = run(s.program, page, s.units, [(0, 0)], settings)
     bring_in_time(lines)
@@ -379,7 +425,9 @@ def given_clock(spec, frames, hz, sign, rng):
     for payload in frames:
         if waits:
             changes.append((floor(now) - 1, SHOWN))
-        edges = [(now + time * bit + rng.choice((-jitter, jitter)), level) for time, level in wire.clock_edges(spec, payload, wire.quiet_cycles(spec))]
+            now += clockwire.LOOKS * clockwire.cycle_bits(spec) * bit
+        edges = wire.clock_edges(spec, payload, wire.quiet_cycles(spec))
+        edges = [(now + time * bit + rng.choice((-jitter, jitter)), level) for time, level in edges]
         changes += [(floor(at) - 1, level << 1) for at, level in edges]
         begins = [now] + [at for at, level in edges if not level][:-1] if clockwire.rising(spec) else [at for at, level in edges if level]
         cycles = list(zip(begins, [at for at, level in edges if level == clockwire.rising(spec)]))
@@ -418,21 +466,27 @@ def taken_in_time(spec, hz, payload, cycles, levels, name):
             if {seen.at(t) for t in (sample - setup, sample, sample + hold)} != {want}:
                 raise NoFit("rehearsal", 1, 0, f"{name}: the device reads a wrong level at {sample - cycles[0][0]:.0f} clocks")
         return
-    got = [change for change in levels if cycles[0][0] - REACTS <= change[0] <= cycles[-1][0] + 1.3 * size]
+    got = [change for change in levels if cycles[0][0] - size / 4 <= change[0] <= cycles[-1][0] + 1.3 * size]
     if [level for _, level in got] != [level for _, level in wanted]:
         raise NoFit("rehearsal", 1, 0, f"{name} has other edges")
-    slack = size * (0.08 if spec["line_code"]["kind"] == "ppm4" else 0.1) + 1       # a slot is a quarter of a cycle
-    for place in range(1, len(got)):
-        off = got[place][0] - got[place - 1][0] - wanted[place][0] + wanted[place - 1][0]
-        if got[place][1] == spec["wires"]["idle"] and abs(off) > slack or abs(off) > slack + REACTS:
-            raise NoFit("edges", round(abs(off)), round(slack), f"{name}: an edge is {off:.1f} clocks away from its place")
+    nominal = [time * hz / spec["rate_bps"] for time, _ in wire.edges(spec, payload)[0]]
+    width = size * (0.08 if spec["line_code"]["kind"] == "ppm4" else 0.1) + 1       # a slot is a quarter of a cycle
+    place = clockwire.half_step_ns(spec) * hz * 1e-9 - 1
+    for before, here in [(n - 1, n) for n in range(1, len(got), 2)] + [(n - 2, n) for n in range(2, len(got), 2)]:
+        off = got[here][0] - got[before][0] - nominal[here] + nominal[before]
+        # two pulses of 4-PPM can touch, and then the end belongs to another cycle
+        joined = spec["line_code"]["kind"] == "ppm4" and nominal[here] - nominal[before] > 0.3 * size
+        most = place if here - before > 1 or joined else width
+        if abs(off) > most:
+            raise NoFit("edges", round(abs(off), 1), round(most, 1), f"{name}: an edge is {off:.1f} clocks away from its place, and {most:.1f} is "
+                        "the limit")
 
 
 def bring_in_time(lines, r=None):
     """r: the receiver, if there is one."""
     late = [line for line in lines if line.startswith("error") and "received" not in line or r and line.startswith(reader(r))]
     if late:
-        raise NoFit("rate", 0, 0, "the thread does not bring or take the words in time: " + late[0])
+        raise NoFit("rehearsal", 1, 0, "the thread does not bring or take the words in time: " + late[0])
 
 
 def line_edges(lines, idle, number=0):
@@ -456,7 +510,7 @@ def same_clock(spec, bit, payload, got, name):
     for (at, _), (time, _) in zip(got, want):
         off = abs(at - got[0][0] - (time - want[0][0]) * bit)
         if off > 2 + time * bit * spec["clock"]["ppm"] * 1e-6:
-            raise NoFit("edges", round(off), 2, f"{name}: an edge is {off:.1f} clocks away from its place")
+            raise NoFit("rehearsal", 1, 0, f"{name}: an edge is {off:.1f} clocks away from its place")
 
 
 def same_edges(spec, bit, payload, got, name):
@@ -466,9 +520,9 @@ def same_edges(spec, bit, payload, got, name):
         raise NoFit("rehearsal", 1, 0, f"{name} has other edges")
     for (at, _), (time, _) in zip(got, want):
         off = abs(at - got[0][0] - (time - want[0][0]))
-        slip = 1.5 + time * bit * spec["clock"]["ppm"] * 1e-6 + shape_error(spec) * bit
+        slip = 1.5 + time * spec["clock"]["ppm"] * 1e-6 + shape_error(spec) * bit
         if off > slip:
-            raise NoFit("edges", round(off), round(slip), f"{name}: an edge is {off:.1f} clocks away from its place")
+            raise NoFit("rehearsal", 1, 0, f"{name}: an edge is {off:.1f} clocks away from its place")
 
 
 def shape_error(spec):
@@ -514,7 +568,7 @@ def answers_of(lines, idle):
     return groups, resumed
 
 
-def exchange(spec, a, commands, silent, sign, gap, limit):
+def exchange(spec, a, commands, silent, sign, gap, limit, phase=0):
     """Runs commands against an Answerer. Gives the silences before its answers, in bits: from the end of the command, and from its last edge.
     Raises NoFit if a command or an answer is wrong."""
     rng, bit = random.Random(spec["rate_bps"] + sign), a.hz / spec["rate_bps"]
@@ -528,11 +582,8 @@ def exchange(spec, a, commands, silent, sign, gap, limit):
     bring_in_time(lines, a.receiver)
     groups, resumed = answers_of(lines, spec["wires"]["idle"])
     asked = [number for number in range(len(commands)) if number not in silent]
-    frames = [line for line in lines if line.startswith("frame")]
-    for number, line in enumerate(frames[:len(commands)]):
-        if (int(line.split()[3][:4], 16) >> 15 == 1) != (number not in silent):
-            raise NoFit("rehearsal", 1, 0, f"command {number} of {len(commands[number])} bytes arrives wrong")
-    if len(groups) != len(asked) or len(frames) != len(commands):
+    commands_arrive(r, commands, silent, lines)
+    if len(groups) != len(asked):
         raise NoFit("rehearsal", 1, 0, f"{len(groups)} answers of {len(asked)}")
     shake = spec["clock"]["jitter_ns"] * a.hz * 1e-9 + 2        # the last edge may come so much after the end
     markers = [at for at, level in changes if level & 16]

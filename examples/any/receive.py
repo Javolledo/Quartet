@@ -3,9 +3,9 @@
 The eFPGA gives bits without line code, stuffing and scrambling. The program takes them in bytes, compares the CRC register at the end of the
 payload with the check that follows, and leaves the frame in a ring for the host. add() rehearses the program before it accepts a protocol.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import hashlib
-from math import ceil, floor
+from math import ceil
 from pathlib import Path
 import re
 import tempfile
@@ -19,7 +19,7 @@ import frame as wire
 import linecode
 import rehearse
 import timing
-from timing import NoFit
+from timing import Fault, NoFit
 
 HEAD, TAIL, LOST, ON, ON_LAST, INVERT, LISTEN = 0, 1, 2, 3, 4, 5, 7      # words of the page
 NOT_LISTENING = 12                  # CTRL of a second unit that makes CLK, while nobody receives
@@ -31,15 +31,15 @@ LONGEST = 64
 CLOCKS = 4                          # clocks of an instruction
 FULL = 13                           # flip-flops of an eFPGA that leave no hope for the rest of the logic
 TRIES = 8                           # variants of the Verilog for each way
-SOON = 64                           # with fewer clocks per bit, the program cannot change the size of a word within its first bit
-CRC_READ = 8                        # clocks from the last bit of a word until the program has read the high half of the CRC register, at most
+SOON = 64                           # with fewer clocks between two bits, the program cannot change the size of a word within its first bit
+CRC_SOONEST, CRC_READ = 5, 8        # clocks from the last bit of a word until the program has read the high half of the CRC register
 FAR = 32767                         # longest wait of one instruction
 RXEN, MSB, HUNT, CRCSYNC, FABEN = 2, 4, 8, 16, 0x80
 OFF = HUNT                          # CTRL of a unit that rests. With 0, its eFPGA would see one clock without rx_hunt when it starts
 RXNB_SHIFT = 8
 TXSYNC = clockwire.TXSYNC
+PARITY_READ = 6                     # instructions from k_poll, when the bit is there, until the receiver goes off
 CLOCK_STOPS = 1.3                   # cycles: CLK ends its last one, and data goes to its idle level
-NO_PIN = 15
 FLAG_RXF, FLAG_EV1 = 2, 8           # of the own unit. The other one: 16 times more
 
 
@@ -50,6 +50,8 @@ class Shape:
     bit: float                      # clocks
     way: str
     tail: object
+    crc: object                     # linecode.Crc
+    close: int                      # clocks between two bits, at least
     reply: object = None            # what comes after a good check, instead of only leaving the frame to the host: see answer.py
 
     def __post_init__(self):
@@ -72,7 +74,7 @@ class Shape:
         self.rxf, self.ev1 = FLAG_RXF << shift, FLAG_EV1 << shift
         self.flags = f"{self.unit}.RXF | {self.unit}.EV1"
         self.stale = self.flags + (" | LU.EV0" if self.early else "")
-        self.quick = self.bit < SOON
+        self.quick = self.close < SOON
         # registers that hold a value for CTRL, to turn the receiver on again sooner
         spare = [] if self.width > 16 else ["r6"] if self.kind == "crc" or (self.kind == "parity" and self.open) else ["r6", "r5"]
         self.keeps = dict(zip(("on", "zero"), spare))
@@ -105,17 +107,27 @@ def _read_crc(s):
     return [f"        ld r5, {s.summer}.CRCH"] + ([f"        ld r6, {s.summer}.CRCL"] if s.width > 16 else [])
 
 
-def _in_time_for_crc(s, hz):
-    """Raises NoFit if the bit after a byte can change the CRC register before the program reads it."""
-    if s.kind != "crc":
-        return
-    clock, spec = s.spec["clock"], s.spec
-    need = CRC_READ + CLOCKS * (s.width > 16) - (s.summer != s.unit)
-    have = floor(s.bit / (1 + clock["ppm"] * 1e-6) - 2 * clock["jitter_ns"] * hz * 1e-9)
-    if have < need:
-        rate = round(spec["rate_bps"] * have / need)
-        raise NoFit("rate", spec["rate_bps"], rate, f"two bits can be {have} clocks apart and the program reads the CRC register {need} after "
-                    f"a byte: it keeps about {rate} bit/s, and this is {spec['rate_bps']}")
+def _hold(s, on):
+    """The CRC register stops at the end of the next word, or goes on. CLK, if this unit makes it, does not notice."""
+    clock = clockwire.LISTEN if clockwire.makes_clock(s.spec) and s.unit == "LUX" else 0
+    return [f"        ldi r0, {clock | on << 4 + linecode.HOLD_TAG}", f"        st r0, {s.unit}.TXC"]
+
+
+def crc_way(spec, hz, div):
+    """linecode.Crc: how the program gets the CRC register of a byte before the next bit changes it. Raises NoFit if it cannot."""
+    if spec["check"]["kind"] != "crc":
+        return linecode.Crc()
+    need, have = CRC_READ + CLOCKS * (spec["check"]["width"] > 16), timing.closest_bits(spec, hz, div)
+    if have >= need:
+        return linecode.Crc()
+    if not linecode.ends_open(spec):
+        return linecode.Crc(hold=True)
+    if need - have <= CRC_SOONEST - 1:              # the other unit has each bit one clock later without any register
+        return linecode.Crc(late=need - have - 1, apart=True)
+    least = need - CRC_SOONEST + 1
+    rate = round(spec["rate_bps"] * max(have, 0) / least)
+    raise NoFit("rate", spec["rate_bps"], rate, f"only the end of the frame tells which bits are the check, so the program keeps the CRC register of "
+                f"each byte. It needs {least} clocks between two bits and has {have}: about {rate} bit/s, and this is {spec['rate_bps']}")
 
 
 def _pause(clocks, register):
@@ -128,7 +140,7 @@ def _pause(clocks, register):
 
 def _last_size(s, passed):
     """The size of the last word, after the first bit of the word before it. passed: instructions since that word could begin."""
-    first = s.bit * (2.3 if s.stuffed else 1.3)     # a stuffed bit may come before it
+    first = s.bit * (timing.bit_steps(s.spec)[1] * (1 + s.stuffed) + 0.3)       # a stuffed bit may come before it
     return _pause(first - passed * CLOCKS, "r0") + ["        ld r0, [ON_LAST]", f"        st r0, {s.unit}.CTRL"]
 
 
@@ -145,8 +157,13 @@ def _rearm(s):
         if kind == "invented" or (kind.startswith("biphase") and s.open):
             rest = (chips - 1) * s.bit / chips      # the symbol may go on after the chip that tells what it is
         if s.stuffed and not s.open:
-            rest += s.bit * (1.5 if kind == "ppm4" else 1)      # the last bits may ask for a stuffed one after them
-    s.rest = _pause(rest - 2 * CLOCKS, "r0")
+            rest += s.bit * timing.bit_steps(s.spec)[1]         # the last bits may ask for a stuffed one after them
+    if rest:                                        # the last edge of a slow device comes later, and after this it is a bit of the next frame
+        clock = s.spec["clock"]
+        rest = rest / (1 - clock["ppm"] * 1e-6) + 2 * clock["jitter_ns"] * s.bit * s.spec["rate_bps"] * 1e-9
+    # instructions between the last bit and the one that turns the receiver on, besides this pause: to read a parity, off, waitp and st
+    passed = PARITY_READ * (s.kind == "parity" and not s.open) + len(off) + 2
+    s.rest = _pause(rest - passed * CLOCKS, "r0")
     text = [] if s.reply else list(s.rest)
     if stops:                                       # CLK ends its cycle, and data may not start it again before it has come to rest
         text += [f"        st {zero}, LUX.TXC"] + _pause(CLOCK_STOPS * clockwire.cycle_bits(s.spec) * s.bit + 8 - 2 * CLOCKS, "r0")
@@ -163,10 +180,18 @@ def _listen_late(s):
     """The start pattern also comes earlier in the header: the receiver looks for it only after that."""
     header, first = s.spec["frame"]["preamble_bits"] + s.spec["frame"]["start_bits"], 0.0
     # the first edge that the receiver looks at, in bits from the start of the frame
-    first = clockwire.cycle_bits(s.spec) / 2 if linecode.takes_clock(s.spec) and clockwire.follows_clock(s.spec) else wire.edges(s.spec, bytes(s.fixed or 1))[0][0][0]
-    wait = ((s.early - 8 + len(header) - 8) / 2 + 0.75 - first) * s.bit - 11
+    by_clock = linecode.takes_clock(s.spec) and clockwire.follows_clock(s.spec)
+    first = clockwire.cycle_bits(s.spec) / 2 if by_clock else wire.edges(s.spec, bytes(s.fixed or 1))[0][0][0]
+    known = linecode.known(s.spec, header)
+    soonest, latest = known[s.early - 8], known[-8]                     # bits that the receiver may not see, and has to see
+    wait = ((soonest + latest) / 2 - first) * s.bit - 11
     if wait < 40:
         raise NoFit("early pattern", 40, round(wait), f"{wait:.0f} clocks from the first edge until the receiver has to look, and it needs 40")
+    room, clock = (latest - soonest) / 2 * s.bit, s.spec["clock"]
+    off = wait * clock["ppm"] * 1e-6 + 2 * clock["jitter_ns"] * s.bit * s.spec["rate_bps"] * 1e-9 + CLOCKS
+    if off > room:
+        raise NoFit("early pattern", round(off), round(room), f"the start pattern also comes {(latest - soonest) * s.bit:.0f} clocks sooner, and "
+                    f"when the receiver has to look for it the two sides can be {off:.0f} clocks apart: {room:.0f} is the limit")
     times = ceil(wait / FAR)
     return ["        waite LU.EV0", "        ld r0, LU.CAP", "        at r0", f"        li r0, {round(wait / times)}"] + (
         ["        waitt r0"] * (times + 1)) + ["        ld r0, [LISTEN]"] + [f"        st r0, {unit}.CTRL" for unit in s.units]
@@ -185,13 +210,18 @@ def _counted(s):
         text += ["        cmpi r2, 0", "        bz wrong", f"        cmpi r2, {LONGEST + 1}", "        bnn wrong"]
     text += ["        st r2, [r4]"]
     resize = s.kind == "crc" and s.last != 8
-    early = s.quick and resize and s.words == 1
+    early, hold = s.quick and resize and s.words == 1, s.crc.hold
     if early and s.mode == "fixed" and s.fixed == 1:
         raise NoFit("size of a word", 2, 1, "a check shorter than a byte after a payload of one byte, at this rate")
-    if early and s.mode == "in_frame":
-        text += ["        cmpi r2, 1", "        bnz k_byte"] + _last_size(s, 8)
-    text += [f"k_byte: waite {s.unit}.RXF"] + _read_crc(s) + [f"        ld r0, {s.unit}.RXD", "        st r0, [r1]", "        addi r1, 1"]
-    text += parity("r0") + (["        cmpi r2, 2", "        bz soon"] if early else []) + ["next:   djnz r2, k_byte"]
+    if hold and s.mode == "fixed" and s.fixed == 1:
+        text += _hold(s, True)
+    last = lambda passed: (_hold(s, True) if hold else []) + (_last_size(s, passed + 2 * hold) if early else [])      # the next byte is the last
+    if (early or hold) and s.mode == "in_frame":
+        text += ["        cmpi r2, 1", "        bnz k_byte"] + last(8)
+    text += [f"k_byte: waite {s.unit}.RXF"] + ([] if hold else _read_crc(s)) + [f"        ld r0, {s.unit}.RXD", "        st r0, [r1]",
+                                                                               "        addi r1, 1"]
+    text += parity("r0") + (["        cmpi r2, 2", "        bz soon"] if early or hold else []) + ["next:   djnz r2, k_byte"]
+    text += _read_crc(s) + _hold(s, False) if hold else []
     if s.kind == "parity":                          # it stays at bit 0 of the shift register, whatever comes behind it
         text += [f"k_poll: ld r0, {s.unit}.STAT", "        swap r0, r0", "        tsti r0, 15", "        bz k_poll", f"        ld r0, {s.unit}.RXS",
                  "        andi r0, 1", "        xor r3, r0"] + s.arm
@@ -209,7 +239,7 @@ def _counted(s):
             text += [f"        ld r0, {s.unit}.RXD", f"        st r0, [r1+{s.words - 1}]"]
     text += ["        teste LU.EV0"] if s.early else []
     text += ["        jmp check"]
-    text += ["soon:"] + _last_size(s, 7) + ["        jmp next"] if early else []
+    text += ["soon:"] + last(7) + ["        jmp next"] if early or hold else []
     return text + _wrong(s) if s.mode == "in_frame" else text
 
 
@@ -357,7 +387,7 @@ class Receiver:
     cluster: int = 0
     thread: int = 0
     ring: int = 0
-    units: list = field(default_factory=list)       # Verilog
+    units: object = None            # linecode.Units
     other_div: int = 1              # of the second unit, if it makes CLK
 
     @property
@@ -379,8 +409,7 @@ def polynomials(spec, way):
 def build(spec, way, units, clock, thread=0, cluster=0, pins=("uio0", "uio1"), reply=None, turn=0):
     """The program and the registers for one way. clock: (hz, div, mid), and div of the second unit if it makes CLK. reply, turn: see answer.py."""
     hz, div, mid, *other = clock
-    s = Shape(spec, hz / spec["rate_bps"], way, units.tail, reply)
-    _in_time_for_crc(s, hz)
+    s = Shape(spec, hz / spec["rate_bps"], way, units.tail, units.crc, timing.closest_bits(spec, hz, div), reply)
     s.off, s.on = _rearm(s)
     last = s.rest + ["        ldi r0, 0", "        st r0, LUX.TXC"] if clockwire.makes_clock(spec) else []       # CLK stops for the answer
     times = max(ceil(turn / FAR), 1)
@@ -396,40 +425,49 @@ def build(spec, way, units, clock, thread=0, cluster=0, pins=("uio0", "uio1"), r
             INVERT + 1: s.invert & 0xFFFF, LISTEN: listen | 7 << RXNB_SHIFT, NOT_LISTENING: FABEN | TXSYNC | HUNT}
     if s.mode == "in_frame" and s.turned:
         data |= {REVERSED + n: int(f"{2 * n:08b}"[::-1], 2) for n in range(128)}
-    return Receiver(code, s, way, hz, div, mid, data, int("".join(map(str, pattern)), 2), polynomials(spec, way), cluster, thread, ring, list(units),
+    return Receiver(code, s, way, hz, div, mid, data, int("".join(map(str, pattern)), 2), polynomials(spec, way), cluster, thread, ring, units,
                     *other[:1])
 
 
 def compiled(text):
-    """Configuration words of a fabric. A refusal takes the compiler up to half a minute, so it is kept too."""
+    """Configuration words of a fabric. FabricError: it is too big. A refusal takes the compiler up to half a minute, so it is kept too."""
     kept = Path(tempfile.gettempdir()) / "quartet-any" / (hashlib.sha256(text.encode()).hexdigest() + ".txt")
     if kept.exists():
-        raise FabricError(kept.read_text())
+        raise _too_big(kept.read_text(), text)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "fabric.v"
         path.write_text(text)
         try:
             return cached_words(path)
         except FabricError as error:
-            kept.parent.mkdir(exist_ok=True)
-            kept.write_text(str(error))
-            raise
+            found = _too_big(str(error), text)
+            if isinstance(found, FabricError) and "timed out" not in str(error):        # those two can come from a busy computer
+                kept.parent.mkdir(exist_ok=True)
+                kept.write_text(str(error))
+            raise found
+
+
+def _too_big(message, text):
+    """FabricError for a design that the eFPGA cannot hold. Any other message means that the Verilog is wrong, and that is a Fault."""
+    if re.search(r"LUT|mapping|placement|four inputs|timed out", message):
+        return FabricError(message)
+    return Fault(f"the Verilog of the eFPGA does not compile: {message}\n{text}")
 
 
 def flip_flops(text):
     return sum(int(high or 0) + 1 for high in re.findall(r"^   reg (?:\[(\d+):0\] )?\w+;", text, re.M))
 
 
-def ways(spec, drive=None):
-    """(way, units, configuration words) that the compiler accepts, the cheapest first. One for each way. drive(design): what the second unit
-    does besides, see send.drive()."""
+def ways(spec, clock, drive=None):
+    """(way, units, configuration words) that the compiler accepts, the cheapest first. One for each way. clock: (hz, div, ...). drive(design):
+    what the second unit does besides, see send.drive()."""
     if linecode.ends_by_silence(spec) and not linecode.ways_to_end(spec):
         raise NoFit("end of the frame", *linecode.unclear_end(spec))
     reason = "every variant needs more flip-flops than an eFPGA has"
-    for way, variants in linecode.receivers(spec, drive):
+    for way, variants in linecode.receivers(spec, drive, crc_way(spec, *clock[:2])):
         for units in [u for u in variants if max(map(flip_flops, u)) <= FULL][:TRIES]:
             try:
-                units = linecode.Units([*units, linecode.alone(drive)], units.tail) if drive and len(units) == 1 else units
+                units = linecode.Units([*units, linecode.alone(drive)], units.tail, units.crc) if drive and len(units) == 1 else units
                 yield way, units, [compiled(text) for text in units]
                 break
             except FabricError as error:
@@ -439,18 +477,37 @@ def ways(spec, drive=None):
 
 def receiver(spec):
     """(Receiver, configuration words of its units), rehearsed, or NoFit with the limit."""
-    drive = None
     if clockwire.makes_clock(spec):
         clear_end(spec)
-        drive, clock = lambda d: clockwire.own_clock(spec, d, True, sends=False), next(timing.both_clocks(spec, 1 / clockwire.cycle_bits(spec)), None)
+        clocks = clockwire.starting_in_time(
+            spec, lambda s: timing.choices(s, 1 / clockwire.cycle_bits(s), *clockwire.turns(s, True, sends=False)))
     else:
-        clock = timing.receive_clock(spec)
-        clock = clock and clock[:3]
-    if not clock:
-        raise timing.why_no_clock(spec)
-    reasons = []
+        clocks = [clock[:3] for clock in (timing.receive_clock(spec),) if clock]
+    return first_that_fits(spec, clocks, _receiver)
+
+
+def first_that_fits(spec, clocks, make):
+    """make(spec, clock) with the first of the clocks that does not raise NoFit."""
+    reasons = [] if clocks else [timing.why_no_clock(spec)]
+    for clock in clocks:
+        try:
+            return make(spec, clock)
+        except NoFit as reason:
+            reasons.append(reason)
+    raise nearest(reasons)
+
+
+def nearest(reasons):
+    """The NoFit that misses by the least. The eFPGA only counts if there is no other one."""
+    return min(reasons, key=lambda r: (r.key == "eFPGA", r.need / max(r.have, 1e-9)))
+
+
+def _receiver(spec, clock):
+    drive, reasons = None, []
+    if clockwire.makes_clock(spec):
+        drive = lambda d: clockwire.own_clock(spec, d, True, sends=False, pattern=clock[4])
     try:
-        for way, units, words in ways(spec, drive):
+        for way, units, words in ways(spec, clock, drive):
             try:
                 found = build(spec, way, units, clock)
                 rehearse.receiving(spec, lambda s, c: build(s, way, units, c), clock)
@@ -459,7 +516,7 @@ def receiver(spec):
                 reasons.append(error)
     except NoFit as error:
         reasons.append(error)
-    raise min(reasons, key=lambda r: (r.key == "eFPGA", r.need / max(r.have, 1e-9)))
+    raise nearest(reasons)
 
 
 def clear_end(spec):
@@ -482,7 +539,7 @@ def add(board, spec, *, cluster=0, thread=0, unit=0, group=0, pins=("uio0", "uio
     if thread // 2 != unit:
         raise ValueError("the line unit has to be the one of the thread")
     found, words = found or receiver(spec)
-    r = build(spec, found.way, linecode.Units(found.units, found.shape.tail), (found.hz, found.div, found.mid, found.other_div), thread, cluster,
+    r = build(spec, found.way, found.units, (found.hz, found.div, found.mid, found.other_div), thread, cluster,
               pins)
     board.thread(thread, r.program, data=r.data, group=group, cluster=cluster)
     board.memory(r.ring, size=SLOTS * SLOT_WORDS, group=group, cluster=cluster)

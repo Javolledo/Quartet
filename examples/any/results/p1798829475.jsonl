@@ -1,0 +1,301 @@
+# examples/any/many.py p1798829475 300
+{"id": 236, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 220, "result": "speaks", "why": "", "hz": 46605195}
+{"id": 245, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 75, "result": "speaks", "why": "", "hz": 53059584, "wave": "host"}
+{"id": 233, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 12, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 77, "result": "speaks", "why": "", "hz": 50089984}
+{"id": 142, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 5, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 137, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 82, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 280, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 19, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 207, "result": "no fit", "why": "end of the frame: data can be at rest for 552 bits inside a frame, CLK goes on, and 2.5 bits of silence are the end"}
+{"id": 25, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 70, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 122, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 151, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 235, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 83, "result": "speaks", "why": "", "hz": 56496114}
+{"id": 89, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 175, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 161, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 232, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 33, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 39, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 90, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 226, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 103, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 123, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 106, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 54, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 157, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 275, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 108, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 13, "result": "no fit", "why": "end of the frame: data can be at rest for 8 bits inside a frame, CLK goes on, and 2.5 bits of silence are the end"}
+{"id": 162, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 265, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 158, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 49, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 23, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 130, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 64, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 257, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 0, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 218, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 261, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 262, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 4, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 295, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 239, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 47, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 15, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 171, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 241, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 211, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 247, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 76, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 60, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 296, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 167, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 2, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 35, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 201, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 169, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 71, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 125, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 230, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 69, "result": "no fit", "why": "memory: four answers need 784 words and there are 512"}
+{"id": 189, "result": "no fit", "why": "end of the frame: data can be at rest for 552 bits inside a frame, CLK goes on, and 2.5 bits of silence are the end"}
+{"id": 285, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 56, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 100, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 88, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 159, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 21, "result": "no fit", "why": "end of the frame: data can be at rest for 552 bits inside a frame, CLK goes on, and 2.5 bits of silence are the end"}
+{"id": 30, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 192, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 184, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 57, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 238, "result": "no fit", "why": "end of the frame: data can be at rest for 7.5 bits inside a frame, CLK goes on, and 2.5 bits of silence are the end"}
+{"id": 156, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 107, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 78, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 194, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 34, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 11, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 65, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 260, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 45, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 199, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 292, "result": "speaks", "why": "", "hz": 59933256}
+{"id": 183, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 114, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 274, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 36, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 22, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 283, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 164, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 112, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 126, "result": "speaks", "why": "", "hz": 59650500}
+{"id": 147, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 272, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 136, "result": "speaks", "why": "", "hz": 59374224, "wave": "host"}
+{"id": 287, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 209, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 113, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 55, "result": "speaks", "why": "", "hz": 59840976}
+{"id": 182, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 276, "result": "speaks", "why": "", "hz": 59909544}
+{"id": 278, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 227, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 172, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 291, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 251, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 293, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 84, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 99, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 31, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 284, "result": "no fit", "why": "eFPGA: the eFPGA is too small: got: best mapping needs 19 LUTs of 16; simplify got (4 LUTs), state (4 LUTs), past (2 LUTs)"}
+{"id": 63, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 3, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 96, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 117, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 202, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 1, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 271, "result": "speaks", "why": "", "hz": 59947840}
+{"id": 237, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 42, "result": "speaks", "why": "", "hz": 59912770}
+{"id": 217, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 104, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 143, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 40, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 26, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 37, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 7, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 288, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 181, "result": "speaks", "why": "", "hz": 58439128, "wave": "host"}
+{"id": 214, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 152, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 72, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 190, "result": "speaks", "why": "", "hz": 59899392}
+{"id": 154, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 18, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 118, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 8, "result": "no fit", "why": "answer time: the answer can start 3.04 bits after the command, and it has 3.03"}
+{"id": 279, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 153, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 73, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 289, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 38, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 223, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 17, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 196, "result": "speaks", "why": "", "hz": 59915492, "wave": "host"}
+{"id": 185, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 193, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 222, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 212, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 145, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 177, "result": "speaks", "why": "", "hz": 59039000}
+{"id": 146, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 134, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 121, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 29, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 186, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 165, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 219, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 299, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 155, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 173, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 144, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 128, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 110, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 298, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 92, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 101, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 51, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 263, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 170, "result": "no fit", "why": "end of the frame: data can be at rest for 5 bits inside a frame, CLK goes on, and 2.5 bits of silence are the end"}
+{"id": 97, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 115, "result": "speaks", "why": "", "hz": 59774880}
+{"id": 221, "result": "speaks", "why": "", "hz": 59658984}
+{"id": 109, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 180, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 67, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 14, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 281, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 252, "result": "speaks", "why": "", "hz": 59745480}
+{"id": 48, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 61, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 174, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 215, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 216, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 191, "result": "speaks", "why": "", "hz": 59624037}
+{"id": 135, "result": "speaks", "why": "", "hz": 59619681}
+{"id": 163, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 91, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 28, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 273, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 94, "result": "speaks", "why": "", "hz": 59269800}
+{"id": 98, "result": "no fit", "why": "end of the frame: data can be at rest for 5 bits inside a frame, CLK goes on, and 2.5 bits of silence are the end"}
+{"id": 81, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 66, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 197, "result": "speaks", "why": "", "hz": 59463936, "wave": "host"}
+{"id": 270, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 242, "result": "speaks", "why": "", "hz": 59050250, "wave": "chip"}
+{"id": 6, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 102, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 24, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 246, "result": "speaks", "why": "", "hz": 54970160, "wave": "host"}
+{"id": 258, "result": "speaks", "why": "", "hz": 59366076}
+{"id": 255, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 20, "result": "speaks", "why": "", "hz": 58513280}
+{"id": 141, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 53, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 228, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 187, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 198, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 129, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 140, "result": "speaks", "why": "", "hz": 59651280}
+{"id": 248, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 297, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 205, "result": "speaks", "why": "", "hz": 58746176}
+{"id": 195, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 225, "result": "no fit", "why": "end of the frame: data can be at rest for 7 bits inside a frame, CLK goes on, and 2.5 bits of silence are the end"}
+{"id": 229, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 268, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 234, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 264, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 277, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 168, "result": "speaks", "why": "", "hz": 59857542}
+{"id": 46, "result": "speaks", "why": "", "hz": 57855258, "wave": "host"}
+{"id": 138, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 148, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 243, "result": "speaks", "why": "", "hz": 57102435}
+{"id": 68, "result": "speaks", "why": "", "hz": 57854236}
+{"id": 116, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 213, "result": "speaks", "why": "", "hz": 57227196, "wave": "host"}
+{"id": 250, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 176, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 52, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 294, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 269, "result": "speaks", "why": "", "hz": 58853088, "wave": "host"}
+{"id": 62, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 149, "result": "speaks", "why": "", "hz": 55340109}
+{"id": 9, "result": "speaks", "why": "", "hz": 58878507}
+{"id": 32, "result": "speaks", "why": "", "hz": 57678496, "wave": "host"}
+{"id": 188, "result": "speaks", "why": "", "hz": 58272768, "wave": "chip"}
+{"id": 58, "result": "speaks", "why": "", "hz": 58745940, "wave": "host"}
+{"id": 204, "result": "no fit", "why": "rate: data has to be ready 44 ns before the edge that takes it and changes up to 50 ns after the other edge, of 83 ns between them: it keeps about 1504710 bit/s"}
+{"id": 86, "result": "speaks", "why": "", "hz": 56914560, "wave": "chip"}
+{"id": 87, "result": "speaks", "why": "", "hz": 59530752}
+{"id": 244, "result": "speaks", "why": "", "hz": 58690860, "wave": "host"}
+{"id": 240, "result": "speaks", "why": "", "hz": 58898667}
+{"id": 95, "result": "speaks", "why": "", "hz": 56430136, "wave": "host"}
+{"id": 203, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 224, "result": "speaks", "why": "", "hz": 47079098, "wave": "host"}
+{"id": 105, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 256, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 132, "result": "speaks", "why": "", "hz": 57530408}
+{"id": 16, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 290, "result": "speaks", "why": "", "hz": 58474208, "wave": "chip"}
+{"id": 41, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 59, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 50, "result": "speaks", "why": "", "hz": 56379504, "wave": "chip"}
+{"id": 74, "result": "speaks", "why": "", "hz": 56577000, "wave": "chip"}
+{"id": 282, "result": "speaks", "why": "", "hz": 60000000, "wave": "chip"}
+{"id": 79, "result": "no fit", "why": "end of the frame: data can be at rest for 5 bits inside a frame, CLK goes on, and 2.5 bits of silence are the end"}
+{"id": 253, "result": "speaks", "why": "", "hz": 56106792}
+{"id": 266, "result": "speaks", "why": "", "hz": 57585984, "wave": "chip"}
+{"id": 267, "result": "speaks", "why": "", "hz": 57479760}
+{"id": 10, "result": "no fit", "why": "rate: the shortest word of a frame lasts 16 clocks, and the program needs 28 to bring the next one"}
+{"id": 286, "result": "speaks", "why": "", "hz": 58541520, "wave": "chip"}
+{"id": 124, "result": "speaks", "why": "", "hz": 59066440, "wave": "chip"}
+{"id": 150, "result": "speaks", "why": "", "hz": 56689326, "wave": "host"}
+{"id": 210, "result": "speaks", "why": "", "hz": 58065318, "wave": "chip"}
+{"id": 131, "result": "no fit", "why": "answer time: the answer can start 13.93 bits after the command, and it has 4.30"}
+{"id": 231, "result": "no fit", "why": "end of the frame: data can be at rest for 4 bits inside a frame, CLK goes on, and 2.5 bits of silence are the end"}
+{"id": 139, "result": "speaks", "why": "", "hz": 56738310, "wave": "host"}
+{"id": 254, "result": "speaks", "why": "", "hz": 53321505}
+{"id": 166, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 259, "result": "speaks", "why": "", "hz": 60000000, "wave": "host"}
+{"id": 120, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 43, "result": "speaks", "why": "", "hz": 55742952, "wave": "chip"}
+{"id": 127, "result": "speaks", "why": "", "hz": 56062032, "wave": "chip"}
+{"id": 178, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 119, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 160, "result": "speaks", "why": "", "hz": 55911130, "wave": "chip"}
+{"id": 206, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 200, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 93, "result": "no fit", "why": "clock, receive: the shortest level lasts 77.2 ns, its edges move up to 19.6 ns against each other, and the chip looks every 16.7 ns"}
+{"id": 179, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 208, "result": "no fit", "why": "rate: the program keeps up to 2962085 bit/s, and this is 4936809: frame 0 of 1 bytes arrives wrong"}
+{"id": 249, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 27, "result": "no fit", "why": "rate: the program keeps up to 7178273 bit/s, and only if the answer may take longer than 2823 ns. This is 7975859: command 0 of 1 bytes arrives wrong"}
+{"id": 133, "result": "speaks", "why": "", "hz": 55504306}
+{"id": 111, "result": "speaks", "why": "", "hz": 60000000}
+{"id": 80, "result": "speaks", "why": "", "hz": 59255712}
+{"id": 44, "result": "speaks", "why": "", "hz": 56376216}
+{"id": 85, "result": "speaks", "why": "", "hz": 60000000}
