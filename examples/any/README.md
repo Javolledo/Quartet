@@ -21,4 +21,5 @@ back.receive()                      # [(b"hello", True)]
 
 `protocol.py` tests drawn protocols (`verif/draw`). `many.py SEED N -j J` tests a whole draw: `speaks`, `no fit` or `fails`.
 
-Two draws that nobody had seen, 600 protocols: 566 speak, 34 do not fit, none fails. Most refusals have a clock wire and a silence as the end of the frame, and that silence can also come inside it.
+Three draws that nobody had seen, 900 protocols: 839 speak, 60 are refused, and 1 was accepted and fails. A reviewer found another one in a fourth draw. Both are 4-PPM with a clock wire, and they are being corrected.
+About a third need a chip clock of their own, not 60 MHz. When the chip sends, the host prepares the wave. The draw has no protocol with a name: those have their own folders in `examples/`. Most refusals have a clock wire and a silence as the end of the frame, and that silence can also come inside it.
