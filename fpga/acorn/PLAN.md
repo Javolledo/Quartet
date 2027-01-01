@@ -15,6 +15,14 @@ fake board:
 | T8b | 115200 baud | the fastest usual rate that the measured JTAG can feed | A byte costs 32 bits of JTAG, which here is the only way to the host port and is slower than the SPI port of the chip |
 | T6, T8a, T8b | no negative control | one each | |
 
+## Runs
+
+The output of each run is in [`results/`](results), also of those that fail.
+
+| Run | Commit | Result |
+|---|---|---|
+| 1 | `fec27af` | T0 passed: **the chip runs on the board**. T1 failed, 11 of 12 stages. In stage `efpga` the self-test reads the time, makes an edge, and expects `CAP`, the time of the edge, in between. `CAP` has 16 bits and comes round every 2.2 ms, and over JTAG those steps took 2.3 ms or more. With fewer steps 60 of 60 edges were right. The chip was not wrong, the self-test was: it now moves one pin instead of three, and tries again if the time was too long. The condition stays: 12 of 12 |
+
 ## What is loaded
 
 The frozen RTL of `src/`, unchanged, with two clusters, behind [`top.sv`](top.sv). Built by

@@ -717,14 +717,18 @@ class Test:
         for value in (0, 1, 2, 3, 0):
             drive(value)
             self.equal(self.status(c, u, "STAT") >> isa.STAT_EV_SHIFT & 3, value, text + "ev in STAT")
-        self.put(c, "FLAGS", 0xF << flags)
-        before = self.time()
-        drive(1)
-        stamp = self.status(c, u, "CAP")
-        after = self.time()
+        for _ in range(10):                 # CAP comes round after 65,536 clocks: a slow link needs another try
+            self.pins.drive("ui3", 0)
+            self.put(c, "FLAGS", 0xF << flags)
+            before = self.time()
+            self.pins.drive("ui3", 1)
+            stamp = self.status(c, u, "CAP")
+            span = (self.time() - before) & 0xFFFFFFFF
+            if span < 0x10000:
+                break
         self.equal(self.get(c, "FLAGS") >> flags & 0xC, 0x4, text + "flags EV0 and EV1")
-        self.expect((stamp - before) & 0xFFFF <= (after - before) & 0xFFFF, "%sCAP is %d, not between %d and %d",
-                    text, stamp, before & 0xFFFF, after & 0xFFFF)
+        self.expect((stamp - before) & 0xFFFF <= span < 0x10000, "%sCAP is %d, not in the %d clocks after %d",
+                    text, stamp, span, before & 0xFFFF)
         self.unit(c, u, "CTRL", 0)
 
         receive = isa.CTRL_RXEN | isa.CTRL_FABEN | 15 << isa.CTRL_RXNB_SHIFT

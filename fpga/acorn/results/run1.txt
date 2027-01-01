@@ -1,0 +1,47 @@
+12:12:57      -   header    commit  [fec27afb412ab1e0ca004d4b8afb3878f85a7cd6]
+12:12:57      -   header    SHA-256 of the bitstream  [f34b41ecb4ba4e00380b6462fbbe83bde203ea21e5d4f7cd655a4c35cb06bc02]
+12:12:57      -   header    kernel  [6.12.119+rpt-rpi-v8]
+12:12:57      -   header    seeds  [100, 2001-2002, 3001-3005, 4001-4011, 5001-5002, 6001, 8001-8003]
+12:12:57      -   header    started  [2027-01-01 12:12:57 +0000]
+12:12:57      -   header    dry run  [False]
+12:12:57      T0  start     T0: load the bitstream and try the host port. Negative control: `acorn.py id` before the load must fail.  [limit 300 s]
+12:12:58 PASS T0  control   acorn.py id before the load fails: noticed  [RuntimeError: USER2 answers 0x0000 instead of 0xAC07: is the bitstream loaded?]
+12:12:58 PASS T0  condition the SHA-256 of the file on the Pi is the one of PLAN.md  [f34b41ecb4ba4e00380b6462fbbe83bde203ea21e5d4f7cd655a4c35cb06bc02]
+12:14:30 PASS T0  condition the loader ends with done 1  [ir: 1 isc_done 1 isc_ena 0 init 1 done 1]
+12:14:30      T0  info      time of the load, s  [92.7]
+12:14:30 PASS T0  condition id: the clock is 30000000 Hz  [30000000]
+12:14:30 PASS T0  condition id: ID is 0x5112  [0x5112]
+12:14:30 PASS T0  condition id: SIZE is 0x0102  [0x102]
+12:14:40 PASS T0  condition TIME advances at 30 MHz within 0.5 %, over 10 s of the Pi  [30001487]
+12:14:41 PASS T0  condition cluster 0: 1,024 words of seed 100 read back equal  [0 wrong]
+12:14:41      T0  info      cluster 0: write 83 ms, read 51 ms, so TCK is about kHz  [245]
+12:14:41 PASS T0  condition cluster 1: 1,024 words of seed 100 read back equal  [0 wrong]
+12:14:41      T0  info      cluster 1: write 66 ms, read 45 ms, so TCK is about kHz  [295]
+12:14:41 PASS T0  condition cluster 0 keeps its first word after the write to 1 (not in PLAN.md)
+12:14:41 PASS T0  condition HERR stays 0  [0]
+12:14:41 PASS T0  condition its negative control ran
+12:14:41 PASS T0  end       passed  [104 s]
+12:14:41      T1  start     T1: the self-test of the chip, through the virtual pins. Negative control: told that the clock is 60 MHz, the  [limit 420 s]
+12:14:52      T1  info      PASS host      8 checks (2 clusters)
+12:14:52      T1  info      PASS registers 48 checks
+12:14:52      T1  info      PASS memory    8 checks
+12:14:52      T1  info      PASS sum       2 checks
+12:14:52      T1  info      PASS threads   388 checks
+12:14:52      T1  info      PASS paths     120 checks
+12:14:52      T1  info      PASS deadline  12 checks
+12:14:52      T1  info      PASS pins      326 checks
+12:14:52      T1  info      PASS mail      25 checks
+12:14:52      T1  info      PASS lines     248 checks
+12:14:52      T1  info      FAIL efpga     cluster 0 unit 0: CAP is 63861, not between 39238 and 46381 (and 3 more)
+12:14:52      T1  info      PASS groups    44 checks
+12:14:52      T1  info      11 of 12 stages passed
+12:14:52 FAIL T1  condition all 12 stages of the self-test pass  [11 of 12, exit 1]
+12:14:53      T1  info      PASS host      8 checks (2 clusters)
+12:14:53      T1  info      FAIL deadline  cluster 0: 20 periods of the wave take 40000 us instead of 20000: clock of the chip? (and 1 more)
+12:14:53      T1  info      1 of 2 stages passed
+12:14:53 PASS T1  control   chip_hz=60 MHz fails in deadline: noticed  [cluster 0: 20 periods of the wave take 40000 us instead of 20000: clock of the chip?]
+12:14:53 PASS T1  condition its negative control ran
+12:14:53 FAIL T1  end       FAILED  [12 s]
+12:14:53      -   info      T1 failed: no later test runs (rule 4)
+12:14:53 PASS END condition the pins, the overlays and the serial port of the Pi are as before
+12:14:53 FAIL -   summary   1 of 3 tests passed  [T0=pass T1=fail]
