@@ -8,6 +8,7 @@ import hashlib
 import struct
 import signal
 import threading
+import time
 
 import board as lb
 from acorn import Card, GPIO
@@ -46,11 +47,7 @@ FAULTS = {
 }
 FUNCTIONS = {14: "TXD0", 15: "RXD0"}
 # As read on a free board of welland on 1 January 2027.
-UART = "1f00030000.serial"
-UART_PATH = "/sys/devices/platform/axi/1000120000.pcie/" + UART
-TTY_PATH = "%s/%s:0/%s:0.0" % (UART_PATH, UART, UART)
-DRIVER = "/sys/bus/platform/drivers/pl011-axi"
-CONSOLE_DRIVER = "/sys/bus/amba/drivers/uart-pl011"        # the console's UART is there: never to be unbound
+CONSOLE_DRIVER = "/sys/bus/amba/drivers/uart-pl011"        # the console's UART is there: nobody touches it
 PCIE = "/sys/bus/pci/devices/0001:01:00.0"
 I2C = "/sys/bus/i2c/devices"
 
@@ -68,7 +65,7 @@ class FakeTty:
         taken = data[:max(0, 4096 - len(self.pi.chip.to_chip))]
         uart = self.pi.chip.kind("uart")
         right = uart and (int(uart.split(":")[1]) == self.baud or self.pi.fault("uart-deaf"))
-        if self.pi.bound:
+        if self.pi.on_uart(14):
             self.pi.chip.to_chip += taken if right else bytes(b ^ 0x5A for b in taken)
         return len(taken)
 
@@ -104,7 +101,7 @@ class FakePi:
         self.pins = {gpio: ["ip", None, "pu"] for gpio in (2, 3, 4)}
         self.pins.update({14: ["a4", None, "pn"], 15: ["a4", None, "pu"]})
         self.pins.update({gpio: ["ip", None, "pd"] for gpio in (8, 9, 10, 11)})
-        self.bound, self.overlays, self.devices, self.kmsg = True, ["fpgas-cam-lens"], {}, []
+        self.overlays, self.devices, self.kmsg = ["fpgas-cam-lens"], {}, []
         self.tty_open = None
         self.card_open, self.pcie = False, True
         self.swapped = False                                # the infrared receiver has been loaded once
@@ -118,7 +115,10 @@ class FakePi:
         """The state that a run has to leave behind."""
         pins = {gpio: list(state) for gpio, state in self.pins.items()}
         tty = bool(self.tty_open and self.tty_open.open)
-        return pins, self.bound, list(self.overlays), self.card_open, sorted(self.devices), tty
+        return pins, list(self.overlays), self.card_open, sorted(self.devices), tty
+
+    def on_uart(self, gpio):
+        return self.pins[gpio][0] == "a4"
 
     def fault(self, name):
         return name in self.faults
@@ -167,11 +167,12 @@ class FakePi:
             self.chip.advance(seconds)
 
     def sleep(self, seconds):
+        time.sleep(0.0005)                                  # the loops beside the test get their turn
         self.advance(seconds)
 
     def from_chip(self, byte, baud):
         tty = self.tty_open
-        if not (tty and tty.open and self.bound):
+        if not (tty and tty.open and self.on_uart(15)):
             return
         if self.once("uart-drop") and baud == 460800:
             return
@@ -298,8 +299,8 @@ class FakePi:
         name, params = words[0], dict(p.split("=") for p in words[1:])
         needs = {"quartet-spi": (3, 4, 14, 15), "i2c-gpio": (int(params.get("i2c_gpio_sda", 0)),
                  int(params.get("i2c_gpio_scl", 0)))}.get(name, ())
-        if self.bound and set(needs) & {14, 15}:
-            return 1, "pin gpio14 already requested by " + UART
+        if any(self.on_uart(gpio) for gpio in set(needs) & {14, 15}):
+            return 1, "two functions on one pin"
         self.swapped |= words[0] == "gpio-ir"
         self.overlays.append(name + ("-pi5" if name == "w1-gpio" else ""))     # the worst that the Pi's map can do
         if name == "i2c-gpio":
@@ -326,8 +327,6 @@ class FakePi:
                  "/sys/class/rc/rc0": b"", "/dev/lirc0": b"", CONSOLE_DRIVER + "/107d001000.serial": b""}
         if self.pcie:
             found[PCIE] = b""
-        if self.bound:
-            found[DRIVER + "/" + UART] = b""
         if "mtd" in self.devices:
             found.update({"/sys/class/mtd/mtd0": b"", "/sys/class/mtd/mtd0ro": b"",
                           "/sys/class/mtd/mtd0/erasesize": b"4096\n",
@@ -364,10 +363,7 @@ class FakePi:
         return path in self.files()
 
     def realpath(self, path):
-        links = {"/sys/class/tty/ttyAMA0/device": TTY_PATH, UART_PATH + "/driver": DRIVER}
-        if path == UART_PATH + "/driver" and not self.bound:
-            raise FileNotFoundError(path)
-        return links.get(path, path)
+        return path
 
     def holders(self, path):
         return []
@@ -398,14 +394,8 @@ class FakePi:
             self.pcie = False
         elif path.startswith(CONSOLE_DRIVER):
             self.chip.wires.fights.append("the console's UART was touched: " + path)
-        elif path == DRIVER + "/unbind" and data == UART.encode():
-            self.bound = False
-        elif path == DRIVER + "/bind" and data == UART.encode():
-            self.bound = True
-            for gpio in (14, 15):
-                self.pins[gpio] = ["a4", None, self.pins[gpio][2]]
         elif path == "/dev/kmsg":
-            self.kmsg.append(data.decode())
+            self.kmsg += data.decode().split("\n")[:-1]     # a line without its end is not shown
             return
         elif path.endswith("/new_device"):
             self.devices["3-%04x" % int(data.split()[1], 16)] = "i2c-gpio"

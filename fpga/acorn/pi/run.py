@@ -74,7 +74,7 @@ def preflight(rig, args):
 
 
 def snapshot(rig):
-    return {"pins": rig.pins(), "overlays": rig.overlays(), "uart": rig.uart_device()}
+    return {"pins": rig.pins(), "overlays": rig.overlays()}
 
 
 def step(rig, what, function, *args):
@@ -95,7 +95,6 @@ def restore(rig, before):
             if name not in before["overlays"]:
                 rig.log.add("info", rig.name, "an overlay was left: removed", None, name)
                 step(rig, "overlay " + name, rig.overlay_remove, name)
-        step(rig, "serial port", rig.uart_bind, before["uart"])
         now = step(rig, "pin states", rig.pins) or {}
         for gpio, state in before["pins"].items():
             if now.get(gpio) != state:
@@ -143,7 +142,7 @@ def final(rig, before):
             rig.info("the card could not be reached: %s" % error)
         restore(rig, before)
         after = step(rig, "look at the Pi", snapshot, rig)
-        rig.check(after == before, "the pins, the overlays and the serial port of the Pi are as before")
+        rig.check(after == before, "the pins and the overlays of the Pi are as before")
 
 
 def header(rig, args, bitstream):

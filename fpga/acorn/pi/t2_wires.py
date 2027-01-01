@@ -31,7 +31,7 @@ def chip_drives(rig, gpio, want):
 
 def test(rig):
     count = rig.size(64, 8)
-    rig.uart_unbind()
+    rig.uart_pins_free()
     rig.inputs(3, 4)
     rig.fresh()
     link = rig.card.link

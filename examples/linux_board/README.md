@@ -66,7 +66,7 @@ The real hardware run passes if and only if **all 6 checks print `PASS` (`SUMMAR
 1. `at24`: 64 seeded random bytes written via `/sys/bus/i2c/devices/3-0050/eeprom` read back identically through Linux and through `At24Host.read`.
 2. `lm75`: `temp1_input` reads `24500` (+24.5 C) and `-10500` (-10.5 C) after host updates; `temp1_max` (`35000`) and `temp1_max_hyst` (`30500`) round-trip.
 3. `rtc-ds1307`: `hwclock -f /dev/rtcN --set` succeeds, `since_epoch` advances by `3 +/- 1` s over a 3.1 s sleep, and 56 NVRAM bytes round-trip.
-4. `w1_therm`: kernel discovers `28-0123456789ab`, reports `ext_power=1`, and `w1_slave` reports `YES` CRC with `t=23250` (+23.25 C) and `t=-10125` (-10.125 C).
+4. `w1_therm`: kernel discovers `28-ab8967452301` (it writes the serial number backwards), reports `ext_power=1`, and `w1_slave` reports `YES` CRC with `t=23250` (+23.25 C) and `t=-10125` (-10.125 C).
 5. `dht11`: IIO reads `(55000, 23000)` and, after >2 s cache expiry, `(48000, 27000)`.
 6. `live-swap`: while background threads continuously read `lm75`, `rtc-ds1307`, and `w1_therm` through the kernel, swapping `dht11` -> `gpio-ir` decodes NEC scancodes `0x0408` and `0x1234` via `ir-keytable`, swapping back to `dht11` reads `(42000, 29000)`, background kernel errors = 0, and chip `ERR = ERR2 = HERR = 0`.
 

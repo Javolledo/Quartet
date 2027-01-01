@@ -11,23 +11,22 @@ LIMIT = 240
 RC, LIRC = "/sys/class/rc/rc*", "/dev/lirc*"
 
 
-class Others(threading.Thread):
-    """Memory, temperature and thermometer, read in a loop until stop is set."""
+class Reader(threading.Thread):
+    """One of the other drivers, read again and again until stop is set."""
 
-    def __init__(self, reads):
-        super().__init__(daemon=True)
-        self.reads, self.stop, self.count, self.bad = reads, threading.Event(), 0, []
+    def __init__(self, name, read, want):
+        super().__init__(daemon=True, name=name)
+        self.read, self.want, self.stop, self.count, self.bad = read, want, threading.Event(), 0, []
 
     def run(self):
         while not self.stop.is_set():
-            for name, read, want in self.reads:
-                try:
-                    value = read()
-                except Exception as error:      # noqa: BLE001 - a failed read is a result
-                    value = str(error)
-                if value != want:
-                    self.bad.append((name, str(value)[:60]))
-                self.count += 1
+            try:
+                value = self.read()
+            except Exception as error:          # noqa: BLE001 - a failed read is a result
+                value = str(error)
+            if value != self.want:
+                self.bad.append(str(value)[:60])
+            self.count += 1
 
 
 def infrared(rig):
@@ -49,7 +48,7 @@ def scancode(rig, setup, fd, address, command):
 
 
 def test(rig):
-    rig.uart_unbind()
+    rig.uart_pins_free()
     rig.inputs(3, 4)
     setup = linux_board.load(rig, ("i2c", "ds18b20", "dht11"))
     link = rig.card.link
@@ -62,11 +61,12 @@ def test(rig):
     rig.pi.write(eeprom, memory)
     rig.modprobe("gpio-ir-recv", "ir-nec-decoder")
 
-    others = Others([("memory", lambda: rig.pi.read(eeprom), memory),
-                     ("temperature", lambda: rig.number(hwmon + "/temp1_input"), 26500),
-                     ("thermometer", lambda: linux_board.read_w1(rig, thermometer), 21750)])
-    others.start()
-    rig.undo(others.stop.set)
+    others = [Reader("memory", lambda: rig.pi.read(eeprom), memory),
+              Reader("temperature", lambda: rig.number(hwmon + "/temp1_input"), 26500),
+              Reader("thermometer", lambda: linux_board.read_w1(rig, thermometer), 21750)]
+    for reader in others:
+        rig.undo(reader.stop.set)
+        reader.start()
     swaps, good_ir, good_dht = rig.size(10, 2), 0, 0
 
     def set_dht():
@@ -77,6 +77,7 @@ def test(rig):
     set_dht()
     linux_board.dht11(rig)
     for _ in range(swaps):
+        counts = [reader.count for reader in others]
         rig.overlay_remove("dht11")
         rig.not_driven("H5", "uio3")            # the DHT11 was open drain, the infrared receiver drives all the time
         other = lb.replace(setup, "ir")
@@ -101,14 +102,19 @@ def test(rig):
         good_dht += got == want
         if got != want:
             rig.info("DHT11: %s instead of %s" % (got, want))
-    others.stop.set()
-    others.join(60)
+        # The thermometer needs 0.75 s for a read: each driver ends one that began before the swap did.
+        rig.wait("read of every driver", lambda: all(r.count > count for r, count in zip(others, counts)))
+    for reader in others:
+        reader.stop.set()
+    for reader in others:
+        reader.join(60)
     rig.check(good_ir == swaps, "after each swap the infrared driver gets the value of the host",
               "%d of %d" % (good_ir, swaps))
     rig.check(good_dht == swaps, "after each swap the DHT11 driver gets the value of the host",
               "%d of %d" % (good_dht, swaps))
-    rig.check(others.count >= 3 * swaps and not others.bad, "no read of the other drivers fails or is wrong",
-              "%d reads, bad %s" % (others.count, others.bad[:3]))
+    for reader in others:
+        rig.check(reader.count >= swaps and not reader.bad, "no read of the %s fails or is wrong" % reader.name,
+                  "%d reads, bad %s" % (reader.count, reader.bad[:3]))
 
     rig.overlay_remove("dht11")
     other = lb.replace(setup, "ir")
@@ -116,6 +122,6 @@ def test(rig):
     fd = infrared(rig)
     rig.release("H5")
     got = scancode(rig, other, fd, 0x04, 0x08)
-    if others.is_alive():
-        raise Failed("the reading loop did not stop")
+    if any(reader.is_alive() for reader in others):
+        raise Failed("a reading loop did not stop")
     rig.control(got is None, "with H5 released no scancode arrives", got)

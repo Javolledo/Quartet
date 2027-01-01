@@ -68,7 +68,9 @@ class OverlayManager:
         self.loaded.append(name)
 
     def remove(self, name):
-        run_cmd(["dtoverlay", "-r", name], check=False)
+        for loaded in re.findall(r"^\s*\d+:\s+([\w-]+)", run_cmd(["dtoverlay", "-l"], capture=True).stdout, re.M):
+            if loaded in (name, name + "-pi5"):     # a Pi 5 loads w1-gpio under the name w1-gpio-pi5
+                run_cmd(["dtoverlay", "-r", loaded], check=False)
         if name in self.loaded:
             self.loaded.remove(name)
 
@@ -192,7 +194,7 @@ def main():
         rtc_dev = f"/dev/{Path(rtc_sys).name}"
         rom_hex = lb.ds18b20_rom()
         w1_id = f"{rom_hex[0]:02x}-{rom_hex[6:0:-1].hex()}"
-        w1_dir = wait_for_glob(f"/sys/bus/w1/devices/{w1_id}")
+        w1_dir = wait_for_glob(f"/sys/bus/w1/devices/{w1_id}", 25.0)     # Linux searches every 10 s
         w1_slave = f"{w1_dir}/w1_slave"
         iio_dir = wait_for_glob("/sys/bus/iio/devices/iio:device*")
 

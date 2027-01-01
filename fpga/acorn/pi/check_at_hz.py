@@ -1,4 +1,4 @@
-"""examples/linux_board/pi/check.py, unchanged, with three things it cannot know:
+"""examples/linux_board/pi/check.py with three things it cannot know:
 
 1. the chip of this card runs at QUARTET_HZ, and check.py builds its programs for 60 MHz;
 2. it takes the first IIO device and the first remote-control device of the Pi, and a Pi 5 may have others already:

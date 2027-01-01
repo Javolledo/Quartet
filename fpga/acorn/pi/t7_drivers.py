@@ -15,7 +15,7 @@ KERNEL_ERROR = re.compile(r"(?i)(i2c|w1[_ -]|onewire|at24|lm75|ds1307).*(error|f
 
 def example(rig):
     """check.py as PLAN.md runs it, except that its programs are built for the clock of the card (check_at_hz.py)."""
-    hz = rig.card.hz
+    hz, before = rig.card.hz, rig.overlays()
     rig.close_card()
     rig.undo(rig.close_card)
     env = {"PYTHONPATH": PYTHONPATH, "QUARTET_WIRES": WIRES, "QUARTET_HZ": str(hz)}
@@ -24,6 +24,7 @@ def example(rig):
     for line in text.strip().splitlines():
         rig.info("check.py: " + line)
     rig.check(status == 0, "examples/linux_board/pi/check.py exits 0", "exit %d" % status)
+    rig.check(rig.overlays() == before, "and it leaves the overlays as they were (not in PLAN.md)", rig.overlays())
     rig.release_all()                           # it leaves them connected
 
 
@@ -54,7 +55,7 @@ class Reads(threading.Thread):
 
 
 def test(rig):
-    rig.uart_unbind()
+    rig.uart_pins_free()
     rig.inputs(3, 4)
     example(rig)
 

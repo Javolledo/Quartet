@@ -22,13 +22,24 @@ The output of each run is in [`results/`](results), also of those that fail.
 | Run | Commit | Result |
 |---|---|---|
 | 1 | `fec27af` | T0 passed: **the chip runs on the board**. T1 failed, 11 of 12 stages. In stage `efpga` the self-test reads the time, makes an edge, and expects `CAP`, the time of the edge, in between. `CAP` has 16 bits and comes round every 2.2 ms, and over JTAG those steps took 2.3 ms or more. With fewer steps 60 of 60 edges were right. The chip was not wrong, the self-test was: it now moves one pin instead of three, and tries again if the time was too long. The condition stays: 12 of 12 |
+| 2 | `b3b3b49` | T0 and T1 passed, 12 of 12 stages. T2 did not start: the kernel has no `unbind` for the driver of the serial port. Now `pinctrl` takes its two pins (rule 3) |
+
+Between runs 2 and 3 each test was tried alone on the loaded card ([`trials.txt`](results/trials.txt)). The chip passed. What
+was corrected, all of it outside the chip:
+
+| Where | What |
+|---|---|
+| Scripts | The mark in the kernel log had no end of line, so `dmesg` did not show it yet |
+| `examples/linux_board/pi/check.py` | On a Pi 5 the overlay `w1-gpio` is loaded as `w1-gpio-pi5`, and it stayed there after the end |
+| The same | It waited 10 s for the thermometer, and Linux repeats a search that fails after 10 s. Now 25 |
+| T8a, stricter | One loop read the three other drivers in turn, 15 reads in ten swaps. Now each one has its loop, and each swap waits until all three end a read that began before it |
 
 ## What is loaded
 
 The frozen RTL of `src/`, unchanged, with two clusters, behind [`top.sv`](top.sv). Built by
 [`build.sh`](build.sh) with Yosys, nextpnr-xilinx 0.9.8 and Project X-Ray.
 
-The bitstream is `quartet-acorn-d40-s3.bit`, built from a clean clone of commit 77dbc3d with Yosys 0.72. SHA-256:
+The bitstream is `quartet-acorn-d40-s3.bit`, built from a clean clone of commit db6b7f8 with Yosys 0.72. SHA-256:
 `f34b41ecb4ba4e00380b6462fbbe83bde203ea21e5d4f7cd655a4c35cb06bc02`. Read back with Project X-Ray, it gives the same
 configuration words, and only the eight balls of the wires and the LEDs can drive.
 
@@ -61,13 +72,14 @@ documentation). The four wires have the weak pull-up of the FPGA.
 
 1. **Never two drivers on a wire.** After the load all four wires are released. Before a wire is connected to a pin
    that drives it, `pinctrl get 3,4,14,15` must show that the Pi does not drive it. `uart0` drives GPIO14 all the time:
-   J2 is then only connected to an input of the chip, or to an open-drain pin after the UART is unbound (rule 3).
+   J2 is then only connected to an input of the chip, or to an open-drain pin after GPIO14 is taken off the UART
+   (rule 3).
 2. The PCIe endpoint is removed before every load (a load with it present reboots the Pi).
-3. To use GPIO14 and 15 for something else than `uart0`:
-   `echo 1f00030000.serial | sudo tee /sys/bus/platform/drivers/pl011-axi/unbind`, and `bind` afterwards. The names were
-   read on two boards on 1 January 2027. The unbinding itself was not tried. `uart-pl011` has the console: not that one.
+3. To use GPIO14 and 15 for something else than `uart0`: `pinctrl set 14 ip pu` and the same for 15, with nothing that
+   has `ttyAMA0` open, and `a4` afterwards. The driver stays: the kernel of these Pis has no `unbind` for it.
 4. T0, T1 and T2 first, in this order. If one fails, no later test runs.
-5. At the end: wires released, overlays removed, UART bound, Reset on the board page (the card's flash image returns).
+5. At the end: wires released, overlays removed, UART on its pins, Reset on the board page (the card's flash image
+   returns).
 6. Random data is `random.Random(seed)`. The log of every run is kept, with the SHA-256 of the bitstream and the
    commit.
 
@@ -152,7 +164,7 @@ counters of the Pi's port do not move.
 
 ### T5: SPI flash with `spi-nor`
 
-`J5=ui3` (SCK), `J2=ui4` (MOSI), `H5=ui5` (select), `K2=uio0` (MISO), UART unbound, overlay
+`J5=ui3` (SCK), `J2=ui4` (MOSI), `H5=ui5` (select), `K2=uio0` (MISO), UART off the pins, overlay
 [`quartet-spi-overlay.dts`](quartet-spi-overlay.dts). Image: 1,024 bytes of seed 5001.
 **Pass:** `spi-nor` finds the flash and gives the ID `ef4017` in sysfs (`jedec_id`); the first 1,024 bytes of the MTD device
 equal the image 10 times; after an erase and a write of 1,024 bytes of seed 5002 through MTD, MTD and the host read
@@ -169,7 +181,7 @@ Part of T7, run alone first: `J5=uio2`, `sudo dtoverlay w1-gpio gpiopin=3`.
 
 ### T7: six stock drivers at once
 
-UART unbound. `QUARTET_WIRES="J2=uio0,K2=uio1,J5=uio2,H5=uio3"` and
+UART off the pins. `QUARTET_WIRES="J2=uio0,K2=uio1,J5=uio2,H5=uio3"` and
 `examples/linux_board/pi/check.py --link acorn:link --seed 6001`, started by `pi/check_at_hz.py`, which builds its programs
 for the clock of the card, takes only the devices that appear after its start, and reads the infrared codes from
 `/dev/lirc` if the Pi has no `ir-keytable`. Then the counts below, with the same programs and drivers.
@@ -181,7 +193,7 @@ gives a wrong value; no I2C or 1-Wire error in the kernel log.
 
 ### T8: one protocol replaced while Linux uses the others
 
-- T8a: the swap of T7 (DHT11 to infrared receiver and back, `gpio-ir`), 10 times, while a loop reads memory, temperature
+- T8a: the swap of T7 (DHT11 to infrared receiver and back, `gpio-ir`), 10 times, while three loops read memory, temperature
   and thermometer. Seed 8001. **Pass:** no read of the other drivers fails or is wrong; after each swap the new driver
   gets the value that the host set. **Negative control:** with wire H5 released no infrared code arrives.
 - T8b: `examples/uart` on `J2`, `K2` with a stream in both directions (`pl011`), while the I2C sensor on `H5`, `J5` is

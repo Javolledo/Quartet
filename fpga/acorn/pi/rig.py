@@ -17,7 +17,6 @@ for folder in ("sw", "sw/demo_board", "fpga/acorn", "examples/uart", "examples/i
 from acorn import C_ON, C_SEL, GPIO, PINS, WIRES  # noqa: E402 - the path above
 
 HEADER = (3, 4, 8, 9, 10, 11, 14, 15)           # the GPIOs of the four wires and of JTAG
-TTY_DEVICE = "/sys/class/tty/ttyAMA0/device"
 CHIP_INPUTS = tuple("ui%d" % n for n in range(3, 8))  # the only pins that the chip cannot drive; uio is not one
 INPUT_FUNCTIONS = ("ip", "no")                  # of pinctrl; and an alternate function called RXD
 PIN_LINE = re.compile(r"^\s*(\d+):\s+(\S+)\s+(?:(dh|dl)\s+)?(pu|pd|pn|--)\s*\|\s*\S+\s*//.*?=\s*(\S+)", re.M)
@@ -214,31 +213,10 @@ class Rig:
         self.pi.load(self.card, kinds, board, previous, **options)
 
     # -- the serial port and the overlays --------------------------------------------
-    def uart_device(self):
-        """(driver, device) behind ttyAMA0, from the link of the device: never a name that is written here, because the
-        Pi has a second UART of the same kind, the console."""
-        # .../1f00030000.serial/1f00030000.serial:0/1f00030000.serial:0.0: the serial core sits on the device
-        parts = self.pi.realpath(TTY_DEVICE).split("/")
-        name = parts[-1].split(":")[0]
-        if name not in parts[:-1]:
-            raise Failed("no device behind ttyAMA0: %s" % "/".join(parts))
-        return self.pi.realpath("/".join(parts[:parts.index(name) + 1]) + "/driver"), name
-
-    def uart_unbind(self):
-        """Takes the serial port off GPIO14 and 15 until the end of the test, and makes both inputs."""
-        state = self.pins()
-        driver, name = self.uart_device()
-        for gpio in (14, 15):
-            self.undo(self.pin_restore, gpio, state[gpio])
-        self.undo(self.uart_bind, (driver, name))   # runs first: binding sets the pin functions again
-        self.pi.write(driver + "/unbind", name)
-        for gpio in (14, 15):
-            self.pin_set(gpio, "ip", "pu")
-
-    def uart_bind(self, device):
-        driver, name = device
-        if not self.pi.exists(driver + "/" + name):
-            self.pi.write(driver + "/bind", name)
+    def uart_pins_free(self):
+        """Takes the serial port off GPIO14 and 15 until the end of the test: both are inputs. Its driver stays: the
+        kernel of these Pis has no unbind for it, and nothing has the port open."""
+        self.inputs(14, 15)
 
     def overlays(self):
         return re.findall(r"^\s*\d+:\s+([\w-]+)", self.sh("dtoverlay", "-l"), re.M)
@@ -282,7 +260,7 @@ class Rig:
     # -- the kernel log --------------------------------------------------------------
     def mark(self):
         text = "quartet-test %s %.3f" % (self.name, self.pi.now())
-        self.pi.write("/dev/kmsg", text)
+        self.pi.write("/dev/kmsg", text + "\n")      # without the end of the line dmesg does not show it yet
         return text
 
     def kernel_since(self, mark):
