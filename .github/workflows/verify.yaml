@@ -51,6 +51,24 @@ jobs:
       - name: 20,201 errors
         run: .venv/bin/python -B sw/demo_board/tests/cover.py -j 4
 
+  software:
+    name: Assembler, eFPGA compiler, analysis of time and USB link
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Python packages and MicroPython
+        run: |
+          python -m venv .venv && .venv/bin/pip install -r sw/requirements.txt pytest pyserial
+          sudo apt-get update && sudo apt-get install -y micropython
+      - name: Tests of sw/
+        run: cd sw && ../.venv/bin/python -B -m pytest -q tests
+      - name: The server of the demo board, and the errors planted in the link
+        run: .venv/bin/python -B sw/demo_board/tests/usb_link.py --seed 1
+
   sigrok:
     name: Decoders of sigrok read the wires
     runs-on: ubuntu-26.04

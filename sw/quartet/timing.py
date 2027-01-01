@@ -8,7 +8,7 @@ holds, for every register and for D = TIME - deadline, the lowest and the highes
 only ever made wider, so a bound that comes out can be loose and never too good.
 
 What the program cannot know (a word of the host, how long a pin takes) is written next to the instruction, in a
-comment that starts with `;@`. sw/README.md has the list. The report repeats every one of them.
+comment that starts with `;@`. sw/TIMING.md has the list. The report repeats every one of them.
 """
 
 import argparse

@@ -1,8 +1,8 @@
 # Programming the quartet chip
 
 Four threads, one instruction per thread every four clocks. [Spec](../docs/spec.md). Python 3.11+.
-[Compile Verilog](FABRIC.md) with
-`line_unit(u,fabric="spi.v")`.
+Verilog: [`line_unit(u, fabric="spi.v")`](FABRIC.md). `python -m quartet.timing program.s` proves that it is
+[never late](TIMING.md).
 
 ## Example: a UART transmitter
 
@@ -24,7 +24,7 @@ bit:    waitt  r0          ; wait, then deadline += r0
         waitt  r0
         hi     TX, t       ; stop bit
         waitt  r0
-        waitt  r0          ; it ends
+        waitt  r0
         notify 1           ; host event 0: sent
         jmp    next
 ```
@@ -36,7 +36,8 @@ python -m quartet.asm uart_tx.s -D BIT=6250 --pin TX=uio0 -o tx.hex --json tx.js
 python -m quartet.disasm tx.hex
 ```
 
-Send a byte. Supply `transfer(data)`: select low, exchange bytes, select high, return reply. SPI mode 0, at most 1/6 of the chip clock.
+Send a byte. Supply `transfer(data)`: select low, exchange bytes, select high, return reply. SPI mode 0, chip clock/6 at most.
+Demo board: [over USB](demo_board/README.md#from-the-computer-over-usb).
 
 <!-- run -->
 ```python
@@ -112,18 +113,10 @@ Change one protocol while others run: `new = board.copy()`, `new.drop_thread(0)`
 On a MicroPython host copy `quartet/__init__.py isa.py link.py board.py`; give `thread()` the loaded `--json`
 dictionary.
 
-## Never late
-
-`python -m quartet.timing program.s` follows every path and gives the clocks left at each timed action and `waitt`: proved, can be late (with an example), needs an assumption, or not proved. Exit code 0: nothing is
-open. Options: `-D`, `--pin`, `--paths`.
-
-Assumptions go next to the instruction, and the report repeats them: `;@ r0 = 8..260`, `;@ r3 = now - 0..50`, `;@ wait ..90`, `;@ turns 8`, `;@ to a, b`, `;@ LU.TXE every 39`, `;@ LU.TXE is 0`, `;@ may be late`.
-`;@ within 38 of LU.TXE` is checked. Examples: `verif/timing/examples.txt`.
-
 ## Watch out
 
 - Registers and memory start unknown: set what you read.
 - Finish with `jmp` or `ret`.
-- Halting a thread leaves its line unit and data as they are. Programs begin with `LU.CTRL` and their ring pointers.
+- Halting keeps the line unit and data. Programs begin with `LU.CTRL` and ring pointers.
 - Rings: check room for a whole frame, move the pointer after its last word.
 - Run-time errors (`late lost deny illegal`): four bits per thread in `ERR`.
