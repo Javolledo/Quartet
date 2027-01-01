@@ -20,6 +20,8 @@ class Case:
     note: str = ""
 
 
+SPI_BYTES = [(i * 37 + 0x5A) & 0xFF for i in range(64)]
+
 CASES: dict[str, Case] = {
     "spi": Case(
         name="spi",
@@ -31,9 +33,9 @@ CASES: dict[str, Case] = {
         annotations=["spi=mosi-data:miso-data:warning"],
         kind="spi",
         expected={
-            # test_chip_neighbours runs [0x96, 0x3C, 0xA5, 0x5A] twice (alone, noisy)
-            "mosi": [0x96, 0x3C, 0xA5, 0x5A] * 2,
-            "miso": [0x5A, 0x96, 0x3C, 0xA5] * 2,
+            # test_chip_neighbours sends the same 64 bytes twice (alone, noisy), and the device answers with the byte before
+            "mosi": SPI_BYTES * 2,
+            "miso": [0x5A, *SPI_BYTES[:-1]] * 2,
         },
         bad_bit={"pin": "mosi", "clk": "sck", "edge_start": 6, "edge_end": 8},
         error_tids=("Other",),
@@ -109,6 +111,9 @@ CASES: dict[str, Case] = {
             "events": [
                 "LINERESET", "JTAG->SWD", "LINERESET",
                 "IDCODE", "OK", "0x2ba01477",
+                "W ABORT", "OK", "0x0000001e",
+                "W SELECT", "OK", "0x00000000",
+                "R CTRL/STAT", "OK", "0x00000000",
                 "W ABORT", "OK", "0x0000001e",
                 "W CTRL/STAT", "OK", "0x50000000",
                 "R CTRL/STAT", "OK", "0xf0000000",

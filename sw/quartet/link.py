@@ -103,6 +103,15 @@ class Link:
     def read_word(self, cluster, address):
         return self.read(cluster, address)[0]
 
+    def time(self, cluster):
+        """TIME of the chip, 32 bits: a moment within this call.
+
+        The halves are not read in the same clock. If the high one changes meanwhile, the answer is the moment of that
+        change."""
+        before = self.read_word(cluster, isa.sys_address("TIMEH"))
+        low, high = self.read(cluster, isa.sys_address("TIMEL"), 2)
+        return high << 16 | (low if high == before else 0)
+
     def read_sum(self):
         """(SUM of the chip, what it has to be). They differ if a word was lost or changed on the way."""
         value = self.read_word(isa.CHIP, isa.CHIP_SUM)

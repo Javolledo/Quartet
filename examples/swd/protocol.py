@@ -2,10 +2,11 @@
 import os
 import cocotb
 from cocotb.simtime import get_sim_time
-from cocotb.triggers import First
+from cocotb.triggers import First, ValueChange
 
 from bench import Chip
 from common import Timebase, delay
+from quartet import isa
 from quartet.asm import assemble
 from quartet.board import Board
 from devices.swd.device import Checker, FAULT, OK, STICKYERR, Target, WAIT
@@ -237,26 +238,14 @@ async def test_bad_neighbour(dut):
         await chip.host(reconnect_clean)
         target.waits = 1
 
-        def verify_no_overrun_and_hev(link):
+        def verify_no_overrun(link):
             s = swd_mod.Swd(link)
             # Hit WAIT with ORUNDETECT cleared: no overrun data phase, next retry succeeds
             r1 = s.read_dp(0x0C)
             r2 = s.read_dp(0x0C)
             assert (r1.ack, r2.ack) == (WAIT, OK), (r1.ack, r2.ack)
-            # Stale HEV left set by an interrupted host call
-            real_read = link.read_word
-            def boom(c, a):
-                raise KeyboardInterrupt
-            link.read_word = boom
-            try:
-                s.read_dp(0)
-            except KeyboardInterrupt:
-                pass
-            link.read_word = real_read
-            r3 = s.read_dp(0)
-            assert r3.ack == OK and r3.parity_ok and r3.data == 0x2BA01477
 
-        await chip.host(verify_no_overrun_and_hev)
+        await chip.host(verify_no_overrun)
 
 
 @cocotb.test(skip=RTL)
@@ -321,3 +310,219 @@ async def test_negative_control(dut):
         await chip.host(lambda link: (swd_mod.Swd(link).reset(switch=False), swd_mod.Swd(link).read_dp(0)))
         await delay(100)
         chip.report.expect("REQUEST")
+
+
+async def _with_target(chip, board, src, check=True):
+    await chip.load(board, src)
+    wires = [chip.wire("uio0"), chip.wire("uio1", 1)]
+    target = Target(wires, Timebase(), delay=3, jtag=False)
+    checker = Checker(wires, chip.report, jtag=False, enables=_enables(chip))
+    chip.spawn(target.run())
+    if check:
+        chip.spawn(checker.run())
+    await delay(100)
+    return target, checker
+
+
+def _raises(error, function, *args, **kw):
+    try:
+        function(*args, **kw)
+    except error:
+        return True
+    return False
+
+
+def _cut(link, after, function, *args, **kw):
+    """Runs a call of the driver, and interrupts it before a transfer of the host port. True if it came so far."""
+    real, left = link.transfer, [after]
+
+    def transfer(frame):
+        if not left[0]:
+            raise KeyboardInterrupt
+        left[0] -= 1
+        return real(frame)
+
+    link.transfer = transfer
+    try:
+        return _raises(KeyboardInterrupt, function, *args, **kw)
+    finally:
+        link.transfer = real
+
+
+@cocotb.test()
+async def test_connect_wait(dut):
+    """connect() to a target that answers WAIT, with ORUNDETECT set by somebody else or clear."""
+    board, src = _build_board(div=4)
+    async with Chip(dut, PIN_MAP) as chip:
+        target, checker = await _with_target(chip, board, src)
+
+        def connect(link):
+            s = swd_mod.Swd(link)
+            assert s.connect(switch=False) == 0x2BA01477
+            assert s.write_dp(4, 0x50000000).ack == OK
+            assert s.read_dp(4).data == 0xF0000000
+            return s
+
+        await chip.host(connect)
+        for overrun in (0, 1):
+            for waits in (1, 3):
+                def leave(link):
+                    assert connect(link).write_dp(4, 0x50000000 | overrun).ack == OK
+
+                await chip.host(leave)
+                target.waits = waits
+                await chip.host(connect)
+                assert target.waits == 0
+        await delay(100)
+        checker.stopped()
+        chip.report.clean()
+        if not RTL:
+            target.waits = 1 << 30
+            assert await chip.host(lambda link: _raises(swd_mod.SwdError, connect, link)), "WAIT for ever"
+            target.waits = 0
+            await chip.host(connect)
+
+
+@cocotb.test(timeout_time=100, timeout_unit="ms")
+async def test_restart(dut):
+    """RUN 0 and 1 at many moments of a transfer: its call ends with an error, and then connect() works. Chip and target
+    never drive SWDIO at the same time."""
+    board, src = _build_board(div=16)
+    async with Chip(dut, PIN_MAP) as chip:
+        await _with_target(chip, board, src, check=False)
+        both = []
+
+        async def watch():
+            used = chip.wire("uio1").used
+            while True:
+                await ValueChange(used)
+                if int(used.value) & 3 == 3:
+                    both.append(get_sim_time("ns"))
+
+        chip.spawn(watch())
+        cuts = 0
+        for read in (True, False):
+            for at in range(36_000, 60_000, 11_000 if RTL else 1_300):      # the line unit works from 46 to 61 us
+                def connect(link):
+                    s = swd_mod.Swd(link)
+                    assert s.connect(switch=False) == 0x2BA01477
+
+                def transfer(link):
+                    return _raises(swd_mod.SwdError, swd_mod.Swd(link).transfer, False, read, 4, 0)
+
+                await chip.host(connect)
+                job = chip.spawn(chip.host(transfer))
+                await delay(at)
+                await chip.stop(0)
+                await delay(at // 100 % 5 * 3_000)
+                await chip.start(0)
+                if await job:
+                    cuts += 1
+                    assert await chip.host(transfer), "a transfer before connect()"
+        await chip.host(connect)
+        assert cuts > 3
+        assert not both, f"chip and target drive SWDIO at {both[:5]} ns"
+
+
+@cocotb.test()
+async def test_cut_call(dut):
+    """The computer interrupts a call before any of its transfers. The next call waits for the old one and has the right data."""
+    board, src = _build_board(div=4)
+    async with Chip(dut, PIN_MAP) as chip:
+        target, checker = await _with_target(chip, board, src)
+
+        def cut_reads(link):
+            s = swd_mod.Swd(link)
+            s.connect(switch=False)
+            assert s.write_dp(4, 0x50000000).ack == OK
+            after = 0
+            while _cut(link, after, s.read_dp, 0, div=256):
+                assert s.read_dp(4, div=8) == swd_mod.Result(OK, 0xF0000000, True), after
+                after += 1
+            assert after > 8, after
+
+        def cut_writes(link):
+            """These writes change what the next transfer looks like: the turnaround, and the data phase after WAIT."""
+            s = swd_mod.Swd(link)
+            after, more = 0, True
+            while more:
+                s.connect(switch=False)
+                more = _cut(link, after, s.write_dp, 4, 0x50000001, div=64)
+                assert s.read_dp(0).ack == OK, after        # the write that was cut ends before it
+                target.waits = 1
+                assert s.read_dp(12, div=8).ack == WAIT, after
+                assert s.write_dp(0, 0x1E).ack == OK
+                assert s.read_dp(0) == swd_mod.Result(OK, 0x2BA01477, True), after
+                assert s.write_dp(8, 1).ack == OK
+                more |= _cut(link, after, s.write_dp, 4, 2 << 8, div=64)
+                got = s.read_dp(4, div=8)
+                assert got.ack == OK and got.parity_ok and got.data in (0x40, 0x240), (after, got)
+                after += 1
+            assert after > 8 and got.data == 0x240, after
+
+        await chip.host(cut_reads)
+        if not RTL:
+            await chip.host(cut_writes)
+        await delay(100)
+        checker.stopped()
+        chip.report.clean()
+
+
+@cocotb.test()
+async def test_settings(dut):
+    """The ends of the ranges of div and mid keep the limits of the target. What is outside is refused."""
+    for div, mid in ((1, None), (0, None), (4097, None), (4, 0), (4, 4)):
+        assert _raises(ValueError, swd_mod.add, Board(), div=div, mid=mid), (div, mid)
+    board, src = _build_board(div=4)
+    async with Chip(dut, PIN_MAP) as chip:
+        _, checker = await _with_target(chip, board, src)
+
+        def rates(link):
+            s = swd_mod.Swd(link)
+            s.connect(switch=False)
+            for bad in ({"div": 1}, {"div": 4097}, {"div": 4, "mid": 4}, {"mid": 2}):
+                assert _raises(ValueError, s.reset, **bad), bad
+                assert _raises(ValueError, s.read_dp, 0, **bad), bad
+            for addr in (-4, 1, 16):
+                assert _raises(ValueError, s.read_dp, addr), addr
+            for div, mid in ((2, 1), (4, 1), (4, 3), (16, 1), (16, 15)):
+                assert s.read_dp(0, div=div, mid=mid) == swd_mod.Result(OK, 0x2BA01477, True), (div, mid)
+                assert s.write_dp(8, 0).ack == OK, (div, mid)
+
+        await chip.host(rates)
+        await delay(100)
+        checker.stopped()
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL, timeout_time=300, timeout_unit="ms")
+async def test_no_answer(dut):
+    """No call waits for ever if the thread is stopped or its line unit is off. And a slow rate is not cut."""
+    board, src = _build_board(div=4)
+    async with Chip(dut, PIN_MAP) as chip:
+        await _with_target(chip, board, src, check=False)
+
+        def use(link, div):
+            assert swd_mod.Swd(link).connect(switch=False, div=div) == 0x2BA01477
+
+        def fails(link):
+            start = link.time(0)
+            try:
+                use(link, 256)
+            except swd_mod.SwdError as error:
+                assert "is it running" in str(error), error
+                return (link.time(0) - start) * chip.period / 1e9       # ms
+            raise AssertionError("no error")
+
+        await chip.host(use, 4)
+        # The thread is stopped before the transfer, or in the middle; or the line unit is turned off in the middle
+        for at, name, value in ((0, "RUN", 0), (90_000, "RUN", 0), (90_000, "CTRL", 0)):
+            job = chip.spawn(chip.host(fails))
+            await delay(at)
+            await chip.write(0, isa.sys_address(name) if name == "RUN" else isa.lu_address(0, name), value)
+            assert 4 < await job < 20, (at, name)
+            assert await chip.host(fails) > 4, "the next call"
+            await chip.stop(0)
+            await chip.start(0)
+            await chip.host(use, 4)
+        await chip.host(use, 4096)

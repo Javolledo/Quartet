@@ -6,6 +6,7 @@ from cocotb.triggers import First
 
 from bench import Chip
 from common import Timebase, delay
+from quartet import isa
 from quartet.asm import assemble
 from quartet.board import Board
 from devices.jtag.device import Checker, Tap, Timing
@@ -134,30 +135,6 @@ async def test_limits(dut):
         chip.report.clean()
         assert ids == [0x12345001]
 
-        # Stale HEV after an interrupted host call must not corrupt later 320-bit scans at div=64
-        def check_stale_hev(link):
-            j = jtag_mod.Jtag(link)
-            j.read_idcodes(1, div=64)
-            j.scan_ir(0xF, 4, div=64)  # BYPASS (1-bit shift register)
-            real_read = link.read_word
-            def interrupt(c, a):
-                raise KeyboardInterrupt
-            link.read_word = interrupt
-            try:
-                j.scan_dr(0x222, 12, div=64)
-            except KeyboardInterrupt:
-                pass
-            link.read_word = real_read
-            for k in (1, 2, 3):
-                v = int.from_bytes(bytes([0x11 * k]) * 40, "little")
-                got = j.scan_dr(v, 320, div=64)
-                want = (v << 1) & ((1 << 320) - 1)
-                assert got == want, f"stale HEV scan {k}: got 0x{got:x}, want 0x{want:x}"
-
-        await chip.host(check_stale_hev)
-        await delay(100)
-        chip.report.clean()
-
     # -100 ppm chip / +1000 ppm TAP at 15 MHz
     async with Chip(dut, PIN_MAP, ppm=-100) as chip:
         await chip.load(board, src)
@@ -225,30 +202,6 @@ async def test_bad_neighbour(dut):
         chip.report.clean()
         assert ids == [0x12345001]
 
-        # Stale HEV after an interrupted host call must not corrupt later 320-bit scans at div=64
-        def check_stale_hev(link):
-            j = jtag_mod.Jtag(link)
-            j.read_idcodes(1, div=64)
-            j.scan_ir(0xF, 4, div=64)  # BYPASS (1-bit shift register)
-            real_read = link.read_word
-            def interrupt(c, a):
-                raise KeyboardInterrupt
-            link.read_word = interrupt
-            try:
-                j.scan_dr(0x222, 12, div=64)
-            except KeyboardInterrupt:
-                pass
-            link.read_word = real_read
-            for k in (1, 2, 3):
-                v = int.from_bytes(bytes([0x11 * k]) * 40, "little")
-                got = j.scan_dr(v, 320, div=64)
-                want = (v << 1) & ((1 << 320) - 1)
-                assert got == want, f"stale HEV scan {k}: got 0x{got:x}, want 0x{want:x}"
-
-        await chip.host(check_stale_hev)
-        await delay(100)
-        chip.report.clean()
-
 
 @cocotb.test(skip=RTL)
 async def test_chip_neighbours(dut):
@@ -311,3 +264,177 @@ async def test_negative_control(dut):
         await chip.host(lambda link: jtag_mod.Jtag(link).reset())
         await delay(100)
         assert any(v.rule == "PERIOD" for v in chip.report.violations), chip.report.violations
+
+
+async def _with_tap(chip, board, src, **tap):
+    await chip.load(board, src)
+    pins = [chip.wire(PINS[k], 0 if k == "tdo" else None) for k in ("tck", "tms", "tdi", "tdo")]
+    chip.spawn(Tap(pins, Timebase(), idcode=0x12345001, **tap).run())
+    chip.spawn(Checker(pins, chip.report, Timing(), tdo_driven=pins[3].used).run())
+    await delay(100)
+
+
+def _raises(error, function, *args, **kw):
+    try:
+        function(*args, **kw)
+    except error:
+        return True
+    return False
+
+
+def _cut(link, after, function, *args, **kw):
+    """Runs a call of the driver, and interrupts it before a transfer of the host port. True if it came so far."""
+    real, left = link.transfer, [after]
+
+    def transfer(frame):
+        if not left[0]:
+            raise KeyboardInterrupt
+        left[0] -= 1
+        return real(frame)
+
+    link.transfer = transfer
+    try:
+        return _raises(KeyboardInterrupt, function, *args, **kw)
+    finally:
+        link.transfer = real
+
+
+@cocotb.test(timeout_time=100, timeout_unit="ms")
+async def test_restart(dut):
+    """RUN 0 and 1 at many moments of a scan: its call ends with an error, and nothing of it is left for the next one."""
+    board, src = _build_board(div=32)
+    async with Chip(dut, PIN_MAP) as chip:
+        await _with_tap(chip, board, src)
+        cuts = 0
+        for at in range(30_000, 85_000, 20_000 if RTL else 3_100):      # the line unit works from 45 to 75 us
+            await chip.host(lambda link: jtag_mod.Jtag(link).reset())
+            scan = chip.spawn(chip.host(lambda link: _raises(jtag_mod.JtagError, jtag_mod.Jtag(link).scan_dr, 0, 32)))
+            await delay(at)
+            await chip.stop(0)
+            await delay(at // 100 % 5 * 4_000)
+            await chip.start(0)
+            was_cut = await scan
+            cuts += was_cut
+
+            def next_scan(link):
+                j = jtag_mod.Jtag(link)
+                if was_cut:
+                    assert _raises(jtag_mod.JtagError, j.scan_dr, 0, 8), "a scan from an unknown state of the TAP"
+                return j.read_idcodes(1)
+
+            assert await chip.host(next_scan) == [0x12345001], at
+        assert cuts > 1
+        await delay(100)
+        chip.report.clean()
+
+
+@cocotb.test()
+async def test_cut_call(dut):
+    """The computer interrupts a call before any of its transfers. The next call waits for the scan and has the right data."""
+    board, src = _build_board(div=4)
+    async with Chip(dut, PIN_MAP) as chip:
+        await _with_tap(chip, board, src)
+
+        def cut_scans(link):
+            j = jtag_mod.Jtag(link)
+            j.reset()
+            j.scan_ir(Tap.DATA, 4)
+            j.scan_dr(0, 8)
+            old, after = 0, 0
+            while _cut(link, after, j.scan_dr, 0x80 + after, 8, div=512):
+                got = jtag_mod.Jtag(link).scan_dr(0x40 + after, 8, div=8)
+                assert got in (old, 0x80 + after), (after, hex(got))
+                old, after = 0x40 + after, after + 1
+            assert after > 8, after
+
+        await chip.host(cut_scans)
+
+        def cut_long_scan(link):
+            """It needs several lists, here of 4 pairs. Between them the TAP is in Shift-DR."""
+            j = jtag_mod.Jtag(link)
+            j.scan_ir(0xF, 4, div=4)
+            value = (1 << 90) // 3
+            errors = after = 0
+            while _cut(link, after, j.scan_dr, value, 90):
+                try:
+                    got = j.scan_dr(0b1011, 5)
+                except jtag_mod.JtagError:
+                    errors += 1
+                    assert j.read_idcodes(1) == [0x12345001]
+                    j.scan_ir(0xF, 4)
+                    got = j.scan_dr(0b1011, 5)
+                assert got == 0b10110, (after, bin(got))
+                after += 1
+            assert 0 < errors < after, (errors, after)
+            assert j.scan_dr(value, 90) == value << 1 & (1 << 90) - 1
+
+        if not RTL:
+            longest, jtag_mod.MAX_PAIRS = jtag_mod.MAX_PAIRS, 4
+            try:
+                await chip.host(cut_long_scan)
+            finally:
+                jtag_mod.MAX_PAIRS = longest
+        await delay(100)
+        chip.report.clean()
+
+
+@cocotb.test()
+async def test_settings(dut):
+    """The ends of the ranges of div and mid keep the limits of the TAP. What is outside is refused."""
+    for div, mid in ((3, None), (0, None), (4097, None), (4, 1), (4, 3), (8, 0), (8, 7)):
+        assert _raises(ValueError, jtag_mod.add, Board(), div=div, mid=mid), (div, mid)
+    board, src = _build_board(div=4)
+    async with Chip(dut, PIN_MAP) as chip:
+        await _with_tap(chip, board, src, delay=14)
+
+        def rates(link):
+            j = jtag_mod.Jtag(link)
+            for bad in ({"div": 3}, {"div": 4097}, {"div": 4, "mid": 1}, {"mid": 2}):
+                assert _raises(ValueError, j.reset, **bad), bad
+            for div, mid in ((4, 2), (5, 2), (5, 3), (16, 2), (16, 14)):
+                assert j.read_idcodes(1, div=div, mid=mid) == [0x12345001], (div, mid)
+
+        await chip.host(rates)
+        await delay(100)
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL, timeout_time=300, timeout_unit="ms")
+async def test_no_answer(dut):
+    """No call waits for ever if the thread is stopped or its line unit is off. And a slow rate is not cut."""
+    board, src = _build_board(div=4)
+    async with Chip(dut, PIN_MAP) as chip:
+        await _with_tap(chip, board, src)
+        longest, jtag_mod.MAX_PAIRS = jtag_mod.MAX_PAIRS, 16    # a stopped thread is noticed sooner
+
+        def use(link, div):
+            j = jtag_mod.Jtag(link)
+            j.reset(div=div)
+            assert j.read_idcodes(1) == [0x12345001]
+            j.scan_ir(0xF, 4)
+            assert j.scan_dr(1 << 200 | 5, 300 if div == 4096 else 10) == (1 << 201 if div == 4096 else 0) | 10
+
+        def fails(link):
+            start = link.time(0)
+            try:
+                use(link, 256)
+            except jtag_mod.JtagError as error:
+                assert "is it running" in str(error), error
+                return (link.time(0) - start) * chip.period / 1e9       # ms
+            raise AssertionError("no error")
+
+        try:
+            await chip.host(use, 4)
+            # The thread is stopped before the scan, or in the middle; or the line unit is turned off in the middle
+            for at, name, value in ((0, "RUN", 0), (250_000, "RUN", 0), (250_000, "CTRL", 0)):
+                job = chip.spawn(chip.host(fails))
+                await delay(at)
+                await chip.write(0, isa.sys_address(name) if name == "RUN" else isa.lu_address(0, name), value)
+                assert 4 < await job < 20, (at, name)
+                assert await chip.host(fails) > 4, "the next call"
+                await chip.stop(0)
+                await chip.start(0)
+                await chip.host(use, 4)
+            await chip.host(use, 4096)
+        finally:
+            jtag_mod.MAX_PAIRS = longest

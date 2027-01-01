@@ -49,6 +49,26 @@ jobs:
       - name: 20,201 errors
         run: .venv/bin/python -B sw/demo_board/tests/cover.py -j 4
 
+  sigrok:
+    name: Decoders of sigrok read the wires
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          version: '2026-12-31'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Python packages and sigrok
+        run: |
+          python -m venv .venv && .venv/bin/pip install -r test/requirements.txt
+          python -m venv verif/sigrok/sim_build/venv && verif/sigrok/sim_build/venv/bin/pip install pywellen
+          docker build -t quartet-sigrok verif/sigrok/
+      - name: Every protocol, and one wrong bit in each
+        run: verif/sigrok/sim_build/venv/bin/python -B verif/sigrok/judge.py --all --bad
+
   protocols:
     name: Protocols
     runs-on: ubuntu-26.04

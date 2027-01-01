@@ -1,32 +1,56 @@
 ; SPI controller for modes 0 to 3, 8 to 32 bit words, zero-gap bursts.
 ; Data page:
-;   [0] CTRL1  [1] TXC1  [2] COUNT  [3] FLAGS (bit 0: keep CS low, bit 1: dual width,
-;                                              bit 2: set DIV/MID, bit 3: fast dual (div<=12))
+;   [0] CTRL1, never 0 while there is a transfer; the thread clears it at the end.
+;   [1] TXC1   [2] COUNT
+;   [3] FLAGS (bit 0: keep CS low at the end, bit 1: dual width, bit 2: CS is low from the transfer before,
+;              bit 3: fast dual (div<=12), bit 4: nothing since the start of the thread)
 ;   [4] DIV    [5] MID   [6] CTRL2  [7] TXC2|MORE
 ;   [8..255] in-place TX/RX buffer
 
 .pin CS, uio0
+.equ CTRL1, 0
+.equ FLAGS, 3
 .equ BUF_OFF, 8
+.equ CTRL_OFF, 0x80        ; only FABEN: transmitter and receiver are off
 .equ TXC_MORE, 0x400
 .equ FLAG_HOLD_CS, 1
 .equ FLAG_DUAL, 2
-.equ FLAG_SET_DIV, 4
+.equ FLAG_CONTINUE, 4
 .equ FLAG_FAST_DUAL, 8
+.equ FLAG_STARTED, 16
 .equ TXC_XOR, 0            ; nonzero only for negative control
 
+; The host can stop the thread in the middle of a transfer and start it again. The line unit does not stop with it.
         hi    CS
-main:   waite MAIL0
-        ld    r2, [3]
-        tsti  r2, FLAG_SET_DIV
-        bz    nodiv
-div_w:  ld    r0, LU.STAT  ; DIV restarts bit timers: wait until transmitter is idle
-        tsti  r0, 1
-        bnz   div_w
-        ld    r0, [4]
-        st    r0, LU.DIV
-        ld    r1, [5]
-        st    r1, LU.MID
-nodiv:  ld    r0, [0]
+clean:  ld    r0, LU.STAT  ; let it send what it has
+        tsti  r0, 3
+        bnz   clean
+        ldi   r0, CTRL_OFF
+        st    r0, LU.CTRL  ; the receiver forgets a part of a word
+        ld    r0, LU.RXD   ; and this a word that nobody has read
+        ldi   r0, FLAG_STARTED
+        st    r0, [FLAGS]  ; the host reads it: a transfer that it was waiting for has been cut
+        jmp   free
+
+done:   ld    r2, [FLAGS]
+        tsti  r2, FLAG_HOLD_CS
+        bnz   free
+        hi    CS
+free:   ldi   r0, 0
+        st    r0, [CTRL1]
+
+main:   waite MAIL0        ; it can come without a transfer
+        ld    r0, [CTRL1]
+        cmpi  r0, 0
+        bz    main
+        ld    r2, [FLAGS]
+        tsti  r2, FLAG_CONTINUE
+        bnz   kept
+        hi    CS           ; a call that was cut can have left it low
+kept:   ld    r3, [4]
+        st    r3, LU.DIV
+        ld    r3, [5]
+        st    r3, LU.MID
         li    r2, TXC_XOR << 8
         xor   r0, r2
         st    r0, LU.CTRL
@@ -42,7 +66,7 @@ nodiv:  ld    r0, [0]
         ldi   r0, BUF_OFF
         own   r0, r0
         lo    CS
-        ld    r2, [3]
+        ld    r2, [FLAGS]
         tsti  r2, FLAG_DUAL
         bnz   dual
 
@@ -225,10 +249,4 @@ ddrain: waite LU.RXF
         waite LU.RXF
         ld    r2, LU.RXD
         st    r2, [r0+1]
-
-done:   ld    r2, [3]
-        tsti  r2, FLAG_HOLD_CS
-        bnz   notify
-        hi    CS
-notify: notify 1
-        jmp   main
+        jmp   done

@@ -8,8 +8,10 @@ from devices.usb import device as dev
 
 import usb
 from bench import Chip
+from quartet import isa
 from quartet.asm import assemble
 from quartet.board import Board
+from quartet.link import Link
 
 HARDWARE = os.environ.get("CHIP", "model") != "model"
 SHORT = 200_000                     # a frame in ns, in the cases that do not look at long times
@@ -664,3 +666,27 @@ async def wrong_constant(dut):
         await bus.host.request(DEVICE, 8)
         bus.chip.report.expect("TURN")
         print("detected", bus.chip.report.violations[0], flush=True)
+
+
+@cocotb.test()
+async def wait_is_not_short(dut):
+    """A wait never ends before its time, wherever the time of the chip wraps between two words. Without a chip."""
+    device = usb.add(Board())
+    for start in range(0, 2400, 60):
+        clock = start
+
+        def transfer(frame):                                                    # 120 clocks for a word of the port
+            nonlocal clock
+            address, answer = (frame[0] << 8 | frame[1]) & 0xFFF, bytes(4)
+            clock += 240
+            for offset in range(len(frame) // 2 - 2):
+                value = {isa.sys_address("TIMEL"): clock, isa.sys_address("TIMEH"): clock >> 16}.get(address + offset, 0)
+                answer += (value & 0xFFFF).to_bytes(2, "big")
+                clock += 120
+            return answer
+
+        try:
+            usb.Keyboard(Link(transfer), device).wait_ready(0.002)
+        except usb.UsbError:
+            pass
+        assert 120_000 <= clock - start < 125_000, (start, clock)

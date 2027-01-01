@@ -13,6 +13,9 @@ TAG_TDI = 0
 TAG_TMS = 1
 TAG_TDI_EXIT = 2
 FLAG_SET_DIV = 1
+FLAG_INSIDE = 2
+MIN_DIV, MAX_DIV = 4, 4096
+MIN_PULSE = 2       # clocks: 33 ns at 60 MHz. One clock is under the 20 ns that TCK has to be low and high
 
 
 class JtagError(Exception):
@@ -27,6 +30,16 @@ def _thread_id(threads):
     return threads
 
 
+def _rate(div, mid):
+    """Words for DIV and MID: TCK is low for mid clocks and high for the rest of div."""
+    if not MIN_DIV <= div <= MAX_DIV:
+        raise ValueError(f"div must be {MIN_DIV}..{MAX_DIV}, got {div}")
+    mid = div // 2 if mid is None else mid
+    if not MIN_PULSE <= mid <= div - MIN_PULSE:
+        raise ValueError(f"mid must be {MIN_PULSE}..{div - MIN_PULSE} with div={div}, got {mid}")
+    return div & 0xFFF, mid
+
+
 def add(board, *, cluster=0, threads=0, unit=None, group=0, pins=None,
         div=4, mid=None, defines=None):
     """Add a JTAG controller to board. Returns the assembled program."""
@@ -37,11 +50,11 @@ def add(board, *, cluster=0, threads=0, unit=None, group=0, pins=None,
     p = {**DEFAULT_PINS, **(pins or {})}
     tdo_idx = isa.READ_PINS.index(p["tdo"])
     psel = 0xFFF0 | tdo_idx
-    div_reg = (div - (defines or {}).get("DIV_SUB", 0)) & 0xFFF
-    mid_val = ((div if div else 4096) // 2) if mid is None else mid
+    div_reg, mid_val = _rate(div, mid)
+    div_reg = (div_reg - (defines or {}).get("DIV_SUB", 0)) & 0xFFF
 
     program = assemble_file(HERE / "jtag.s", defines=defines)
-    board.thread(t, program, group=group, cluster=cluster)
+    board.thread(t, program, data={0: 0, 1: 0}, group=group, cluster=cluster)
     board.line_unit(
         u, group=group, cluster=cluster, fabric=HERE / "jtag.v",
         ctrl=CTRL_BASE, txc=(TAG_TMS << isa.TXC_TAG_SHIFT),
@@ -63,37 +76,58 @@ class Jtag:
         self.unit = thread // 2 if unit is None else unit
         self._page = isa.data_address(thread, 0)
         self._mail_bit = 1 << (2 * thread)
-        self._hev_bit = 1 << (2 * thread)
         self._err_mask = 0xF << (4 * thread)
         self._err2_mask = (isa.ERR2_OVERRUN | isa.ERR2_REFUSED | isa.ERR2_GAP) << self.unit
 
-    def _run_pairs(self, pairs, *, div=None, mid=None, poll_addr=None):
+    def _wait(self, clocks, poll_addr=None):
+        """Until the thread has no list: word 0 of the page is 0. clocks: what the list takes at most on the wire.
+
+        It may take the double and 4 units of TIMEH more (65536 clocks, 1.1 ms at 60 MHz)."""
+        if not self.link.read_word(self.cluster, self._page):
+            return
+        timeh = isa.sys_address("TIMEH")
+        since = self.link.read_word(self.cluster, timeh)
+        while True:
+            # The time before the page: if this computer was busy with something else, the page is the newer one.
+            waited = (self.link.read_word(self.cluster, timeh) - since) & 0xFFFF
+            if not self.link.read_word(self.cluster, self._page):
+                return
+            if waited > 2 * clocks // 65536 + 4:
+                raise JtagError("the thread does not answer: is it running (RUN), and is its line unit on (CTRL)?")
+            if poll_addr is not None:
+                self.link.read_word(self.cluster, poll_addr)
+
+    def _run_pairs(self, pairs, *, scan=False, div=None, mid=None, poll_addr=None):
+        if div is None and mid is not None:
+            raise ValueError("mid needs div")
+        rate = (0, 0) if div is None else _rate(div, mid)
+        mail, errors = isa.sys_address("MAIL"), isa.sys_address("ERR")
+        # A call that was interrupted may have left a list. It ends first. Without one the thread ignores the mail.
+        self.link.write(self.cluster, mail, self._mail_bit)
+        self._wait(MAX_PAIRS * 16 * MAX_DIV)
+        if scan and self.link.read_word(self.cluster, self._page + 1) & FLAG_INSIDE:
+            raise JtagError("the last scan was cut and the TAP is not in Run-Test/Idle: call reset()")
         out = []
-        set_div = div is not None
-        div_reg = (div & 0xFFF) if set_div else 0
-        mid_val = (((div if div else 4096) // 2) if mid is None else mid) if set_div else 0
-        hev_addr = isa.sys_address("HEV")
         for i in range(0, len(pairs), MAX_PAIRS):
             chunk = pairs[i:i + MAX_PAIRS]
-            flags = FLAG_SET_DIV if (set_div and i == 0) else 0
-            header = [len(chunk), flags, div_reg, mid_val]
-            payload = []
+            flags = FLAG_SET_DIV if div is not None and i == 0 else 0
+            if i + MAX_PAIRS < len(pairs):
+                flags |= FLAG_INSIDE
+            page = [len(chunk), flags, *rate]
             for txc, data in chunk:
-                payload.extend((txc, data & 0xFFFF))
-            self.link.write(self.cluster, self._page, header + payload)
-            self.link.write(self.cluster, hev_addr, self._hev_bit)
-            self.link.write(self.cluster, isa.sys_address("MAIL"), self._mail_bit)
-            while not (self.link.read_word(self.cluster, hev_addr) & self._hev_bit):
-                if poll_addr is not None:
-                    self.link.read_word(self.cluster, poll_addr)
-            self.link.write(self.cluster, hev_addr, self._hev_bit)
-            err, err2 = self.link.read(self.cluster, isa.sys_address("ERR"), 2)
+                page.extend((txc, data & 0xFFFF))
+            self.link.write(self.cluster, errors, [self._err_mask, self._err2_mask])    # of a list that was cut
+            self.link.write(self.cluster, self._page, page)
+            self.link.write(self.cluster, mail, self._mail_bit)
+            # Without div we do not know the rate: the slowest.
+            self._wait(len(chunk) * 16 * (MAX_DIV if div is None else div), poll_addr)
+            err, err2 = self.link.read(self.cluster, errors, 2)
             if (err & self._err_mask) or (err2 & self._err2_mask):
-                self.link.write(self.cluster, isa.sys_address("ERR"), [err & self._err_mask, err2 & self._err2_mask])
                 raise JtagError(f"hardware error ERR=0x{err:04x} ERR2=0x{err2:04x}")
-            words = self.link.read(self.cluster, self._page + BUF_OFF, 2 * len(chunk))
-            for k in range(len(chunk)):
-                out.append(words[2 * k + 1])
+            page = self.link.read(self.cluster, self._page, len(page))
+            if page[1] != flags:
+                raise JtagError("the thread was stopped in the middle of the scan: call reset()")
+            out += page[BUF_OFF + 1::2]
         return out
 
     def tms(self, bits, count, *, div=None, mid=None, poll_addr=None):
@@ -113,7 +147,9 @@ class Jtag:
             raise ValueError(width)
         if width == 0:
             # Enter Capture -> Exit1 -> Update -> Idle without visiting Shift
-            self.tms(0b011011 if ir else 0b01101, 6 if ir else 5, div=div, mid=mid, poll_addr=poll_addr)
+            bits, count = (0b011011, 6) if ir else (0b01101, 5)
+            self._run_pairs([((count - 1) | (TAG_TMS << isa.TXC_TAG_SHIFT), bits)], scan=True,
+                            div=div, mid=mid, poll_addr=poll_addr)
             return 0
         pairs = []
         # Enter Shift-IR (TMS 1,1,0,0 -> 0b0011) or Shift-DR (TMS 1,0,0 -> 0b001)
@@ -140,7 +176,7 @@ class Jtag:
         # Exit1 -> Update -> Idle (TMS 1,0 -> 0b01)
         pairs.append((1 | (TAG_TMS << isa.TXC_TAG_SHIFT), 0b01))
 
-        res = self._run_pairs(pairs, div=div, mid=mid, poll_addr=poll_addr)
+        res = self._run_pairs(pairs, scan=True, div=div, mid=mid, poll_addr=poll_addr)
         out = 0
         for idx, bit_pos, n in tdi_indices:
             out |= (res[idx] & ((1 << n) - 1)) << bit_pos

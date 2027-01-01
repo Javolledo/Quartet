@@ -1,33 +1,49 @@
 ; JTAG controller (IEEE 1149.1).
 ; Data page:
-;   [0] COUNT (number of (TXC, DATA) pairs)
-;   [1] FLAGS (bit 0: update DIV/MID)
+;   [0] COUNT: number of (TXC, DATA) pairs. Not 0 while there is a list; the thread clears it at the end.
+;   [1] FLAGS (bit 0: set DIV and MID, bit 1: the TAP is not back in Run-Test/Idle after this list)
 ;   [2] DIV   [3] MID
 ;   [4..255] pairs of (TXC, DATA); TDI pairs overwrite DATA with captured TDO.
 
+.equ COUNT, 0
+.equ FLAGS, 1
 .equ BUF_OFF, 4
+.equ CTRL_TX, 0x0081       ; TXEN | FABEN: the receiver is off
 .equ CTRL_BASE, 0x0083     ; TXEN | RXEN | FABEN (LSB first)
 .equ TAG_TMS, 0x10         ; tag[0] = 1 -> TMS navigation (no RX)
 .equ FLAG_SET_DIV, 1
+.equ FLAG_INSIDE, 2
 .equ DIV_SUB, 0            ; nonzero only for negative control
 
-main:   waite MAIL0
-        ld    r2, [1]
+; The host can stop the thread in the middle of a list and start it again. The line unit does not stop with it.
+        ld    r4, [COUNT]
+clean:  ld    r0, LU.STAT  ; let it send what it has: a clock pulse that is cut can be too short for the TAP
+        tsti  r0, 3
+        bnz   clean
+        ldi   r0, CTRL_TX
+        st    r0, LU.CTRL  ; the receiver forgets a part of a word
+        ld    r0, LU.RXD   ; and this a word that nobody has read
+        cmpi  r4, 0
+        bz    main
+        ldi   r0, FLAG_INSIDE      ; the host reads it: the list was cut
+        st    r0, [FLAGS]
+done:   ldi   r0, 0
+        st    r0, [COUNT]
+
+main:   waite MAIL0        ; it can come without a list
+        ld    r4, [COUNT]
+        cmpi  r4, 0
+        bz    main
+        ld    r2, [FLAGS]
         tsti  r2, FLAG_SET_DIV
         bz    nodiv
-div_w:  ld    r0, LU.STAT  ; DIV restarts bit timers: wait until transmitter is idle
-        tsti  r0, 1
-        bnz   div_w
         ld    r0, [2]
         li    r1, DIV_SUB
         sub   r0, r1
         st    r0, LU.DIV
         ld    r1, [3]
         st    r1, LU.MID
-nodiv:  ld    r4, [0]
-        cmpi  r4, 0
-        bz    done
-        ldi   r0, BUF_OFF
+nodiv:  ldi   r0, BUF_OFF
         own   r0, r0
 
 loop:   ld    r1, [r0]     ; TXC = (bits - 1) | (tag << 4)
@@ -59,6 +75,4 @@ twait:  ld    r3, LU.STAT
 
 next:   addi  r0, 2
         djnz  r4, loop
-
-done:   notify 1
-        jmp   main
+        jmp   done

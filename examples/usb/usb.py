@@ -188,16 +188,10 @@ class Keyboard:
     def _read(self, name):
         return self.link.read_word(self.device.cluster, self._word(name))
 
-    def _time(self):
-        """32 bits. 65,536 clocks too much if the low half wraps between both words."""
-        low, high = self.link.read(self.device.cluster, isa.sys_address("TIMEL"), 2)
-        return high << 16 | low
-
     def _wait(self, done, timeout, what):
-        start = self._time()
+        start = self.link.time(self.device.cluster)
         while not done():
-            clocks = self._time() - start & 0xFFFFFFFF
-            if timeout * self.device.hz < clocks < 1 << 31:                 # above, the start had the 65,536 too much
+            if (self.link.time(self.device.cluster) - start) & 0xFFFFFFFF > timeout * self.device.hz:
                 raise UsbError(what)
 
     def ready(self):

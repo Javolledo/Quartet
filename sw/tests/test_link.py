@@ -2,7 +2,7 @@
 
 import pytest
 
-from quartet import link
+from quartet import isa, link
 from quartet.link import Link, LinkError, Sent
 
 
@@ -104,3 +104,24 @@ def test_what_the_port_cannot_do(call):
 def test_a_transport_that_returns_too_little():
     with pytest.raises(LinkError):
         Link(Recorder(b"")).read(0, 0)
+
+
+@pytest.mark.parametrize("step", [120, 5_000, 70_000])
+@pytest.mark.parametrize("wrap", [0x10000, 0x7FFF0000, 1 << 32])
+def test_time_is_right_wherever_the_carry_falls(step, wrap):
+    """step: clocks between two words of the port. The last one is a host so slow that the low half wraps between any two."""
+    for start in range(wrap - 12 * step, wrap + step, max(step // 7, 1)):
+        clock = start
+
+        def transfer(frame):
+            nonlocal clock
+            address, answer = (frame[0] << 8 | frame[1]) & 0xFFF, bytes(4)
+            clock += 2 * step
+            for offset in range(len(frame) // 2 - 2):
+                value = {isa.sys_address("TIMEL"): clock, isa.sys_address("TIMEH"): clock >> 16}[address + offset]
+                answer += (value & 0xFFFF).to_bytes(2, "big")
+                clock += step
+            return answer
+
+        value = Link(transfer).time(0)
+        assert (value - start) % (1 << 32) <= clock - start, (start, value, clock)

@@ -6,6 +6,7 @@ from cocotb.triggers import First
 
 from bench import Chip
 from common import Timebase, delay
+from quartet import isa
 from quartet.asm import assemble
 from quartet.board import Board
 from devices.spi.device import Checker, Flash, Format, LIS3DH, Target, W25Q64 as W25Q64_TIMING
@@ -265,17 +266,6 @@ async def test_bad_neighbour(dut):
             # Sector erase with default timeout (0.5 s >= 400 ms datasheet max)
             f.sector_erase(0x000000)
             assert f.read(0x100, 2) == b"\xff\xff"
-            # Stale HEV left set by an interrupted host call must not pollute the next transfer
-            real_read = link.read_word
-            def boom(c, a):
-                raise KeyboardInterrupt
-            link.read_word = boom
-            try:
-                f.jedec_id()
-            except KeyboardInterrupt:
-                pass
-            link.read_word = real_read
-            assert f.jedec_id() == (0xEF, 0x40, 0x17)
 
         await chip.host(check_busy_and_recover)
         await delay(100)
@@ -342,3 +332,203 @@ async def test_negative_control(dut):
         await chip.host(lambda link: spi_mod.Spi(link, width=8).transfer([0x96]))
         await delay(100)
         chip.report.expect("WORD")
+
+
+def _pins(chip):
+    return [chip.wire(PINS[k], 0) for k in ("cs", "sck", "mosi", "miso")]
+
+
+def _raises(error, function, *args, **kw):
+    try:
+        function(*args, **kw)
+    except error:
+        return True
+    return False
+
+
+def _cut(link, after, function, *args, **kw):
+    """Runs a call of the driver, and interrupts it before a transfer of the host port. True if it came so far."""
+    real, left = link.transfer, [after]
+
+    def transfer(frame):
+        if not left[0]:
+            raise KeyboardInterrupt
+        left[0] -= 1
+        return real(frame)
+
+    link.transfer = transfer
+    try:
+        return _raises(KeyboardInterrupt, function, *args, **kw)
+    finally:
+        link.transfer = real
+
+
+@cocotb.test(timeout_time=100, timeout_unit="ms")
+async def test_restart(dut):
+    """RUN 0 and 1 at many moments of a transfer: its call ends with an error, and the next one has the right data."""
+    for width, tx in ((8, [0x11, 0x22, 0x33, 0x44]), (25, [0x1234567, 0x0ABCDEF])):
+        board, src = _build_board(width=width, div=32)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, src)
+            chip.spawn(Target(_pins(chip), Timebase(), Format(mode=0, width=width), delay=4, disable=3, initial=0x5A).run())
+            await delay(100)
+            cuts = 0
+            for at in range(36_000, 78_000, 17_000 if RTL else 2_300):      # the line unit works from 46 to 73 us
+                def transfer(link):
+                    return _raises(spi_mod.SpiError, spi_mod.Spi(link, width=width).transfer, tx)
+
+                job = chip.spawn(chip.host(transfer))
+                await delay(at)
+                await chip.stop(0)
+                await delay(at // 100 % 5 * 3_000)
+                await chip.start(0)
+                cuts += await job
+                got = await chip.host(lambda link: spi_mod.Spi(link, width=width).transfer(tx))
+                assert got == [0x5A] + tx[:-1], (width, at, got)
+            assert cuts > 1
+
+            def hold(link):
+                s = spi_mod.Spi(link, width=width)
+                s.transfer(tx, hold_cs=True)
+                return s
+
+            s = await chip.host(hold)
+            assert await chip.host(lambda link: s.transfer(tx)) == [tx[-1]] + tx[:-1]      # the same selection
+            s = await chip.host(hold)
+            await chip.stop(0)
+            await chip.start(0)
+            assert await chip.host(lambda link: _raises(spi_mod.SpiError, s.transfer, tx)), "CS went high meanwhile"
+            assert await chip.host(lambda link: s.transfer(tx)) == [0x5A] + tx[:-1]
+
+
+@cocotb.test()
+async def test_cut_call(dut):
+    """The computer interrupts a call before any of its transfers. The next call waits for the old one and has the right data."""
+    board, src = _build_board(div=4)
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, src)
+        fmt = Format(mode=0, width=8)
+        chip.spawn(Target(_pins(chip), Timebase(), fmt, delay=4, disable=3, initial=0x5A).run())
+        chip.spawn(Checker(_pins(chip), chip.report, fmt, W25Q64_TIMING).run())
+        await delay(100)
+
+        def cut_transfers(link, **kw):
+            s, after = spi_mod.Spi(link), 0
+            while _cut(link, after, s.transfer, list(range(8)), div=64, **kw):
+                for other in (s, spi_mod.Spi(link)):        # the second one begins with the rate that the chip has
+                    got = other.transfer([0xAA, 0xBB, 0xCC], div=4 if other is s else None)
+                    assert got == [0x5A, 0xAA, 0xBB], (after, got)
+                after += 1
+            s.transfer([])                                  # ends the selection
+            assert after > 7, after
+
+        await chip.host(cut_transfers)
+        if not RTL:
+            # Parts of 4 words: between two of them CS is low
+            longest, spi_mod.MAX_WORDS = spi_mod.MAX_WORDS, 4
+            try:
+                await chip.host(cut_transfers)
+                await chip.host(lambda link: cut_transfers(link, hold_cs=True))
+            finally:
+                spi_mod.MAX_WORDS = longest
+        await delay(100)
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+async def test_time(dut):
+    """The low half of the time of the chip wraps while the computer reads it: the answer is a time from within the call."""
+    board, src = _build_board(div=4)
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, src)
+        fmt = Format(mode=0, width=8)
+        chip.spawn(Flash(_pins(chip), Timebase(), fmt=fmt, delay=4, disable=3, program_ns=30_000_000).run())
+        await delay(100)
+        await chip.host(lambda link: (spi_mod.W25Q64(spi_mod.Spi(link)).write_enable(),
+                                      spi_mod.Spi(link).transfer([0x02, 0, 0, 0, 0xAB])))
+        for before in range(40, 1400, 97):                  # clocks from the start of the call to the wrap
+            await delay(((-before - chip.clock) % 65536) * chip.period / 1000)
+            first = chip.clock
+            value = await chip.host(lambda link: link.time(0))
+            assert first - 8 <= value <= chip.clock + 8, (before, first, value, chip.clock)
+
+        def busy(link):
+            flash = spi_mod.W25Q64(spi_mod.Spi(link))
+            assert _raises(spi_mod.SpiError, flash.wait_ready, 0.001)
+            flash.wait_ready()
+            assert flash.read(0, 2) == b"\xab\xff"
+
+        await chip.host(busy)
+
+
+@cocotb.test()
+async def test_settings(dut):
+    """The ends of the ranges of the settings keep the limits of the flash. What is outside is refused."""
+    for bad in ({"div": 1}, {"div": 0}, {"div": 4097}, {"div": 4, "mid": 0}, {"div": 4, "mid": 4}, {"mode": 4}, {"mode": -1},
+                {"width": 7}, {"width": 33}):
+        assert _raises(ValueError, spi_mod.add, Board(), **bad), bad
+    for mode in range(4):
+        board, src = _build_board(mode=mode, div=4)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, src)
+            fmt = Format(mode=mode, width=8)
+            chip.spawn(Target(_pins(chip), Timebase(), fmt, delay=4, disable=3, initial=0x5A).run())
+            chip.spawn(Checker(_pins(chip), chip.report, fmt, W25Q64_TIMING).run())
+            await delay(100)
+
+            def rates(link):
+                s = spi_mod.Spi(link, mode=mode)
+                for bad in ({"div": 1}, {"div": 4097}, {"mid": 4}, {"mid": 0}, {"mode": 4}, {"width": 33},
+                            {"width": 17, "div": 3}):
+                    assert _raises(ValueError, s.transfer, [0], **bad), bad
+                assert _raises(ValueError, spi_mod.Spi, link, div=1) and _raises(ValueError, spi_mod.Spi, link, mode=4)
+                flash = spi_mod.W25Q64(s)
+                for call in (lambda: flash.read(-1, 1), lambda: flash.read(flash.SIZE - 1, 2),
+                             lambda: flash.page_program(flash.SIZE - 1, b"12"), lambda: flash.sector_erase(flash.SIZE)):
+                    assert _raises(ValueError, call)
+                for div, mid in ((4, 1), (4, 3), (16, 1), (16, 15)):
+                    assert s.transfer([1, 2, 3], div=div, mid=mid) == [0x5A, 1, 2], (mode, div, mid)
+                assert spi_mod.Spi(link, mode=mode).transfer([1, 2, 3]) == [0x5A, 1, 2], "the rate that the chip has"
+
+            await chip.host(rates)
+            await delay(100)
+            chip.report.clean()
+
+
+@cocotb.test(skip=RTL, timeout_time=300, timeout_unit="ms")
+async def test_no_answer(dut):
+    """No call waits for ever if the thread is stopped or its line unit is off. And a slow rate is not cut."""
+    board, src = _build_board(div=4)
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, src)
+        chip.spawn(Target(_pins(chip), Timebase(), Format(mode=0, width=8), delay=4, disable=3, initial=0x5A).run())
+        longest, spi_mod.MAX_WORDS = spi_mod.MAX_WORDS, 16      # a stopped thread is noticed sooner
+
+        def use(link, div):
+            tx = list(range(32))
+            assert spi_mod.Spi(link).transfer(tx, div=div) == [0x5A] + tx[:-1]
+
+        def fails(link):
+            start = link.time(0)
+            try:
+                use(link, 256)
+            except spi_mod.SpiError as error:
+                assert "is it running" in str(error), error
+                return (link.time(0) - start) * chip.period / 1e9       # ms
+            raise AssertionError("no error")
+
+        try:
+            await chip.host(use, 4)
+            # The thread is stopped before the transfer, or in the middle; or the line unit is turned off in the middle
+            for at, name, value in ((0, "RUN", 0), (300_000, "RUN", 0), (300_000, "CTRL", 0)):
+                job = chip.spawn(chip.host(fails))
+                await delay(at)
+                await chip.write(0, isa.sys_address(name) if name == "RUN" else isa.lu_address(0, name), value)
+                assert 4 < await job < 20, (at, name)
+                assert await chip.host(fails) > 4, "the next call"
+                await chip.stop(0)
+                await chip.start(0)
+                await chip.host(use, 4)
+            await chip.host(use, 4096)
+        finally:
+            spi_mod.MAX_WORDS = longest
