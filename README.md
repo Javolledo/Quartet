@@ -1,6 +1,6 @@
 # Quartet
 
-**A chip that learns protocols after it is made.** It contains no UART, SPI or I2C block. It runs eight small programs at the same time, and next to the pins it has four small eFPGAs that you
+**A chip that emulates the device at the other end of a serial bus, or the controller that talks to it.** It contains no UART, SPI or I2C block. It runs eight small programs at the same time, and next to the pins it has four small eFPGAs that you
 program in Verilog. It is made for the 8x4 tile of [Tiny Tapeout](https://tinytapeout.com) in the 130 nm CMOS process of IHP, with a clock of 60 MHz.
 
 ![The chip in a web page: an LED strip has been replaced with Ethernet, and the other three protocols did not notice](docs/web.png)
@@ -46,6 +46,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [SPI](examples/spi_target) | A sensor with 64 registers | 5 MHz | 1, 1, 16 |
 | [SPI](examples/spi_flash) | The boot flash of a microcontroller, 1,024 bytes | 5 MHz, fast read 5.9 MHz | 1, 1, 15 |
 | [SPI](examples/spi_tap) | In the middle of the wire between a controller and its flash: changes bytes on the fly, keeps a log, and gives a trigger in an exact clock | 4.2 MHz, or 8.8 when it only listens | 2, 1, 16 |
+| [NES gamepad, SSI encoder, AD7920, MAX7219, SD card in SPI mode, EDID, MCP23008, SMBus](examples/bus_family) | Each of these devices, and the one that talks to it. The first four are one program with other tables | 83 kHz to 4 MHz. EDID and MCP23008 400 kbit/s, SMBus 100 | 1 or 2, 1 or 0, 7 |
 | [I2C](examples/i2c) | Controller, with stretching, lost arbitration and a memory driver | Modes of 100 kbit/s, 400 kbit/s and 1 Mbit/s: 99, 395 and 883 with the slowest pull-ups | 1, 0, 0 |
 | [I2C](examples/i2c) | A sensor with 256 registers | 492 kbit/s, or 1.18 Mbit/s with a line unit | 1, 0, 0 or 1, 1, 15 |
 | [USB](examples/usb) | A keyboard, low speed. The chip answers the computer alone | 1.5 Mbit/s | 1, 1, 16 |
@@ -61,6 +62,17 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [CAN](examples/can) | Controller, standard and extended frames, with arbitration, acknowledge, error counters and bus-off | 21 kbit/s to 1 Mbit/s | 1, 1, 16 |
 | [10BASE-T](examples/eth10) | Ethernet port, with link pulses and CRC | 10 Mbit/s. Short frames without a pause: 90 % of the line received, 69 % sent | 1, 1, 15 |
 | [SpaceWire](examples/spacewire) | One link, full duplex: packets, flow control, time codes, restart after errors. External LVDS drivers | 10 Mbit/s on the wire each way. 381 to 558 kB/s in one direction, 261 in both | 4, 2, 15 + 12 |
+| [RC-5](examples/ir_rc5) | Infrared remote control or its receiver, both at once. With and without the carrier of 36 kHz | 1.778 ms for each bit | 1, 1, 7 |
+| [MDIO](examples/mdio) | Management of Ethernet PHYs, clauses 22 and 45: the station, or a PHY with its registers | 2.4 MHz, tried up to 10. PHY 2.5 MHz | 1, 1, 5 or 13 |
+| [XY2-100](examples/xy2_100) | Laser scan heads: the controller, or a head of two axes. 16 and 18 bits, commands and status | 2 MHz, 100,000 positions a second. Head up to 4 MHz | 2, 1, 15 or 16 |
+| [SD card](examples/sdcard_sd) | Host of a card in SD mode, 1 or 4 lines. Or a card of 1 line, slower than the standard asks | 7.5 MHz. Card 2.5 MHz | 2, 1, 10 or 2, 2, 12 + 12 |
+| [EM4305](examples/em4305) | RFID at 125 kHz: a reader, or a tag with its memory | Up to one bit every 8 periods of the field | 1, 1, 1 or 1, 0, 0 |
+| [cJTAG](examples/cjtag) | JTAG on two wires, OScan1: the controller, or a device with registers | 15 MHz. Device 5 MHz | 1, 1, 15 or 2, 2, 16 + 15 |
+| [PDI](examples/avr_pdi) | Programmer of AVR XMEGA, or the device | 7.5 MHz. Device 4 MHz | 1, 1, 10 or 2, 1, 13 |
+| [DCF77](examples/dcf77) | Time by radio, on the wire behind a receiver module: the clock, or the transmitter | One bit a second | 1, 0, 0 |
+
+We did not choose the last eight. [A public random number drew them](verif/draw#real-protocols-that-we-did-not-choose) from a list of 35 that was published before, and eight sessions of an AI model that had never seen this chip wrote them from its documents.
+[The result](verif/draw#the-result), with what failed.
 
 The chip has 8 threads and 4 line units. [Six protocols at once](examples/board) use them all.
 

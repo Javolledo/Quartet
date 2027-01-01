@@ -66,4 +66,44 @@ python3 verif/draw/named.py "$SEED"
 ```
 
 Drawn on 1 January 2027 at 15:45 local time, 14:45 UTC. The `randomness` is `d81d3778b4d0c4d2531d14c99aa8f6f16fdec983810d272e7458aacee8173221`, and the eight names are
-`ir_rc5`, `mdio`, `xy2-100`, `sdcard_sd`, `dcf77`, `em4305`, `cjtag` and `avr_pdi`. Their authors are working on them.
+`ir_rc5`, `mdio`, `xy2-100`, `sdcard_sd`, `dcf77`, `em4305`, `cjtag` and `avr_pdi`.
+
+### The result
+
+Each protocol has two roles, and the chip was tried in both. "First try" is what happened when the program met the device of the other author for the first time. The two times are from the start of the session: first correct bit on a pin, and all the tests of the author green.
+
+| Protocol | The chip as | First try | Last try | Times | What is missing |
+|---|---|---|---|---|---|
+| [RC-5](../../examples/ir_rc5), infrared remote control | Remote, with and without carrier | Done | | 5 and 10 min | |
+| | Receiver, with and without carrier | Done | | | |
+| [MDIO](../../examples/mdio), management of Ethernet PHYs, clauses 22 and 45 | Station, 2.4 MHz | Done | | 10 and 14 min | |
+| | PHY, 2.5 MHz | In part | | | It needs its data 17 ns before the clock. The standard gives 10: with the 10 ns of the judge it passed, and the author found a phase of the two clocks where 16 ns fail |
+| [XY2-100](../../examples/xy2_100), laser scan heads | Controller, 2 MHz | Done | | 9 and 17 min | The axis Z. One of the two forms of status that makers use has a parity bit: the driver gives it only as raw bits |
+| | Head, 2 MHz | Done | | | The same |
+| [SD card](../../examples/sdcard_sd), SD mode | Host, 1 and 4 lines, 7.5 MHz | Done | | 10 and 27 min | Several blocks in one command |
+| | Card, 1 line, 2.5 MHz | In part | | | Its outputs move 46 ns after the edge of the clock, and the standard allows 14 after the identification. The mode of 4 lines |
+| [DCF77](../../examples/dcf77), time by radio, behind the receiver | Transmitter | Done | | 7 and 67 min | The carrier of 77.5 kHz and its phase modulation: the wire is the one of a receiver module |
+| | Clock | Done | | | The same |
+| [EM4305](../../examples/em4305), RFID tag of 125 kHz | Tag | Done | | 12 and 27 min | |
+| | Reader | **Failed**: it began the next command in the middle of the last bit of an answer | Done, after one correction of 23 minutes | | |
+| [cJTAG](../../examples/cjtag), JTAG on two wires, format OScan1 | Controller, 5 MHz | Done | | 10 and 19 min | The long activation, and the other formats |
+| | Device, 5 MHz | Done | | | The same. Its data come 35 to 42 ns after the edge. The standard is not free, and a chip of TI promises 20 |
+| [PDI](../../examples/avr_pdi), programming of AVR XMEGA | Programmer, 7.5 MHz | Done | | 10 and 26 min | |
+| | Device, 4 MHz | Done | | | |
+
+**How it was judged.** [`real/NAME/protocol.py`](real) joins the program with the device of the other author, which also checks the times of the standard. [`real/NAME/judge.py`](real) gives the same wires to sigrok. Both use the bytes of `named.py SEED NAME`, and both have to notice a wrong bit.
+The logs of the authors are next to them, with their questions and mistakes.
+
+```sh
+.venv/bin/python -B verif/bench/run.py -j 4 $(dirname verif/draw/real/*/protocol.py)                                                # the two ends
+for judge in verif/draw/real/*/judge.py; do verif/sigrok/sim_build/venv/bin/python -B $judge --bad; done        # sigrok, as in verif/sigrok
+```
+
+**What was changed after they met.** Nothing in a program, except what the table says under "last try". Two faults of the devices: the checker of PDI looked at the clock and the data in an order that depended on the simulator when both change at once, and the
+one of the SD card measured the outputs of a card from the rising edge, which is right at 50 MHz only. The figure 41 of the SD specification 1.10 has the falling edge.
+
+**What the judge cannot see.** The device and the decoder of the SD card have no data lines, so the blocks are checked by a card and a host that the judge wrote, with the CRC16 of Python. No decoder shows everything: the one of EM4305 loses the ones at the end of a command, the
+one of PDI stops with an error at a BREAK, the one of XY2-100 reads positions of 18 bits wrong, and the one of SD calls the answer to CMD7 by the name of another.
+
+**What was not perfect in the method.** The list of processes of the computer showed some lines of the work of the other author to two of the sixteen sessions (the devices of RC-5 and MDIO), when their files were already written. `named.py` got the part that makes the bytes three minutes after the draw,
+with the rule that was published before. None of the eight has been on a real bus.

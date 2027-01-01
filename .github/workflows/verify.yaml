@@ -72,7 +72,7 @@ jobs:
   sigrok:
     name: Decoders of sigrok read the wires
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: YosysHQ/setup-oss-cad-suite@v4
@@ -85,12 +85,18 @@ jobs:
       - name: Python packages and sigrok
         run: |
           python -m venv .venv && .venv/bin/pip install -r test/requirements.txt
-          python -m venv verif/sigrok/sim_build/venv && verif/sigrok/sim_build/venv/bin/pip install pywellen
+          python -m venv verif/sigrok/sim_build/venv && verif/sigrok/sim_build/venv/bin/pip install pywellen crccheck
           docker build -t quartet-sigrok verif/sigrok/
       - name: Every protocol, and one wrong bit in each
         run: verif/sigrok/sim_build/venv/bin/python -B verif/sigrok/judge.py --all --bad
       - name: The families of protocols, and one wrong bit in each
         run: for cases in examples/*/sigrok_cases.py; do verif/sigrok/sim_build/venv/bin/python -B "$cases" --bad || exit 1; done
+      - name: The devices at the other end, against themselves
+        run: for run in verif/devices/*/run.py; do .venv/bin/python -B "$run" || exit 1; done
+      - name: The eight drawn protocols meet the device of another author
+        run: .venv/bin/python -B verif/bench/run.py -j 4 $(dirname verif/draw/real/*/protocol.py)
+      - name: The eight drawn protocols and sigrok, and one wrong bit in each
+        run: for judge in verif/draw/real/*/judge.py; do verif/sigrok/sim_build/venv/bin/python -B "$judge" --bad || exit 1; done
 
   web:
     name: The web page is the same chip
@@ -120,13 +126,16 @@ jobs:
       fail-fast: false
       matrix:                                       # part of parts
         include:
-          - {chip: model, part: 0, parts: 2}
-          - {chip: model, part: 1, parts: 2}
-          - {chip: rtl, part: 0, parts: 4}
-          - {chip: rtl, part: 1, parts: 4}
-          - {chip: rtl, part: 2, parts: 4}
-          - {chip: rtl, part: 3, parts: 4}
-          - {chip: rtl, part: selftest, parts: 4}   # 40 minutes alone
+          - {chip: model, part: 0, parts: 3}
+          - {chip: model, part: 1, parts: 3}
+          - {chip: model, part: 2, parts: 3}
+          - {chip: rtl, part: 0, parts: 6}
+          - {chip: rtl, part: 1, parts: 6}
+          - {chip: rtl, part: 2, parts: 6}
+          - {chip: rtl, part: 3, parts: 6}
+          - {chip: rtl, part: 4, parts: 6}
+          - {chip: rtl, part: 5, parts: 6}
+          - {chip: rtl, part: selftest, parts: 6}   # 40 minutes alone
     steps:
       - uses: actions/checkout@v7
       - uses: YosysHQ/setup-oss-cad-suite@v4
