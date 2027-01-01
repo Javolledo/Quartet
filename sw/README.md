@@ -99,7 +99,7 @@ signal mask   signalx mask (other cluster)   notify mask (1, 2)
   SEEDH MID`.
 - `SYS.`: `RUN FLAGS HEV ERR ERR2 TIMEL TIMEH PINS PORT PORTZ`. For the host: `GROUP MEMGRP IRQEN MAIL PC0`-`PC3`.
 - `waite` flags, joined with `|`: `MAIL0 MAIL1`, or `LU.TXE LU.RXF LU.EV0 LU.EV1` and `LUX.` ones. No mixing. `get`: found flags go to `r7`.
-- `signal`: `SELF0 SELF1 PAIR0 PAIR1 FAR0 FAR1 FARPAIR0 FARPAIR1` (threads t, t XOR 1, 2, 3).
+- `signal`: `SELF0 SELF1 PAIR0 PAIR1 FAR0 FAR1 FARPAIR0 FARPAIR1` (threads t, t XOR 1, 2, 3), joined with `|`, or the number 1 to 255: bits 0 and 1 are `SELF0` and `SELF1`, and so on in this order.
 
 ## Board
 

@@ -79,13 +79,14 @@ async def send_zero(dut):
 - For a line unit write its Verilog in the folder and give it to the board, as in [SPI](examples/spi/spi.v):
   `board.line_unit(0, fabric=Path(__file__).with_name("spi.v"), ...)`. The [compiler](../../sw/FABRIC.md) makes the 39 words and
   the bench loads them through the host port, the same way in the model, the RTL and the netlist.
+  For a test with an error on purpose, write a copy of the `.v` with one change in a temporary folder and give `fabric` that path.
 - `await chip.host(function, *args)` runs blocking code of the host computer, `function(link, *args)`, exactly as with the real chip. Load, talk and
   check with it, so that the simulation also tests what the user will run.
 - With no folders the runner executes [UART](examples/uart/protocol.py), [I²C](examples/i2c/protocol.py)
   and [SPI](examples/spi/protocol.py) in separate processes. `-j` caps simultaneous simulators at three
   or fewer. `--bad` makes all three examples fail deliberately. `--waves` prints each FST path.
 
-For full RTL, set `CHIP=rtl`. `CLUSTERS=2` builds it with two clusters, as in `src/config.json`; it takes 1.7 times as long. The [hardware guide](VERIFY.md) explains the gate models and the SRAM lookahead.
+For full RTL, set `CHIP=rtl`. `CLUSTERS=2` builds it with two clusters, as in `src/config.json`; it takes 1.7 times as long, 10 s for each millisecond at 60 MHz. A slow protocol needs a short test of its own for the RTL, or a chip with a slower clock, `Chip(dut, pins, hz=3_600_000)`, and programs with their times for that clock. The [hardware guide](VERIFY.md) explains the gate models and the SRAM lookahead.
 The [Tiny Tapeout entry point](../../test/Makefile) runs all six protocol cases and merges their reports.
 
 ## What the first tests always forget
