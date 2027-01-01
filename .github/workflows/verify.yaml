@@ -89,6 +89,8 @@ jobs:
           docker build -t quartet-sigrok verif/sigrok/
       - name: Every protocol, and one wrong bit in each
         run: verif/sigrok/sim_build/venv/bin/python -B verif/sigrok/judge.py --all --bad
+      - name: The families of protocols, and one wrong bit in each
+        run: for cases in examples/*/sigrok_cases.py; do verif/sigrok/sim_build/venv/bin/python -B "$cases" --bad || exit 1; done
 
   web:
     name: The web page is the same chip

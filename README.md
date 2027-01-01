@@ -41,6 +41,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 |---|---|---|---|
 | [UART](examples/uart) | Both directions at once. 7 or 8 bits, parity, 1 or 2 stop bits | 7,400 baud to 5 Mbaud. Both directions without a pause: 2 Mbaud | 1, 1, 10 |
 | [UART messages](examples/uart_messages) | The same, and it cuts whole messages: start bytes, end bytes, fixed length, a length field or a silence, alone or together. Modbus RTU ready to use | 7,330 baud to 1.25 Mbaud with any rule | 1, 1, 10 |
+| [MIDI, DMX512, SBUS, Modbus RTU, NMEA 0183, SDI-12](examples/uart_family) | The sender or controller of each one. In Modbus, NMEA and SDI-12 also the other end. The programs are the two of above, with other settings | 1,200 baud to 250 kbaud | 1, 1, 10 to 14 |
 | [SPI](examples/spi) | Controller, modes 0 to 3, words of 8 to 32 bits. Reads and programs a flash memory | 15 MHz. 30 if the other chip needs no time | 1, 1, 6 |
 | [SPI](examples/spi_target) | A sensor with 64 registers | 5 MHz | 1, 1, 16 |
 | [SPI](examples/spi_flash) | The boot flash of a microcontroller, 1,024 bytes | 5 MHz, fast read 5.9 MHz | 1, 1, 15 |
