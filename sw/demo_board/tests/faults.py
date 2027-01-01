@@ -10,7 +10,7 @@ EXPECTED = {
     "address_both": {"threads", "paths"},           # the host alone cannot see it
     "pin": {"pins"},
     "thread": {"threads", "mail"},
-    "shift": {"lines"},
+    "shift": {"lines", "efpga"},
     "config": {"efpga"},
 }
 

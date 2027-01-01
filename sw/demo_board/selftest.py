@@ -20,6 +20,8 @@ UNSET = 0xDEAD                      # what a result has before the program write
 UIO = tuple("uio%d" % n for n in range(8))
 IN_PINS = isa.READ_PINS[:13]        # the order of SYS.PINS
 OUT_PINS = isa.DRIVE_PINS           # the order of the words PIN0 to PIN13
+OFFSETS = (0, 1, 3, 5, 9, 10, 12)   # selectors 1 to 7 of output j of the eFPGA take the elements (j + offset) % 16
+PARITY = 0x6996                     # truth table of the parity of the four inputs of an element
 
 
 def pattern(seed, address):
@@ -678,6 +680,24 @@ class Test:
         for number, test in enumerate(self.images["efpga"]):
             self.vectors(c, u, number, test)
         self.outputs(c, u)
+        self.truth_tables(c, u)
+        self.selectors(c, u)
+        self.unit(c, u, "CTRL", 0)
+        self.status(c, u, "RXD")            # or the next word of the unit would be an overrun
+        self.put(c, "ERR2", 0xFF)
+
+    def drive_efpga(self, pins):
+        """ui3 to ui6, the pins 0 to 3 of the eFPGA: only those that change."""
+        for k in range(4):
+            if self.driven is None or (self.driven ^ pins) >> k & 1:
+                self.pins.drive("ui%d" % (3 + k), pins >> k & 1)
+        self.driven = pins
+
+    def read_lines(self):
+        got = 0
+        for line in range(4):
+            got |= self.pins.read(UIO[line]) << line
+        return got
 
     def static_state(self, c, u, test):
         """tx_bit, crc_msb, rx_hunt and rx_last as this test wants them, with the unit neither sending nor
@@ -702,22 +722,17 @@ class Test:
     def vectors(self, c, u, number, test):
         self.configure(c, u, test["cfg"])
         ctrl = self.static_state(c, u, test)
-        driven, wrong, first = None, 0, ""
+        self.driven, wrong, first = None, 0, ""
         for index, step in enumerate(test["steps"]):
             new, pins, tag = step >> 12, step >> 8 & 0xF, step >> 4 & 0xF
             if new:
                 self.unit(c, u, "CTRL", ctrl)
-            for k in range(4):
-                if driven is None or (driven ^ pins) >> k & 1:
-                    self.pins.drive("ui%d" % (3 + k), pins >> k & 1)
-            driven = pins
+            self.drive_efpga(pins)
             self.unit(c, u, "TXC", tag << 4)
             if new:
                 self.unit(c, u, "CTRL", ctrl | isa.CTRL_FABEN)
                 self.get(c, "RUN")          # a counter needs up to 16 clocks to reach its limit
-            got = 0
-            for line in range(4):
-                got |= self.pins.read(UIO[line]) << line
+            got = self.read_lines()
             if got != step & 0xF:
                 if not wrong:
                     first = "step %d, lines %s instead of %s" % (index, bin(got), bin(step & 0xF))
@@ -727,7 +742,8 @@ class Test:
         self.unit(c, u, "CTRL", 0)
 
     def outputs(self, c, u):
-        """The outputs that are not lines. In each configuration they are pins: ui3 is eFPGA pin 0."""
+        """What the events and the receiver do besides following a selector. In each configuration the outputs are
+        pins: ui3 is eFPGA pin 0."""
         text = "cluster %d unit %d: " % (c, u)
         flags = isa.FLAGS_LU_SHIFT + 4 * u
         configs = self.images["outputs"]
@@ -735,25 +751,6 @@ class Test:
         def drive(value):
             for k in range(3):
                 self.pins.drive("ui%d" % (3 + k), value >> k & 1)
-
-        self.configure(c, u, configs["stall"])
-        for level in (1, 0):
-            drive(level)
-            self.unit(c, u, "DIV", 4)
-            self.unit(c, u, "CTRL", isa.CTRL_TXEN | isa.CTRL_FABEN)
-            self.unit(c, u, "TXC", 15)
-            self.unit(c, u, "TXD", 0)
-            self.equal(self.status(c, u, "STAT") & 1, level, text + "sending with tx_stall = %d", level)
-            self.unit(c, u, "CTRL", 0)
-
-        self.configure(c, u, configs["restart"])
-        for level in (1, 0):
-            drive(level)
-            self.unit(c, u, "DIV", 4095)
-            self.unit(c, u, "CTRL", isa.CTRL_TXEN | isa.CTRL_FABEN | isa.CTRL_ALIGN)
-            self.unit(c, u, "TXD", 0)
-            self.equal(self.status(c, u, "STAT") & 1, 1 - level, text + "sending with restart = %d", level)
-            self.unit(c, u, "CTRL", 0)
 
         self.configure(c, u, configs["events"])
         self.unit(c, u, "CTRL", isa.CTRL_FABEN)
@@ -788,15 +785,156 @@ class Test:
         self.equal(self.status(c, u, "RXD"), 1, text + "word of one bit")
         self.unit(c, u, "CTRL", 0)
 
-        for name, both in (("delayed", (2, 3)), ("delayed1", (1, 3))):      # rx_bit = pin_q[0], then pin_q[1]
-            self.configure(c, u, configs[name])
+    def cfg_word(self, c, u, word, value):
+        self.write(c, isa.ADDR_LU[u] + isa.LU_CFG + word, value)
+
+    def set_tables(self, c, u, tables):
+        for e, table in enumerate(tables):
+            self.cfg_word(c, u, 2 * e, table)
+
+    def apply(self, c, u, number, pin0=0):
+        """What the decoders read: bits 1 to 3 of number on the eFPGA pins 1 to 3, bit 0 as tag[0]. A word sent
+        after this has 16 bits."""
+        self.drive_efpga(number & 0xE | pin0)
+        self.unit(c, u, "TXC", (number & 1) << 4 | 15)
+
+    def truth_tables(self, c, u):
+        """Every bit of every truth table, at 0 and at 1: all tables compute the parity of their four inputs, then its
+        opposite. Then the flip-flop in the place of the LUT, and with its clock enable."""
+        data = self.images["decoders"]
+        self.configure(c, u, data["cfg"])
+        self.unit(c, u, "CTRL", isa.CTRL_FABEN)
+        self.driven = None
+        for table, comb, ce, numbers in ((PARITY, 0xFFFF, 0, range(16)), (PARITY ^ 0xFFFF, 0xFFFF, 0, range(16)),
+                                         (PARITY ^ 0xFFFF, 0, 0, (0,)), (0xFFFF, 0xFFFF, 0xFFFF, (15,)),
+                                         (0xFFFF, 0, 0xFFFF, (15,))):
+            self.set_tables(c, u, [table] * 16)
+            self.cfg_word(c, u, 32, comb)
+            self.cfg_word(c, u, 33, ce)
+            self.unit(c, u, "CTRL", 0)                          # the flip-flops start at 0
+            self.unit(c, u, "CTRL", isa.CTRL_FABEN)
+            for number in numbers:
+                self.apply(c, u, number)
+                want = 0 if ce and not comb else 0xF * (table >> number & 1)
+                for word in data["lines"]:
+                    self.cfg_word(c, u, 34, word)
+                    self.equal(self.read_lines(), want, "cluster %d unit %d: lines of tables 0x%04X, COMB 0x%04X, "
+                               "CE 0x%04X, selectors 0x%04X, input %d", c, u, table, comb, ce, word, number)
+
+    def selectors(self, c, u):
+        """Every selector of every output at every value, so that another input in its place shows. The decoders
+        make value v take an element that is 1 for one number only; for v = 0 all elements are 1, and the output
+        has to stay 0."""
+        data = self.images["decoders"]
+        flags = isa.FLAGS_LU_SHIFT + 4 * u
+        send = isa.CTRL_TXEN | isa.CTRL_FABEN
+        receive = isa.CTRL_RXEN | isa.CTRL_MSB | isa.CTRL_FABEN | 15 << isa.CTRL_RXNB_SHIFT
+        ones, decoding = [0xFFFF] * 16, data["cfg"][0:32:2]
+        self.configure(c, u, data["cfg"])
+        self.driven = None
+        for address, value in (("DIV", 4), ("POLYL", 0), ("POLYH", 0), ("SEEDL", 0xFFFF), ("SEEDH", 0xFFFF)):
+            self.unit(c, u, address, value)
+        self.unit(c, u, "CTRL", isa.CTRL_FABEN)
+
+        def taken(j, v):
+            """The element that value v of the selector of output j takes, -1 for the constant 0."""
+            return sorted((j + a) % 16 for a in OFFSETS)[v - 1] if v else -1
+
+        def numbers(v, *outputs):
+            """What to apply: for each output the number of its element and one that is not."""
+            if not v:
+                return (15,)
+            found = []
+            for j in outputs:
+                for number in (taken(j, v), taken(j, v) ^ 12):
+                    if number not in found:
+                        found.append(number)
+            return found
+
+        def check(got, want, name, v, number):
+            self.equal(got, want, "cluster %d unit %d: %s with selector %d, input %d", c, u, name, v, number)
+
+        # Lines, events, rx_valid, crc_valid, tx_stall and restart, each with the same value.
+        for v in range(8):
+            if v < 2:
+                self.set_tables(c, u, decoding if v else ones)
+            for word in (34, 35, 36):
+                self.cfg_word(c, u, word, v * 0x1111)
+            self.cfg_word(c, u, 37, v)
+            for number in numbers(v, 0, 1, 2, 3):                                   # lines
+                self.apply(c, u, number, not v)
+                check(self.read_lines(), sum((taken(j, v) == number) << j for j in range(4)), "lines", v, number)
+            for number in numbers(v, 8, 9):                                         # ev0 ev1
+                self.apply(c, u, number, not v)
+                check(self.status(c, u, "STAT") >> isa.STAT_EV_SHIFT & 3,
+                      (taken(8, v) == number) | (taken(9, v) == number) << 1, "ev", v, number)
+            for number in numbers(v, 11):                                           # crc_valid
+                self.apply(c, u, number, not v)
+                self.unit(c, u, "CRCL", 0)          # the seed, which 32 bits of a polynomial of 0 shift out
+                check(self.status(c, u, "CRCL"), 0 if number == taken(11, v) else 0xFFFF, "crc_valid", v, number)
             self.unit(c, u, "CTRL", receive)
-            drive(both[1])
-            self.equal(self.status(c, u, "RXS"), 0xFFFF, text + "RXS of ones through " + name)
-            drive(both[0])
-            self.equal(self.status(c, u, "RXS"), 0, text + "RXS of zeros through " + name)
-            self.unit(c, u, "CTRL", 0)
-        self.put(c, "ERR2", 0xFF)
+            for number in numbers(v, 5):                                            # rx_valid
+                self.apply(c, u, number, not v)
+                self.put(c, "FLAGS", 0xF << flags)
+                check(self.get(c, "FLAGS") >> flags & 2, 2 * (number == taken(5, v)), "rx_valid", v, number)
+            self.unit(c, u, "CTRL", isa.CTRL_FABEN)
+            # tx_stall holds the first bit of a word; restart with ALIGN ends a transfer.
+            for j, name, ctrl, div, sending in ((6, "tx_stall", 0, 4, 1), (7, "restart", isa.CTRL_ALIGN, 4095, 0)):
+                self.unit(c, u, "DIV", div)
+                for number in numbers(v, j):
+                    self.apply(c, u, number, not v)
+                    self.unit(c, u, "CTRL", send | ctrl)
+                    self.unit(c, u, "TXD", 0)
+                    want = sending if number == taken(j, v) else 1 - sending
+                    check(self.status(c, u, "STAT") & 1, want, name, v, number)
+                    self.unit(c, u, "CTRL", isa.CTRL_FABEN)
+
+        # rx_bit, whose values 8 and 9 are the pins 0 and 1 one clock later. rx_valid takes element 1, always 1.
+        self.unit(c, u, "CTRL", receive)
+        for v in range(10):
+            if v < 2:
+                self.set_tables(c, u, ones if not v else decoding[:1] + [0xFFFF] + decoding[2:])
+            self.cfg_word(c, u, 35, v | 1 << 4)
+            if v >= 8:                          # (number, pin 0, expected): the pin itself and the other one
+                tries = ((1, 1, 1), (3, 0, 0)) if v == 8 else ((3, 0, 1), (1, 1, 0))
+            else:
+                tries = [(n, not v, int(n == taken(4, v))) for n in numbers(v, 4)]
+            for number, pin0, want in tries:
+                self.apply(c, u, number, pin0)
+                check(self.status(c, u, "RXS"), 0xFFFF * want, "rx_bit", v, number)
+
+        # rx_cut: words of one bit where it is 1, of 16 where it is not. rx_valid takes element 10, always 1.
+        self.cfg_word(c, u, 35, 5 << 4)
+        for v in range(8):
+            if v < 2:
+                self.set_tables(c, u, ones if not v else decoding[:10] + [0xFFFF] + decoding[11:])
+            self.cfg_word(c, u, 37, v)
+            for number in numbers(v, 12):
+                self.apply(c, u, number, not v)
+                check(self.status(c, u, "STAT") >> 12, 0 if number == taken(12, v) else 15, "rx_cut", v, number)
+
+        # crc_bit: 16 steps of the CRC, one at each tx_end of a word. Element 0 is tx_end and drives crc_valid.
+        self.unit(c, u, "CTRL", isa.CTRL_FABEN)
+        poly = 0x04C11DB7
+        for address, value in (("DIV", 4), ("POLYL", poly & 0xFFFF), ("POLYH", poly >> 16), ("SEEDL", 0),
+                               ("SEEDH", 0)):
+            self.unit(c, u, address, value)
+        of_ones = crc_bits(0, poly, [1] * 16) & 0xFFFF
+        self.cfg_word(c, u, 35, 0)                        # no tx_stall, no restart
+        self.cfg_word(c, u, 37, 0)
+        for v in range(8):
+            if v < 2:
+                self.set_tables(c, u, decoding if v else ones)
+                self.cfg_word(c, u, 0, data["tx_end"][0])
+                self.cfg_word(c, u, 1, data["tx_end"][1])
+            self.cfg_word(c, u, 36, v << 8 | 1 << 12)
+            for number in numbers(v, 10):
+                self.apply(c, u, number, not v)
+                self.unit(c, u, "CRCL", 0)
+                self.unit(c, u, "CTRL", send)
+                self.unit(c, u, "TXD", 0)
+                check(self.status(c, u, "CRCL"), of_ones if number == taken(10, v) else 0, "crc_bit", v, number)
+                self.unit(c, u, "CTRL", isa.CTRL_FABEN)
 
     # -- 12: groups ------------------------------------------------------------------
     def groups(self):

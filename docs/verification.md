@@ -106,7 +106,7 @@ All of them are corrected, and today it is 335 of 364. In the other 29 the recor
 frames per second than the host can fetch, and the others needed a host that answers at once. The model now takes the same time as the pins, and one test measures it.
 
 **The first hour with a real chip.** The [self-test](../sw/demo_board) for the demo board runs here first: on the model and on the RTL, with one and with two clusters, and under MicroPython. To know that it would find
-a fault, eight are planted between it and the chip, such as two crossed address lines, a thread that never runs or one wrong bit in an eFPGA. Each one fails the stages that it should, and no other.
+a fault, eight are planted between it and the chip, such as two crossed address lines, a thread that never runs or one wrong bit in an eFPGA. Each one fails the stages that it should, and no other. In the eFPGA it goes bit by bit: each of the 609 configuration bits stuck at 0 or at 1 is noticed.
 
 ## 7. What is not checked
 

@@ -1,10 +1,11 @@
 """The eFPGA of section 10 of docs/spec.md, and the configurations that the self-test loads into it.
 
 Everything here comes from the text of the specification. The model runs one good machine and one machine for each
-configuration bit with that bit inverted, all at once: bit m of every signal is the signal of machine m. So the
-choice of configurations and of inputs can ask which wrong bits each of them would show.
+configuration bit stuck at 0 and at 1, all at once: bit m of every signal is the signal of machine m. So the choice of
+configurations and of inputs can ask which stuck bits each of them would show.
 """
 import random
+from itertools import permutations, product
 
 N_CFG = 39
 N_STEP_LIMIT = 40                   # clocks to wait for the flip-flops and the counter to rest
@@ -55,18 +56,17 @@ def config_bits():
 
 BITS = config_bits()
 assert len(BITS) == 609
+STUCK = [(w, b, value) for w, b in BITS for value in (0, 1)]
 
 
 class Machines:
-    """The good configuration (machine 0) and one machine per wrong bit, unless single is set."""
+    """The good configuration (machine 0) and one machine per stuck bit."""
 
-    def __init__(self, words, single=False):
-        n = 1 if single else 1 + len(BITS)
-        self.all = (1 << n) - 1
+    def __init__(self, words):
+        self.all = (1 << 1 + len(STUCK)) - 1
         c = [[self.all if words[w] >> b & 1 else 0 for b in range(16)] for w in range(N_CFG)]
-        if not single:
-            for m, (w, b) in enumerate(BITS, 1):
-                c[w][b] ^= 1 << m
+        for m, (w, b, value) in enumerate(STUCK, 1):
+            c[w][b] = c[w][b] | 1 << m if value else c[w][b] & ~(1 << m)
         self.c = c
         self.table = [c[2 * e] for e in range(16)]
         self.select = [[self._decode(c[2 * e + 1][4 * i:4 * i + 4]) for i in range(4)] for e in range(16)]
@@ -196,7 +196,7 @@ class Test:
         self.words, self.static, self.episodes, self.observe = words, static, episodes, observe
 
     def run(self):
-        """Per episode: (expected observed bits of each step, mask of the wrong bits that it shows), or None if the
+        """Per episode: (expected observed bits of each step, mask of the stuck bits that it shows), or None if the
         good machine does not come to rest."""
         machines = Machines(self.words)
         results = []
@@ -318,11 +318,73 @@ def directed():
         tables[e] = sum(1 << a for a in range(16) if a >> i & 1)
     words = pack(tables, selects, comb, 0, [1, 1] + [0] * 11, limit=2, sat=1, clrcnt=1, controls=(5, 1, 0))
     tests.append(Test(words, static, [[(0, 0), (2, 0), (0, 0), (1, 0), (0, 0), (3, 0)]]))
+    # One count for each rising edge of pin 1: element 0 is pin 1 and not yet pin_q[1]. So a counter that neither
+    # saturates nor needs count to be cleared rests between two steps.
+    selects = [list(row) for row in selects]
+    found = next((i, j, v, w) for i, j in permutations(range(4), 2) for v in range(16) for w in range(16)
+                 if SOURCES[0][i][v] == 1 and SOURCES[0][j][w] == 18)
+    i, j, selects[0][found[0]], selects[0][found[1]] = found
+    tables[0] = sum(1 << a for a in range(16) if a >> i & 1 and not a >> j & 1)
+    words = pack(tables, selects, comb, 0, [1, 1] + [0] * 11, limit=2, controls=(5, 1, 0))
+    tests.append(Test(words, static, [[(0, 0)] + [(2, 0), (0, 0)] * 4 + [(1, 0), (0, 0), (2, 0), (0, 0), (2, 0),
+                                                                        (0, 0), (1, 0), (0, 0)]]))
     return tests
 
 
+DECODED = (13, 1, 2, 3)             # what a decoder reads, as bits 0 to 3 of a number: tag[0] and pins 1 to 3
+PARITY = 0x6996                     # truth table of the parity of the four inputs
+
+
+def decoders():
+    """What the self-test writes by hand. "cfg": element e is 1 when tag[0] and pins 1 to 3 read e (no element can
+    read all four pins). "lines": words 34 that together take all 16 elements to a line. "tx_end": words 0 and 1
+    of an element 0 that follows tx_end."""
+    selects, tables = [[0] * 4 for _ in range(16)], [0] * 16
+    for e in range(16):
+        for inputs in permutations(range(4)):
+            found = [[v for v in range(16) if SOURCES[e][i][v] == source] for i, source in zip(inputs, DECODED)]
+            if all(found):
+                for i, values in zip(inputs, found):
+                    selects[e][i] = values[0]
+                tables[e] = 1 << sum((e >> k & 1) << i for k, i in enumerate(inputs))
+                break
+        else:
+            raise ValueError("element %d cannot read the four signals" % e)
+    lines, left = [], set(range(16))
+    while left:
+        best = max(product(range(1, 8), repeat=4),
+                   key=lambda values: len({output_elements(j)[v - 1] for j, v in enumerate(values)} & left))
+        left -= {output_elements(j)[v - 1] for j, v in enumerate(best)}
+        lines.append(sum(v << 4 * j for j, v in enumerate(best)))
+    i, v = next((i, v) for i in range(4) for v in range(16) if SOURCES[0][i][v] == 5)
+    cfg = pack(tables, selects, 0xFFFF, 0, [0] * 13)
+    return {"cfg": cfg, "lines": lines, "tx_end": [sum(1 << a for a in range(16) if a >> i & 1), v << 4 * i]}
+
+
+def shown_by_hand(data):
+    """Stuck bits that selftest.py shows without the chosen configurations: truth_tables() here, as it does it, and
+    every bit of the output selectors in selectors()."""
+    shown = 0
+    for table, comb, ce, numbers in ((PARITY, 0xFFFF, 0, range(16)), (PARITY ^ 0xFFFF, 0xFFFF, 0, range(16)),
+                                     (PARITY ^ 0xFFFF, 0, 0, (0,)), (0xFFFF, 0xFFFF, 0xFFFF, (15,)),
+                                     (0xFFFF, 0, 0xFFFF, (15,))):
+        for word in data["lines"]:
+            words = list(data["cfg"])
+            words[0:32:2] = [table] * 16
+            words[32:35] = comb, ce, word
+            static = {"txbit": 0, "crc_msb": 0, "hunt": 0, "last": 0}
+            for result in Test(words, static, [[(x & 14, x & 1)] for x in numbers]).run():
+                shown |= result[1]
+    fields = [output_field(j) for j in range(13)]
+    selector_bits = {(word, low + b) for word, low, width in fields for b in range(width)}
+    for m, (word, bit, _) in enumerate(STUCK):
+        if (word, bit) in selector_bits:
+            shown |= 1 << m
+    return shown
+
+
 def choose(rng, candidates, most, covered):
-    """Greedy: the candidates, and of each the episodes, that show the most wrong bits not yet shown."""
+    """Greedy: the candidates, and of each the episodes, that show the most stuck bits not yet shown."""
     pool = []
     for test in directed() + [random_test(rng) for _ in range(candidates)]:
         results = test.run()

@@ -37,16 +37,13 @@ def program(path):
     return entry
 
 
-def efpga_tests():
-    """(random tests with their expected lines, fixed tests by name, mask of the wrong bits that they show)."""
-    covered = 0
+def efpga_tests(decoders):
+    """(random tests with their expected lines, fixed tests by name, mask of the stuck bits that the self-test
+    shows)."""
+    covered = efpga.shown_by_hand(decoders)
     fixed = {
-        "stall": {6: 0},                # tx_stall
-        "restart": {7: 0},
         "events": {8: 0, 9: 1},         # ev0 ev1
         "receive": {4: 0, 5: 1, 12: 2},  # rx_bit rx_valid rx_cut
-        "delayed": {4: "q0", 5: 1},
-        "delayed1": {4: "q1", 5: 0},
     }
     configs = {}
     for name, wanted in fixed.items():
@@ -80,17 +77,20 @@ def main():
     assert programs["paths"]["targets"][0][1][1] == stub[1]
     del programs["stub"]
     loop = compile_file(HERE / "programs" / "loop.v", prove=True).words
-    chosen, configs, covered = efpga_tests()
+    decoders = efpga.decoders()
+    chosen, configs, covered = efpga_tests(decoders)
     result = {"programs": programs, "loop": list(loop), "efpga": [packed(t, e) for t, e in chosen],
-              "outputs": configs}
+              "outputs": configs, "decoders": decoders}
     text = json.dumps(result, separators=(",", ":"), sort_keys=True)
     (HERE / "programs.json").write_text(text + "\n")
-    missed = [bit for m, bit in enumerate(efpga.BITS) if not covered >> m & 1]
+    missed = [fault for m, fault in enumerate(efpga.STUCK) if not covered >> m & 1]
     print("programs.json: %d bytes, %d programs" % (len(text), len(programs)))
-    print("eFPGA: %d random configurations, %d steps each cluster unit; a wrong value of %d of %d configuration "
-          "bits changes what the self-test reads" % (len(chosen), sum(len(x["steps"]) for x in result["efpga"]),
-                                                     len(efpga.BITS) - len(missed), len(efpga.BITS)))
-    print("not shown (word.bit):", " ".join("%d.%d" % bit for bit in missed))
+    print("eFPGA: %d random configurations, %d steps each cluster unit; %d of %d stuck bits change what the self-test "
+          "reads, by the model of efpga.py (tests/cover.py measures it)" %
+          (len(chosen), sum(len(x["steps"]) for x in result["efpga"]), len(efpga.STUCK) - len(missed),
+           len(efpga.STUCK)))
+    for fault in missed:
+        print("not shown: bit %d.%d stuck at %d" % fault)
 
 
 if __name__ == "__main__":

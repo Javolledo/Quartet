@@ -31,6 +31,8 @@ jobs:
         run: python verif/recovery/recovery.py && python verif/recovery/recovery.py --broken
       - name: RTL against the model, one minute
         run: verif/lockstep/run.sh 1
+      - name: The self-test notices every planted error of the eFPGA
+        run: .venv/bin/python -B sw/demo_board/tests/cover.py -j 4
 
   protocols:
     name: Protocols
