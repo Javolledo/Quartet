@@ -37,9 +37,9 @@ def _build_board(div=4, defines=None, noisy=False):
 
 
 def _enables(chip):
-    # SWDIO is on wire 1 (uio1): chip drives as device 0, Target drives as device 1.
+    """Who drives SWDIO: (the chip, the target). In `used` bits 0 to 3 are the devices of the test, and the others the pins of the chip."""
     io = chip.wire(PINS["swdio"])
-    return lambda: (int(io.used.value) & 1, (int(io.used.value) >> 1) & 1)
+    return lambda: (int(int(io.used.value) >> 4 != 0), int(int(io.used.value) & 15 != 0))
 
 
 @cocotb.test()
@@ -390,13 +390,14 @@ async def test_restart(dut):
     board, src = _build_board(div=16)
     async with Chip(dut, PIN_MAP) as chip:
         await _with_target(chip, board, src, check=False)
-        both = []
+        both, seen = [], set()
 
         async def watch():
-            used = chip.wire("uio1").used
+            used, drivers = chip.wire("uio1").used, _enables(chip)
             while True:
                 await ValueChange(used)
-                if int(used.value) & 3 == 3:
+                seen.add(drivers())
+                if drivers() == (1, 1):
                     both.append(get_sim_time("ns"))
 
         chip.spawn(watch())
@@ -421,6 +422,7 @@ async def test_restart(dut):
                     assert await chip.host(transfer), "a transfer before connect()"
         await chip.host(connect)
         assert cuts > 3
+        assert {(1, 0), (0, 1)} <= seen, "the test does not see who drives SWDIO"
         assert not both, f"chip and target drive SWDIO at {both[:5]} ns"
 
 
