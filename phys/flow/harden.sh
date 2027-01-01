@@ -124,5 +124,9 @@ if [ $status = 0 ] && [ "${PRECHECK:-1}" = 1 ]; then
   stamp prechecked
 fi
 echo "$pre" > precheck_status.txt
+# Configuration latches: the STA of the flow does not time them
+if ls runs/wokwi/*-openroad-rcx/nom/*.spef > /dev/null 2>&1; then
+  "$FLOW/latch_check.sh" "$RUN" > latch.txt 2>&1 || status=1
+fi
 python "$FLOW/summary.py" "$RUN" --json "$RUN/summary.json" | tee "$RUN/summary.txt"
 exit $status

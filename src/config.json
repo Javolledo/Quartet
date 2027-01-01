@@ -13,18 +13,30 @@
   "SYNTH_STRATEGY": "AREA 0",
 
   "PL_TARGET_DENSITY_PCT": 60,
+  "//": "Less wire in the only horizontal layer: 9 % less with these two",
+  "PL_TIMING_DRIVEN": 1,
+  "MAX_FANOUT_CONSTRAINT": 20,
+  "//": "Tracks that the global router keeps free. With the default, 0.3, it makes detours of up to 1 mm and timing is lost",
+  "GRT_ADJUSTMENT": 0.15,
   "//": "No cells between two memories: their nets can only leave across a memory, on Metal3 that its LEF blocks,",
   "//": "and detailed routing never ends",
   "FP_OBSTRUCTIONS": [[239.5, 3.0, 274.0, 341.0], [1442.0, 3.0, 1476.5, 341.0]],
-  "//": "Wires as extracted after routing: 0.184 fF/um, x1.23 for detours. The LEF has half (no coupling), and timing repair",
+  "//": "No signals across a memory: timing repair after global routing sent 12 nets there and 405 shorts stayed",
+  "ROUTING_OBSTRUCTIONS": [
+    ["Metal2", 5.36, 5.78, 238.16, 328.00], ["Metal3", 5.36, 5.78, 238.16, 328.00], ["Metal4", 5.36, 5.78, 238.16, 328.00],
+    ["Metal2", 275.12, 5.78, 507.92, 328.00], ["Metal3", 275.12, 5.78, 507.92, 328.00], ["Metal4", 275.12, 5.78, 507.92, 328.00],
+    ["Metal2", 1208.04, 5.78, 1440.84, 328.00], ["Metal3", 1208.04, 5.78, 1440.84, 328.00], ["Metal4", 1208.04, 5.78, 1440.84, 328.00],
+    ["Metal2", 1477.80, 5.78, 1710.60, 328.00], ["Metal3", 1477.80, 5.78, 1710.60, 328.00], ["Metal4", 1477.80, 5.78, 1710.60, 328.00]
+  ],
+  "//": "Wires as extracted after routing: 0.184 fF/um, plus some detour. The LEF has half (no coupling), and timing repair",
   "//": "saw +0.9 ns in the slow corner where the routed chip had -4.5 ns. Units: kOhm and pF per um",
   "LAYERS_RC": {"*": {
-    "Metal2": {"res": 0.000515, "cap": 0.000226},
-    "Metal3": {"res": 0.000515, "cap": 0.000226},
-    "Metal4": {"res": 0.000515, "cap": 0.000226}
+    "Metal2": {"res": 0.000515, "cap": 0.0002},
+    "Metal3": {"res": 0.000515, "cap": 0.0002},
+    "Metal4": {"res": 0.000515, "cap": 0.0002}
   }},
-  "PL_RESIZER_SETUP_SLACK_MARGIN": 0.5,
-  "GRT_RESIZER_SETUP_SLACK_MARGIN": 0.4,
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 1.0,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 0.2,
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.2,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.17,
 
@@ -39,8 +51,8 @@
   "DESIGN_REPAIR_MAX_CAP_PCT": 20,
   "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 20,
   "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 30,
-  "//": "Repair again after global routing: hold buffers come after the first repair, and some are too weak for the SRAM pins",
-  "RUN_POST_GRT_DESIGN_REPAIR": 1,
+  "//": "After global routing only timing repair: with more cells there, two clusters do not route",
+  "RUN_POST_GRT_DESIGN_REPAIR": 0,
   "RUN_POST_GRT_RESIZER_TIMING": 1,
 
   "RUN_LINTER": 1,

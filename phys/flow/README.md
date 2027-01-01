@@ -49,10 +49,9 @@ Complete hashes: `setup.sh`.
 
 ## State
 
-Setup in the slow corner after routing, 60 MHz: one cluster +2.27 ns and everything else passes;
-two clusters not proven yet.
-Two settings decide it, both in `src/config.json`: `LAYERS_RC` (the LEF has half the real wire
-capacitance) and `FP_OBSTRUCTIONS` (cells between memories cannot be routed).
+Setup in the slow corner after routing, 60 MHz: one cluster +2.27 ns; two clusters +0.97 ns, but -0.13 ns
+through configuration latches. What decides, in `src/config.json`: `LAYERS_RC`, `GRT_ADJUSTMENT`,
+`PL_TIMING_DRIVEN`, and no cells or signals between or over the memories.
 
 ## Waived or not run
 
