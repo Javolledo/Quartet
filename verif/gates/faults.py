@@ -4,7 +4,7 @@ clock  the slow corner at twice the frequency (every number of its SDF doubled, 
        corner: there these programs do work at twice the frequency
 hold   typical corner: in the SDF, the clock of one bit of the receive shift register 2 ns late: it takes what its neighbour
        already has, one clock early
-cell   typical corner: in the netlist, the NAND nearest to that bit made a NOR
+cell   typical corner: in the netlist, the gate that drives the D of that bit changed for one with the same pins
 
 The same test without a fault has to pass first, in both corners."""
 import re
@@ -14,11 +14,12 @@ from argparse import ArgumentParser
 from common import OUT, ROOT, need, table
 import cases
 import gate
-from netgraph import OUTPUTS, Netlist
+from netgraph import Netlist
 
 # A bit that test/stress reads back: the first line unit receives what it sends.
 TARGET = r"g_cluster\[0\]\.u_cluster\.g_lu\[0\]\.u_lu\.rsh\[3\]$"
 LATE_NS = 2.0
+PARTNERS = [("nand2", "nor2"), ("nand3", "nor3"), ("and2", "or2"), ("o21ai", "a21oi"), ("xor2", "xnor2")]
 
 
 def target_of(netlist):
@@ -28,21 +29,15 @@ def target_of(netlist):
     return found[0]
 
 
-def nand_near(netlist, flop):
-    """The first two-input NAND found going back from D."""
-    nets, seen = [netlist.pin(flop, "D")], set()
-    while nets:
-        net = nets.pop(0)
-        name = netlist.driver.get(net)
-        if name is None or name in seen:
-            continue
-        seen.add(name)
-        kind, pins = netlist.cells[name]
-        if kind.endswith("_nand2_1"):
-            return name
-        if not re.search(r"_df|_dl[hl]|RM_IHPSG", kind):
-            nets += [n for pin, ns in pins.items() if pin not in OUTPUTS for n in ns]
-    raise SystemExit("no two-input NAND in front of the flip-flop")
+def gate_of_d(netlist, flop):
+    """(instance, cell, other cell) of the gate that drives D. The other cell has the same pins and another function."""
+    name = netlist.driver[netlist.pin(flop, "D")]
+    kind = netlist.cells[name][0]
+    for one, other in PARTNERS:
+        for a, b in ((one, other), (other, one)):
+            if f"_{a}_" in kind:
+                return name, kind, kind.replace(f"_{a}_", f"_{b}_")
+    raise SystemExit(f"{name} drives the flip-flop: no partner for {kind}")
 
 
 def late_clock(sdf, flop, ns):
@@ -60,14 +55,14 @@ def late_clock(sdf, flop, ns):
     return out
 
 
-def swapped(layout, cell):
-    """A netlist and an SDF where the instance is a NOR instead of a NAND. Same pins."""
+def swapped(layout, cell, kind, other):
+    """A netlist and an SDF where the instance is the other cell."""
     out = OUT / "gates/fault"
     out.mkdir(parents=True, exist_ok=True)
     name = re.escape(cell)
-    text, count = re.subn(rf"sg13cmos5l_nand2_1(\s+{name}\s)", r"sg13cmos5l_nor2_1\1", layout.netlist.read_text())
-    sdf, entries = re.subn(rf'\(CELLTYPE "sg13cmos5l_nand2_1"\)(\s+\(INSTANCE {name}\))',
-                           r'(CELLTYPE "sg13cmos5l_nor2_1")\1', layout.sdf("typ").read_text())
+    text, count = re.subn(rf"{kind}(\s+{name}\s)", rf"{other}\1", layout.netlist.read_text())
+    sdf, entries = re.subn(rf'\(CELLTYPE "{kind}"\)(\s+\(INSTANCE {name}\))',
+                           rf'(CELLTYPE "{other}")\1', layout.sdf("typ").read_text())
     if count != 1 or entries != 1:
         raise SystemExit(f"{cell}: {count} instances in the netlist and {entries} in the SDF")
     (out / layout.netlist.name).write_text(text)
@@ -86,7 +81,7 @@ def main():
     off = gate.sync_list(layout.netlist)
     build = gate.library(layout.netlist, layout.sdf("slow"))
     flop = target_of(netlist)
-    nand = nand_near(netlist, flop)
+    gate_cell, kind, other = gate_of_d(netlist, flop)
     expect, _ = cases.reference(build, layout, off)
     env = {"CHIP_HZ": str(cases.HZ), "EXPECT": expect}
     rows, missed = [], 0
@@ -99,8 +94,8 @@ def main():
         elif fault == "hold":
             sdf, what = late_clock(sdf, flop, LATE_NS), f"{flop}.CLK +{LATE_NS} ns"
         elif fault == "cell":
-            changed, sdf = swapped(layout, nand)
-            library, what = gate.library(changed, layout.sdf("slow"), name="fault"), f"{nand} nand2 -> nor2"
+            changed, sdf = swapped(layout, gate_cell, kind, other)
+            library, what = gate.library(changed, layout.sdf("slow"), name="fault"), f"{gate_cell} {kind.split('_')[-2]} -> {other.split('_')[-2]}"
         case = OUT / "gates/faults" / fault
         result = gate.run(library, case, ROOT / "test/stress", corner, layout, off, env=env, sdf=sdf)
         if fault == "none":                      # the other corner that a fault uses has to pass too
@@ -115,7 +110,7 @@ def main():
         missed += not ok
         rows.append((fault, what, corner, "fails" if failed else "passes", len(result.violations),
                      (reason[1][:60] if reason else "-"), "ok" if ok else "NOT AS EXPECTED"))
-    print(f"\nThe bit: {flop}, the NAND in front of it: {nand}")
+    print(f"\nThe bit: {flop}, the gate that drives it: {gate_cell}")
     table(("fault", "change", "corner", "test", "violations", "first failure", "verdict"), rows)
     return int(bool(missed))
 

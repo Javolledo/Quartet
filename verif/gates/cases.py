@@ -7,6 +7,7 @@ the chip at that period, with every time of the test (devices, host, serial rate
   python verif/gates/cases.py --layout DIR --full                 the examples also at their fastest and slowest rates
   python verif/gates/cases.py --layout DIR --case stress --corner slow --period 18
 """
+import hashlib
 import os
 import re
 import sys
@@ -38,8 +39,9 @@ def scaled(sdf, factor):
     """A copy of the SDF with every delay and limit multiplied by factor."""
     if abs(factor - 1) < 1e-9:
         return sdf
-    out = OUT / "gates/sdf" / f"{sdf.stem}-x{factor:.5f}.sdf"
-    if not out.is_file() or out.stat().st_mtime < sdf.stat().st_mtime:
+    source = hashlib.sha1(f"{sdf.resolve()} {sdf.stat().st_mtime_ns}".encode()).hexdigest()[:8]
+    out = OUT / "gates/sdf" / f"{sdf.stem}-{source}-x{factor:.5f}.sdf"
+    if not out.is_file():
         out.parent.mkdir(parents=True, exist_ok=True)
         text = re.sub(r"\((-?[\d.]+):(-?[\d.]+):(-?[\d.]+)\)",
                       lambda m: "(" + ":".join(f"{float(v) * factor:.3f}" for v in m.groups()) + ")", sdf.read_text())

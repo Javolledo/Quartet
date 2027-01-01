@@ -63,11 +63,15 @@ def library(netlist, sdf, name="routed", force=False):
     if not wrapper.is_file() or wrapper.read_text() != text:
         wrapper.write_text(text)
         force = True
+    stamp, now = build / "netlist.txt", f"{Path(netlist).resolve()} {Path(netlist).stat().st_mtime_ns}"
+    if not stamp.is_file() or stamp.read_text() != now:         # another netlist: compile everything again
+        force = True
     sources = [wrapper if source.stem == sram.MODULE else source for source in sources]
     wait_memory()
     get_runner("questa").build(sources=sources, hdl_toplevel="bench", build_dir=build, always=force,
                                defines={"HARDWARE": 1, "CHECK_X": 1}, build_args=VLOG,
                                log_file=build / "vlog.log")
+    stamp.write_text(now)
     return build
 
 
@@ -92,7 +96,8 @@ def prepare(case, build, off):
     lines = [f"{every} OFF"]
     if off is not None:
         on = "; ".join([f"{every} ON"] + [f"tcheck_set -quiet /bench/chip/{n} ALL OFF" for n in off])
-        lines += [f"when {{/bench/rst_n == 1'b1}} {{ {on} }}", f"when {{/bench/rst_n == 1'b0}} {{ {every} OFF }}"]
+        lines += [f"proc checks_on {{}} {{ {on} }}", "when {/bench/rst_n == 1'b1} { checks_on }",
+                  f"when {{/bench/rst_n == 1'b0}} {{ {every} OFF }}"]
     (case / "checks_off.do").write_text("\n".join(lines) + "\n")
 
 

@@ -20,7 +20,7 @@ def plain(name):
 
 
 class Delays:
-    def __init__(self, sdf_path, which):
+    def __init__(self, sdf_path, which, pick=max):
         self.cell, self.wire, self.setup = {}, {}, {}
         value = r"\((?:(-?[\d.]+):(-?[\d.]+):(-?[\d.]+))?\)"
         instance = None
@@ -32,14 +32,14 @@ class Delays:
                 elif line.startswith("(INTERCONNECT"):
                     source, target, rest = line[len("(INTERCONNECT "):].split(" ", 2)
                     values = [float(m[which]) for m in re.findall(value, rest) if m[0]]
-                    self.wire[plain(target)] = (plain(source), max(values, default=0.0))
+                    self.wire[plain(target)] = (plain(source), pick(values or [0.0]))
                 elif "IOPATH" in line:
                     found = re.search(r"\(IOPATH (\S+) (\S+) (.*)", line)
                     values = [float(m[which]) for m in re.findall(value, found[3]) if m[0]]
                     key = instance, plain(found[2])
                     source = plain(found[1])
                     paths = self.cell.setdefault(key, {})
-                    paths[source] = max(paths.get(source, 0.0), max(values, default=0.0))
+                    paths[source] = pick([pick(values or [0.0])] + ([paths[source]] if source in paths else []))
                 elif line.startswith("(SETUP "):
                     data = re.search(r"([A-Z_]+(?:\\?\[\d+\\?\])?)\)?\)? \((?:COND \w+ )?\(?(?:posedge )?[A-Z_]*CLK", line)
                     number = re.findall(value, line)[-1]
