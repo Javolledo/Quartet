@@ -1,8 +1,9 @@
-; Receives messages on a wire on which lengths are bits, in one of two ways (MODE):
+; Receives messages on a wire on which lengths are bits, in one of three ways (MODE):
 ; 0, the time between two edges is looked up in a table, one for the time low and one for the time high. What is not in
 ;    the table spoils the message. A table is a list of classes of two words, in the order of their lengths:
 ;    clocks from the end of the class before to the end of this one (0: no end), and what it means (see NUMBER).
 ; 1, a rising edge of LINE, and SAMPLE clocks later the level of DATA is the bit.
+; 2, the line unit takes the bits, with led.v: words of 16, and EV0 when the message is over.
 ; Messages go to a ring of slots: in the first word the number of bits and two marks, then the bits, the first one in
 ; the highest place of its word. The last word, if not full, has its bits in the low places.
 .pin   LINE, uio1
@@ -25,12 +26,13 @@
 .equ LINK, 15
 .equ LINK2, 16
 .equ SAVE, 17
+.equ UNIT, 0x0F86        ; mode 2: CTRL with FABEN, RXEN, MSB and words of 16 bits
 ; what a class means: this many bits, all of them equal to bit 15
 .equ NUMBER, 15
 .equ SPOILT, 0x10       ; the message is not good
 .equ OVER, 0x20         ; the message ends here
 .equ SPOILT_HIGH, 0x80  ; marks in the first word of a slot, its high byte
-.equ CUT_HIGH, 0x40     ; longer than the slot. Mode 0: it goes on in the next one. Mode 1: the rest is lost
+.equ CUT_HIGH, 0x40     ; longer than the slot. Mode 0: it goes on in the next one. Else the rest is lost
 
 ; r0 places left in r7, r1 where r7 goes, r4 words left in the slot, r7 bits
         ldi r0, 16
@@ -40,8 +42,9 @@
         st r6, [MARKS]
         call give               ; nothing yet: only makes the slot ready
         ld r6, [MODE]
-        or r6, r6
-        bnz sample
+        cmpi r6, 1
+        bz sample
+        bnn words               ; 2
         tstp LINE, 1            ; the time before the first edge means nothing
         bnz is_high
         jmp is_low
@@ -149,6 +152,40 @@ quiet:  waitt r3
         djnz r5, next
         call give
         jmp sample
+
+; -- mode 2: r2 bits of the word minus one, r6 flags -------------------------------------------------------------------
+words:  ldi r6, 0
+        st r6, LU.CTRL
+        li r6, UNIT
+        st r6, LU.CTRL
+        teste LU.RXF|LU.EV0, get        ; of before
+word:   waite LU.RXF|LU.EV0, get
+        mov r6, r7
+        ldi r7, 0
+        tsti r6, 2              ; RXF
+        bz silent
+        ld r2, LU.STAT
+        ld r7, LU.RXD
+        swap r2, r2
+        ror4 r2, r2
+        andi r2, 15
+        cmpi r2, 15
+        bnz part
+        st r7, [r1]
+        addi r1, 1
+        djnz r4, silent
+        ldi r4, 1               ; full, as in mode 1
+        addi r1, -1
+        ldi r7, 0
+        ldih r7, CUT_HIGH
+        st r7, [MARKS]
+        jmp silent
+part:   ldi r0, 15
+        sub r0, r2
+silent: tsti r6, 4              ; EV0
+        bz word
+        call give
+        jmp word
 
 ; -- gives what there is to the host, and makes the next slot ready. Changes r3, r5, r6 ------------------------------
 give:   st r5, [LINK2]

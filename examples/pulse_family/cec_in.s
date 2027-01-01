@@ -7,7 +7,9 @@
 .equ SHORTEST, 2        ; an eighth of the shortest start: 3.45 ms low
 .equ WIDTH, 3           ; from there to the longest one, 3.99 ms: 3.9 and a slow rise
 .equ SAMPLE, 4          ; half of 1.05 ms, where a bit is read. An acknowledge bit is low for three times this
-.equ LIMIT, 5           ; a quarter of 1.7 ms, the longest time from there to the next bit
+.equ LIMIT, 5           ; a quarter of 1.75 ms, the longest time from there to the next bit
+.equ TO_NEXT, 6         ; a start: from 3.99 ms to 4.25, the first moment for the next edge, and
+.equ NEXT_WIDTH, 7      ; from there to the last one, 4.75 ms: 4.3 to 4.7 and slow edges
 .equ RING_HALF, 0x80
 .equ FIRST_HIGH, 0x80
 .equ TAKEN_HIGH, 0x40
@@ -16,7 +18,7 @@
         ld r4, [HEAD]
 start:  waitp LINE, 1
         waitp LINE, 0
-        ld r6, [SHORTEST]
+begin:  ld r6, [SHORTEST]
         sync r6
         ldi r1, 8
 early:  waitp LINE, 1, to
@@ -27,12 +29,26 @@ early:  waitp LINE, 1, to
         sync r6
         waitp LINE, 1, to
         bz start
+        waitp LINE, 0, to
+        bnz begin               ; too early: perhaps another start
+        ld r6, [TO_NEXT]
+        waitt r6
+        waitp LINE, 0, to
+        bnz begin
+        ld r6, [NEXT_WIDTH]
+        waitt r6
+        waitp LINE, 0, to
+        bz start                ; too late
         ldi r2, 0
         ldih r2, FIRST_HIGH
+        ldi r1, 9
+        ldi r3, 0
+        call found
+        jmp read
 byte:   ldi r1, 9
         ldi r3, 0
 bit:    call fall
-        waitt r6
+read:   waitt r6
         waitt r6
         add r3, r3
         tstp LINE, 1

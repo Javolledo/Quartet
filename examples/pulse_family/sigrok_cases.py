@@ -132,8 +132,8 @@ CASES = {entry.name: entry for entry in [
          "start:command:address:extended:warning", sony_events(SONY[:1] + SONY), 7, 100, 700),
     case("rc6_remote", "rc6_remote", {"ir": 0}, 10_000, "ir_rc6:ir=ir", "sync:startbit:field:togglebit:address:command",
          rc6_events([*RC6, RC6[0]]), 20, 100, 440),
-    leds("led_strip_rgb", "led_strip/kind=rgb", "din", 0, [samples.LEDS, samples.LEDS[:1]], "GRB", 17),
-    leds("led_strip_rgbw", "led_strip/kind=rgbw", "din", 0, [samples.LEDS_W, samples.LEDS_W[:1]], "GRBW", 17),
+    leds("led_strip_rgb", "led_strip/kind=ws2812b_v5", "din", 0, [samples.LEDS, samples.LEDS[:1]], "GRB", 17),
+    leds("led_strip_rgbw", "led_strip/kind=sk6812", "din", 0, [samples.LEDS_W, samples.LEDS_W[:1]], "GRBW", 17),
     cec("cec_initiator", "cec_initiator",
         [(d, True) for d in samples.CEC_SENT] + [(b"\x40\x83", False), (b"\x45", False)], 9),
     cec("cec_follower", "cec_follower/off=-0.15",
@@ -142,9 +142,10 @@ CASES = {entry.name: entry for entry in [
     case("caliper", "caliper", {"clk": 0, "data": 1}, 1_000, "caliper:clk=clk:data=data", "measurement:warning",
          caliper_events(samples.READINGS[:3]), 9, 50, 50),
     case("climate_sensor", "climate_sensor/silent=False", {"sda": 0}, 1_000, "am230x:sda=sda",
-         "start:response:byte:humidity:temperature:checksum", climate_events(samples.CLIMATES), 30, 10, 10),
+         "start:response:byte:humidity:temperature:checksum",
+         climate_events(samples.CLIMATES + 2 * samples.CLIMATES[-1:]), 30, 10, 10),
     case("climate_controller", "climate_controller/spoilt=False", {"sda": 0}, 1_000, "am230x:sda=sda",
-         "start:response:byte:humidity:temperature:checksum", climate_events(samples.CLIMATES), 30, 10, 10),
+         "start:response:byte:humidity:temperature:checksum", climate_events(4 * samples.CLIMATES), 30, 10, 10),
 ]}
 
 

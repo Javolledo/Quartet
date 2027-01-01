@@ -119,13 +119,19 @@ async def sony_receiver(dut):
         for number, key in enumerate(samples.SIRC_KEYS):
             wave = samples.sirc(*key) + [(1, 5_000)]
             await bench.play("uio1", wave, ppm=(-1) ** number * 50_000, jitter_ns=50_000)
+        # the ends: a remote off by 5 %, and a receiver that makes light 5 periods of 40 kHz longer or shorter
+        for number, key in enumerate(2 * samples.SIRC_KEYS[1:]):
+            wave = samples.through_receiver(samples.sirc(*key), (125, -125)[number // 2])
+            await bench.play("uio1", wave + [(1, 5_000)], ppm=(-1) ** number * 50_000)
+        early = await bench.run(lambda receiver: receiver.read())                   # the ring has room for 7
         await bench.play("uio1", [(0, 300), (1, 9_000)])                            # a flash of light
         wave = samples.sirc(*samples.SIRC_KEYS[0])
         await bench.play("uio1", wave[:9] + [(1, 9_000)])                           # cut off
         await bench.play("uio1", wave[:6] + [(0, 900)] + wave[7:] + [(1, 9_000)])   # neither a 0 nor a 1
         await bench.play("uio1", wave + [(1, 5_000)])
         keys, bad = await bench.run(lambda receiver: (receiver.read(), receiver.bad))
-        assert keys == [*samples.SIRC_KEYS, samples.SIRC_KEYS[0]] and bad == 3, (keys, bad)
+        want = [*samples.SIRC_KEYS, *2 * samples.SIRC_KEYS[1:], samples.SIRC_KEYS[0]]
+        assert early + keys == want and bad == 3, (early, keys, bad)
         await bench.end()
 
 
@@ -169,13 +175,17 @@ async def rc6_receiver(dut):
         await bench.load(lambda link: lib.Rc6Receiver(link, port))
         for number, key in enumerate(samples.RC6_KEYS):
             await bench.play("uio1", samples.rc6(*key) + [(1, 2_700)], ppm=(-1) ** number * 30_000, jitter_ns=30_000)
+        for number, key in enumerate(2 * samples.RC6_KEYS[1:]):                     # as in sony_receiver, at 36 kHz
+            wave = samples.through_receiver(samples.rc6(*key), (139, -139)[number // 2])
+            await bench.play("uio1", wave + [(1, 2_700)], ppm=(-1) ** number * 30_000)
+        early = await bench.run(lambda receiver: receiver.read())
         wave = samples.rc6(*samples.RC6_KEYS[0])
         await bench.play("uio1", wave[:-4] + [(1, 5_000)])                          # cut off
         await bench.play("uio1", wave[:3] + [(1, 660)] + wave[4:] + [(1, 5_000)])   # an edge that no code has
         await bench.play("uio1", wave + [(1, 2_700)])
         keys, bad = await bench.run(lambda receiver: (receiver.read(), receiver.bad))
-        want = [key[:4] for key in (*samples.RC6_KEYS, samples.RC6_KEYS[0])]
-        assert keys == want and bad == 2, (keys, bad)
+        want = [key[:4] for key in (*samples.RC6_KEYS, *2 * samples.RC6_KEYS[1:], samples.RC6_KEYS[0])]
+        assert early + keys == want and bad == 2, (early, keys, bad)
         await bench.end()
 
 
@@ -195,14 +205,18 @@ async def rc6_to_itself(dut):
 
 
 # -- LED strips ------------------------------------------------------------------------------------------------------
-LED_CASES = {"rgb": (lib.WS2812, samples.LEDS, (0.4, 0.8, 1.3)),
-             "rgbw": (lib.SK6812, samples.LEDS_W, (0.3, 0.667, 1.267))}
+LED_KINDS = {name: getattr(lib, name.upper()) for name in samples.LED_PARTS}
+
+
+def led_pictures(name):
+    return samples.LEDS_W if name == "sk6812" else samples.LEDS
 
 
 @cocotb.test()
-@cocotb.parametrize(kind=["rgb", "rgbw"])
+@cocotb.parametrize(kind=[*LED_KINDS])
 async def led_strip(dut, kind):
-    kind, colours, times = LED_CASES[kind]
+    """Every level inside of what the data sheet of the part allows, and the pause longer than its reset."""
+    (high0, low0, high1, low1, reset), colours, kind = samples.LED_PARTS[kind], led_pictures(kind), LED_KINDS[kind]
     async with chip_for(dut) as chip:
         bench = Bench(chip, "uio0", idle=0)
         port = lib.add_led_strip(bench.board, kind=kind)
@@ -211,44 +225,56 @@ async def led_strip(dut, kind):
         for picture in pictures:
             await bench.run(lambda strip: strip.show(picture))
         await bench.run(lambda strip: strip.wait())
-        seen = bench.check("uio0", [samples.ws281x(picture, kind.order, *times) for picture in pictures], 0.02)
-        pause = max(us for level, us in seen[1:] if level == 0)
-        assert pause >= kind.reset, pause
+        seen = bench.check("uio0", [samples.ws281x(picture, kind.order, *kind.zero, *kind.one) for picture in pictures],
+                           0.02)
+        for (level, high), (_, low) in zip(seen[1:-1:2], seen[2:-1:2]):
+            assert level == 1 and any(a <= high <= b and (c <= low <= d or low > reset)
+                                      for (a, b), (c, d) in ((high0, low0), (high1, low1))), (high, low)
+        assert sum(low > reset for level, low in seen[1:-1] if level == 0) == 1
         await bench.end()
 
 
 @cocotb.test()
-@cocotb.parametrize(kind=["rgb", "rgbw"], off=[-1, 0, 1])
-async def led_lamps(dut, kind, off):
-    """off: the high times at the end of what the chip takes, and the shortest period."""
-    kind, colours, _ = LED_CASES[kind]
-    highs = {"GRB": ((0.25, 0.65), (0.4, 0.8), (0.53, 0.95)), "GRBW": ((0.15, 0.48), (0.3, 0.65), (0.395, 0.75))}
-    high0, high1 = highs[kind.order][off + 1]
+@cocotb.parametrize(kind=[*LED_KINDS], end=[0, 1])
+async def led_lamps(dut, kind, end):
+    """Each part at the two ends of its table, and its shortest reset. A 0 of the SK6812 may last as long as a 1: there
+    the chip takes 0.433 us."""
+    (high0, low0, high1, low1, reset), colours, name = samples.LED_PARTS[kind], led_pictures(kind), kind
+    inside = (0.003, -0.003)[end]
+    zero, one = high0[end] + inside, high1[end] + inside
+    if name == "sk6812" and end:
+        zero = 0.43
+    kind = LED_KINDS[name]
     async with chip_for(dut) as chip:
         bench = Bench(chip, "uio1", idle=0)
         port = lib.add_led_lamps(bench.board, len(colours) - 1, kind=kind)
         await bench.load(lambda link: lib.LedLamps(link, port))
-        pictures = [colours[:-1], colours, colours[:2]]                     # the second one is for a longer strip
+        pictures = [colours[:-1], colours, colours[:2], colours[:1]]        # the second one is for a longer strip
         for picture in pictures:
-            await bench.play("uio1", samples.ws281x(picture, kind.order, high0, high1, 1.25) + [(0, 60)])
+            wave = samples.ws281x(picture, kind.order, zero, low0[end], one, low1[end])
+            await bench.play("uio1", wave[:-1] + [(0, reset + 1)])
+        # and a rest that is no reset of this part does not cut a picture in two: 0.8 of it
+        wave = samples.ws281x(colours[:2], kind.order, zero, low0[end], one, low1[end])
+        half = len(wave) // 2
+        await bench.play("uio1", wave[:half - 1] + [(0, 0.8 * reset)] + wave[half:] + [(0, reset)])
         found = await bench.run(lambda lamps: lamps.read())
-        assert found == [picture[:len(colours) - 1] for picture in pictures], found
+        assert found == [picture[:len(colours) - 1] for picture in [*pictures, colours[:2]]], found
         await bench.end()
 
 
 @cocotb.test(skip=RTL)
 async def led_strip_longest(dut):
     """128 lamps without a pause: each edge in its place while the words change."""
-    rng = random.Random(4)
+    rng, kind = random.Random(4), lib.WS2812B_V5
     colours = [tuple(rng.randrange(256) for _ in "RGB") for _ in range(128)]
     async with chip_for(dut) as chip:
         bench = Bench(chip, "uio0", idle=0)
         port = lib.add_led_strip(bench.board)
         await bench.load(lambda link: lib.LedStrip(link, port))
         await bench.run(lambda strip: (strip.show(colours), strip.wait()))
-        bench.check("uio0", [samples.ws281x(colours, "GRB", 0.4, 0.8, 1.3)], 0.5)
+        bench.check("uio0", [samples.ws281x(colours, "GRB", *kind.zero, *kind.one)], 0.5)
         highs = [t1 - t0 for (t0, level), (t1, _) in zip(bench.edges["uio0"], bench.edges["uio0"][1:]) if level]
-        assert all(min(abs(ns - 400), abs(ns - 800)) < 20 for ns in highs)
+        assert all(min(abs(ns - 300), abs(ns - 800)) < 20 for ns in highs)
         await bench.end()
 
 
@@ -285,7 +311,7 @@ async def door_panel(dut):
             for bit in bits:
                 await bench.play("uio1" if bit else "uio0", [(0, low_us), (1, period_us - low_us)])
             await delay(30_000_000)
-        for card, low_us, period_us in zip(samples.CARDS, (50, 20, 100), (2_000, 300, 20_000)):
+        for card, low_us, period_us in zip(samples.CARDS, (50, 20, 100), (2_000, 200, 20_100)):
             await pulses(samples.card_bits(*card), low_us, period_us)
         bits = samples.card_bits(*samples.CARDS[0])
         await pulses(bits[:-1], 50, 1_000)                                  # a bit is missing
@@ -342,6 +368,23 @@ async def rfid_reader(dut, coding, cycles):
         await bench.play("uio1", code([1] + other * 2 + [1], half) + [(0, 5_000)], ppm=-40_000, jitter_ns=40 * half)
         numbers = await bench.run(lambda reader: reader.read())
         assert numbers == [samples.TAGS[0]] * 2 + [samples.TAGS[1]] * 2, [hex(n) for n in numbers]
+        await bench.end()
+
+
+@cocotb.test(skip=RTL)
+@cocotb.parametrize(coding=["manchester", "biphase"], rest=[0, 1])
+async def rfid_reader_silence(dut, coding, rest):
+    """One number, and then the field goes off: the last half of its last bit may have the level of the silence."""
+    async with chip_for(dut) as chip:
+        bench = Bench(chip, "uio1", idle=rest)
+        port = lib.add_rfid_reader(bench.board, coding=coding, idle=rest)
+        await bench.load(lambda link: lib.RfidReader(link, port))
+        for number in samples.TAGS:
+            for first in ([1], [0]):                                        # the level where it ends, one and the other
+                wave = getattr(samples, coding)(first + samples.tag_bits(number), 256)
+                await bench.play("uio1", wave + [(rest, 5_000)])
+                numbers = await bench.run(lambda reader: reader.read())
+                assert numbers == [number], (first, [hex(n) for n in numbers])
         await bench.end()
 
 
@@ -466,6 +509,8 @@ async def climate_sensor(dut, silent):
             bits = [int(us > 50) for us in highs]
             want = [bit for byte in samples.climate_bytes(humidity, temperature) for bit in samples.bits_of(byte, 8)]
             assert bits == want, bits
+        for us in (799, 20_000):                # the ends of Tbe, 0.8 to 20 ms, with a controller that is 0.1 % fast
+            assert len(await ask(us)) == 85, us
         if silent:
             assert len(await ask(700)) == 1                             # too short for an order
         await bench.end()
@@ -486,7 +531,7 @@ async def climate_controller(dut, spoilt):
             await wire.falling()
             start = get_sim_time("ns")
             await wire.rising()
-            assert 1e6 <= get_sim_time("ns") - start <= 10e6
+            assert 0.8e6 <= get_sim_time("ns") - start <= 20e6
             await delay(wait * 1000)
             steps = [(0, 80), (1, 80)]
             for byte in data:
@@ -494,8 +539,10 @@ async def climate_controller(dut, spoilt):
                     steps += [(0, low), (1, one if bit else zero)]
             await bench.play("uio0", steps + [(0, low)], jitter_ns=1_000)
             wire.release()
+        # a bit: low, high of a 0 and of a 1. Then Tgo, which is 10 to 200 us (AM2302, table 7; AM2301: from 20)
         limits = [(50, 26, 70, 20), (48, 22, 68, 40), (55, 30, 75, 160)]
-        for climate, limit in zip(samples.CLIMATES, limits):
+        waits = [(*limits[n % 3][:3], go) for n, go in enumerate((10, 39, 41, 61, 63, 70, 89, 91, 200))]
+        for climate, limit in zip(4 * samples.CLIMATES, limits + waits):
             chip.spawn(sensor(samples.climate_bytes(*climate), *limit))
             got = await bench.run(lambda controller: controller.read())
             assert got == climate, (got, climate)
@@ -524,49 +571,66 @@ async def cec_bench(chip, address=4, rise_ns=100_000):
 
 
 class CecDevice:
-    """Another device of the line. Every time is the one of the standard plus `off` ms, within its tolerance."""
+    """Another device of the line. Every time is the one of the standard plus `off` ms, within its tolerance. Or
+    `times`, in ms: low and whole time of the start, low of a 0 and of a 1, whole time of a bit.
+    HDMI 1.4, CEC figures 3 and 4."""
+    SHORTEST = 3.5, 4.3, 1.3, 0.4, 2.05
+    LONGEST = 3.9, 4.7, 1.7, 0.8, 2.75
 
-    def __init__(self, bench, ppm=0, off=0.0):
+    def __init__(self, bench, ppm=0, off=0.0, times=None):
         self.bench, self.wire, self.base, self.off = bench, bench.wires["uio0"], Timebase(ppm=ppm), off
+        self.times = times or (3.7 + off, 4.5 + off, 1.5 + off, 0.6 + off, 2.4 + 1.5 * off)
 
-    async def _bit(self, low_ms, total_ms=2.4):
+    async def _pulse(self, low_ms, total_ms, sample_ms):
+        """Returns the level at sample_ms. Just before the end the line has to be free: nobody else may hold it."""
         self.wire.drive(0)
-        await self.base.wait((low_ms + self.off) * 1e6)
+        await self.base.wait(low_ms * 1e6)
         self.wire.release()
-        await self.base.wait((1.05 - low_ms - self.off) * 1e6 if low_ms < 1 else 1)
+        sample_ms = max(sample_ms, low_ms + 0.001)
+        await self.base.wait((sample_ms - low_ms) * 1e6)
         level = self.wire.read()
-        await self.base.wait((total_ms + 1.5 * self.off - max(1.05, low_ms + self.off)) * 1e6)
+        await self.base.wait((total_ms - 0.02 - sample_ms) * 1e6)
+        assert self.wire.read() == 1, "somebody else holds the line at the end of a bit"
+        await self.base.wait(0.02 * 1e6)
         return level
+
+    async def _bit(self, bit):
+        return await self._pulse(self.times[3 if bit else 2], self.times[4], 1.05)
+
+    async def _start(self):
+        await self._pulse(*self.times[:2], self.times[0] + 0.3)
 
     async def send(self, data):
         """Returns the levels of the acknowledge bits."""
-        self.wire.drive(0)
-        await self.base.wait(3.7e6 + self.off * 1e6)
-        self.wire.release()
-        await self.base.wait(0.8e6)
+        await self._start()
         levels = []
         for number, byte in enumerate(data, 1):
             for bit in samples.bits_of(byte, 8) + [int(number == len(data))]:
-                await self._bit(0.6 if bit else 1.5)
-            levels.append(await self._bit(0.6))
+                await self._bit(bit)
+            levels.append(await self._bit(1))
             if levels[-1] and data[0] & 15 != 15:
                 break                                                   # nobody takes it
         return levels
 
     async def listen(self, acknowledge=True, count=99):
-        """One message. Acknowledges `count` bytes of it."""
+        """One message, whose start and bits have to last what the standard says. Acknowledges `count` bytes of it."""
         await self.wire.falling()
+        began, data, last, shortest, longest = get_sim_time("ns"), [], 0, 4.3e6, 4.7e6
         await self.wire.rising()
-        data, last = [], 0
+        assert 3.5e6 <= get_sim_time("ns") - began <= 3.9e6
         while not last:
             bits = []
             for _ in range(9):
                 await self.wire.falling()
+                began, before = get_sim_time("ns"), began
+                assert shortest <= began - before <= longest, began - before
+                shortest, longest = 2.05e6, 2.75e6
                 await self.base.wait((1.05 + self.off) * 1e6)
                 bits.append(self.wire.read())
             data.append(int("".join(map(str, bits[:8])), 2))
             last = bits[8]
             await self.wire.falling()
+            began = get_sim_time("ns")
             if acknowledge and len(data) <= count:
                 await self.base.wait(0.3e6)
                 self.wire.drive(0)
@@ -594,6 +658,40 @@ async def cec_initiator(dut):
         await hears
         assert await bench.run(lambda cec: cec.send(5, b"", retries=1)) is False    # nobody has that address
         assert await bench.run(lambda cec: cec.read()) == []            # it does not read itself
+        await bench.end()
+
+
+@cocotb.test(skip=RTL)
+async def cec_line_error(dut):
+    """A follower reports an error, 3.6 ms low from 1.9 ms after the third bit began (CEC 7.4): the chip stops at once."""
+    async with chip_for(dut) as chip:
+        bench = await cec_bench(chip)
+        device = CecDevice(bench)
+        sent = chip.spawn(bench.run(lambda cec: cec.send(0, b"\x83", retries=0)))
+        for _ in range(4):
+            await device.wire.falling()
+        await delay(1_900_000)
+        before = len(bench.edges["uio0"])
+        device.wire.drive(0)
+        await delay(3_600_000)
+        device.wire.release()
+        assert await sent is False and len(bench.edges["uio0"]) <= before + 2, bench.edges["uio0"][before:]
+        await bench.end()
+
+
+@cocotb.test(skip=RTL)
+@cocotb.parametrize(end=["SHORTEST", "LONGEST"])
+async def cec_follower_ends(dut, end):
+    """Every time of the other device at one end of the standard: taken. Only the start beyond it: refused."""
+    async with chip_for(dut) as chip:
+        bench = await cec_bench(chip, rise_ns=10_000)
+        times, data = getattr(CecDevice, end), samples.CEC_HEARD[0]
+        low, total = {"SHORTEST": (3.3, 4.1), "LONGEST": (4.2, 4.9)}[end]
+        for start, levels in ((times[:2], [0, 0]), ((3.7, total), [1]), ((low, 4.5), [1]), (times[:2], [0, 0])):
+            assert await CecDevice(bench, times=(*start, *times[2:])).send(data) == levels, start
+            await delay(8_000_000)
+        got = await bench.run(lambda cec: cec.read())
+        assert got == [(0, 4, data[1:])] * 2, got
         await bench.end()
 
 
@@ -626,15 +724,15 @@ async def cec_follower_spoilt(dut):
             wire.release()
             await delay(800_000)
             for bit in [0] * 5 + [1] + [0] * 2 + [1]:                   # 0x04, the last one
-                await device._bit(0.6 if bit else 1.5)
-            assert await device._bit(0.6) == 1, low_ms
+                await device._bit(bit)
+            assert await device._bit(1) == 1, low_ms
             await delay(5_000_000)
         wire.drive(0)
         await delay(3_700_000)
         wire.release()
         await delay(800_000)
         for _ in range(4):
-            await device._bit(1.5)
+            await device._bit(0)
         await delay(5_000_000)
         assert await device.send(samples.CEC_HEARD[0]) == [0, 0]
         got = await bench.run(lambda cec: cec.read())
@@ -643,18 +741,20 @@ async def cec_follower_spoilt(dut):
 
 
 @cocotb.test(skip=RTL)
-async def cec_arbitration(dut):
-    """Two start in the same moment, and the other one has the lower address: the chip lets go, reads the message and
-    acknowledges it, and then sends its own."""
+@cocotb.parametrize(other=["even", "fast", "fastest"])
+async def cec_arbitration(dut, other):
+    """Two start in the same moment, and the other one has the lower address: the chip lets go before the next edge of
+    the other one (the device looks), reads the message and acknowledges it, and then sends its own."""
+    times = {"even": None, "fast": (3.7, 4.35, 1.35, 0.6, 2.09), "fastest": CecDevice.SHORTEST}[other]
     async with chip_for(dut) as chip:
         bench = await cec_bench(chip)
-        device, start = CecDevice(bench), len(bench.edges["uio0"])
+        device, start = CecDevice(bench, times=times), len(bench.edges["uio0"])
 
-        async def other():
+        async def rival():
             await bench.wires["uio0"].falling()
             levels = await device.send(samples.CEC_HEARD[0])
             return levels, await device.listen()
-        both = chip.spawn(other())
+        both = chip.spawn(rival())
         assert await bench.run(lambda cec: cec.send(0, b"\x8f")) is True
         levels, heard = await both
         assert set(levels) == {0} and bytes(heard) == b"\x40\x8f", (levels, heard, start)

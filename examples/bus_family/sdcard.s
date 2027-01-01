@@ -1,5 +1,5 @@
-; An SD card in SPI mode: CMD0, CMD8, CMD55 + ACMD41, CMD58, CMD16, CMD17 (read one block), CMD24 (write one block),
-; CMD59 (CRC on or off).
+; An SD card in SPI mode: CMD0, CMD8, CMD55 + ACMD41, CMD58, CMD13, CMD16, CMD17 (read one block), CMD24 (write one
+; block), CMD59 (CRC on or off).
 ; Line unit: shift.v of this folder, the one of the other devices. The thread works byte by byte: it queues the byte
 ; of the slot after the one on the wire, and then sleeps. The card of SPI mode answers 0xFF until it is ready, so one
 ; byte of 0xFF before the response (NCR = 1) is what the standard expects.
@@ -7,7 +7,10 @@
 ; A block is 257 words: 512 bytes, the first one high, and its CRC16 as it goes on the wire. The card does not compute
 ; the CRC of what it sends: the host stores it with the block. It checks the CRC of a block that it receives only after
 ; CMD59 has asked for it: in SPI mode the CRC is off at the start (SD physical layer 3.01, 7.2.2). A new block goes to a
-; third buffer, which takes the place of the old one only if it is accepted.
+; third buffer, which takes the place of the old one only if it is accepted. It does so before the host can read the
+; whole data response: an accepted block is stored whatever the host does with the select after it (7.2.4). The two busy
+; bytes are only there because hosts wait for them.
+; It is a card of high capacity. If the first ACMD41 after CMD0 has HCS = 0, the card never gets ready (4.2.3, 7.2.1).
 ; The CRC7 of the commands is not checked.
 ;
 ; r0 byte to queue, r1 byte received, r2 CRC16, r3 counter, r4 address, r5 and r6 return addresses, r7 scratch.
@@ -28,6 +31,8 @@
 .equ BLOCK, 18          ; place in TABLE of the block in use
 .equ HI, 19
 .equ CRC_ON, 20         ; 1 after CMD59 with 1. CMD0 puts it back to 0
+.equ A0, 21             ; first byte of the argument
+.equ ASKED, 22          ; 0 until the first ACMD41 after CMD0, then 1 + its HCS bit (0x40)
 .equ EV_SEL, 4          ; LU.EV0: the select rose
 .equ BYTE8, 0x17        ; TXC: 8 bits, the next one at each fall of the clock
 .equ BYTE4, 0x13        ; the same, 4 bits
@@ -35,6 +40,7 @@
         ldi   r3, 0
         st    r3, [APP]
         st    r3, [CRC_ON]
+        st    r3, [ASKED]
         ldi   r3, 1
         st    r3, [STATE]
 
@@ -54,6 +60,7 @@ idle:   ldi   r0, 0xFF
         st    r1, [CMD]
         jal   r5, xchg              ; argument
         mov   r3, r1
+        st    r1, [A0]
         jal   r5, xchg
         or    r3, r1
         jal   r5, xchg
@@ -76,6 +83,8 @@ idle:   ldi   r0, 0xFF
         bz    cmd58
         cmpi  r1, 59
         bz    cmd59
+        cmpi  r1, 13
+        bz    cmd13
         cmpi  r1, 16
         bz    r1_only
         cmpi  r1, 17
@@ -86,6 +95,15 @@ idle:   ldi   r0, 0xFF
         bnz   illegal
         cmpi  r4, 0
         bz    illegal               ; ACMD41 without CMD55
+        ld    r3, [ASKED]
+        cmpi  r3, 0
+        bnz   asked                 ; only the first one counts
+        ld    r3, [A0]
+        andi  r3, 0x40
+        addi  r3, 1
+        st    r3, [ASKED]
+asked:  tsti  r3, 0x40
+        bz    r1_only               ; the host does not know high capacity: idle until CMD0
         ld    r3, [LEFT]
         cmpi  r3, 0
         bz    ready
@@ -101,6 +119,11 @@ cmd0:   ldi   r0, 1
         st    r3, [LEFT]
         ldi   r3, 0
         st    r3, [CRC_ON]
+        st    r3, [ASKED]
+        jmp   r1_send
+cmd13:  ld    r0, [STATE]           ; R2: R1 and a byte of errors, of which this card has none
+        jal   r5, xchg
+        ldi   r0, 0
         jmp   r1_send
 cmd59:  ld    r0, [A3]
         andi  r0, 1
@@ -130,10 +153,14 @@ cmd8:   ld    r0, [STATE]           ; R7: R1, 0, 0, the voltage range and the ch
         jal   r5, xchg
         ld    r0, [A3]
         jmp   r1_send
-cmd58:  ld    r0, [STATE]           ; R3: R1 and the OCR
+cmd58:  ld    r0, [STATE]           ; R3: R1 and the OCR. Its bits 31 and 30 are 0 until the card is ready (5.1)
         jal   r5, xchg
+        ldi   r0, 0
+        ld    r4, [STATE]
+        cmpi  r4, 0
+        bnz   not_up
         ld    r0, [OCR]
-        jal   r5, xchg
+not_up: jal   r5, xchg
         ld    r0, [OCR+1]
         jal   r5, xchg
         ld    r0, [OCR+2]
@@ -232,13 +259,7 @@ wloop:  jal   r5, xchg              ; high byte
 good:   ldi   r0, 0x05              ; 0xE5: accepted
         st    r0, LU.TXD
         st    r2, [r4]              ; its own CRC, after the 256 words: the host may have sent anything
-        ldi   r0, BYTE8
-        st    r0, LU.TXC
-        waite LU.TXE
-        ldi   r0, 0                 ; busy, two bytes
-        jal   r5, xchg
-        jal   r5, xchg
-        ld    r4, [BLOCK]           ; the new block takes the place of the old one
+        ld    r4, [BLOCK]           ; the new block takes the place of the old one, and nothing here looks at the select
         ld    r0, [r4]
         ld    r3, [SCRATCH]
         st    r3, [r4]
@@ -246,6 +267,12 @@ good:   ldi   r0, 0x05              ; 0xE5: accepted
         ld    r3, [WRITES]
         addi  r3, 1
         st    r3, [WRITES]
+        ldi   r0, BYTE8
+        st    r0, LU.TXC
+        waite LU.TXE
+        ldi   r0, 0                 ; busy, two bytes
+        jal   r5, xchg
+        jal   r5, xchg
         jmp   idle
 
 ; Queues r0, sleeps until the byte on the wire has ended and returns the one that came with it in r1.

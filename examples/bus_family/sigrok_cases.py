@@ -68,7 +68,7 @@ for name in ("adc", "adc_fast"):
          {"events": conversions([0, 0] + vectors.ADC[:-1])}, flip("data", "sclk", 76))
 case("adc_reader", "adc_reader", {"cs": 0, "sclk": 1, "data": 3},
      ["spi:clk=sclk:miso=data:cs=cs:cpol=1:cpha=0", "ad79x0:vref=3.3"], ["ad79x0"], "i2s",
-     {"events": conversions(vectors.ADC)}, flip("data", "sclk", 44))
+     {"events": conversions([0x5A5] + vectors.ADC)}, flip("data", "sclk", 76))     # the first one wakes it up
 
 # ---------------------------------------------------------------- MAX7219
 REGISTER = {15: lambda v: "Display test: %s" % ("on" if v else "off"), 9: lambda v: "Decode: 0b{:08b}".format(v),
@@ -115,13 +115,14 @@ SD_READ = [command(17, 0, "READ_SINGLE_BLOCK", "Read a block from address 0x0000
 SD_WRITE = [command(24, 1, "WRITE_BLOCK", "Write a block to address 0x0001"), r1(0), "Start Block",
             block(vectors.BLOCK1), "Data Response", "Card is busy"]
 SD_DECODERS = ["spi:clk=sck:mosi=mosi:miso=miso:cs=cs", "sdcard_spi"]
-SD_CLASSES = ["sdcard_spi=cmd0:cmd8:cmd55:cmd58:cmd59:cmd17:cmd24:acmd41:r1"]
+SD_CLASSES = ["sdcard_spi=cmd0:cmd8:cmd13:cmd55:cmd58:cmd59:cmd17:cmd24:acmd41:r1"]
 SD_PINS = {"cs": 0, "sck": 1, "mosi": 2, "miso": 3}
-for role, start in (("card", SD_IDLE + SD_READY), ("host", SD_IDLE + SD_CRC_ON + SD_READY)):
+SD_STATUS = [other(13, 0), r1(0)]                       # our host asks after a write; R2 has one more byte
+for role, start, end in (("card", SD_IDLE + SD_READY, []), ("host", SD_IDLE + SD_CRC_ON + SD_READY, SD_STATUS)):
     case("sd_%s_read" % role, "sd_%s_read" % role, SD_PINS, SD_DECODERS, SD_CLASSES, "i2s",
          {"events": start + SD_READ}, flip("miso", "sck", 5000, 6))
     case("sd_%s_write" % role, "sd_%s_write" % role, SD_PINS, SD_DECODERS, SD_CLASSES, "i2s",
-         {"events": start + SD_WRITE}, flip("mosi", "sck", 5000, 6))
+         {"events": start + SD_WRITE + end}, flip("mosi", "sck", 5000, 6))
 
 
 def sd_bytes(last):

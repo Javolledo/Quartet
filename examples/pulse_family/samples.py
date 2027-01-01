@@ -4,6 +4,12 @@ SIRC_KEYS = [(0x15, 0x01, 0, 12), (0x2A, 0x97, 0, 15), (0x5B, 0x1A, 0xC4, 20)]  
 # address, command, toggle, mode, bits of the command
 RC6_KEYS = [(0x00, 0x0C, 0, 0, 8), (0xA5, 0x3C, 1, 0, 8), (0x800F, 0x840C, 0, 6, 16)]
 LEDS = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (1, 2, 3), (0xA5, 0x5A, 0x81), (0, 0, 0), (255, 255, 255)]
+# Data sheets: high and low of a 0, high and low of a 1, [(from us, to us)], and the shortest reset.
+# WS2812 and WS2812B: Worldsemi, "Data transfer time". V5: WS2812B-V5. SK6812: SK6812RGBW, rev. 01, 10
+LED_PARTS = {"ws2812": ((0.20, 0.50), (0.65, 0.95), (0.55, 0.85), (0.45, 0.75), 50),
+             "ws2812b": ((0.25, 0.55), (0.70, 1.00), (0.65, 0.95), (0.30, 0.60), 50),
+             "ws2812b_v5": ((0.22, 0.38), (0.58, 1.00), (0.58, 1.00), (0.58, 1.00), 280),
+             "sk6812": ((0.15, 0.45), (0.75, 1.05), (0.45, 0.75), (0.45, 0.75), 80)}
 LEDS_W = [(255, 0, 0, 1), (0x12, 0x34, 0x56, 0x78), (0, 0, 0, 255)]
 CARDS = [(159, 54321), (0, 1), (255, 65535)]
 TAGS = [0x06001259E3, 0xFF00FF1234]
@@ -30,6 +36,11 @@ def merged(steps):
     return out
 
 
+def through_receiver(steps, us):
+    """What an infrared receiver (low while there is light) makes of a wave: light longer by `us`, and dark shorter."""
+    return [(level, length + (us if level == 0 else -us)) for level, length in steps]
+
+
 def sirc(command, address, extended, bits, mark=0):
     fields = {12: [(command, 7), (address, 5)], 15: [(command, 7), (address, 8)],
               20: [(command, 7), (address, 5), (extended, 8)]}[bits]
@@ -50,13 +61,12 @@ def rc6(address, command, toggle, mode, count, mark=0):
     return merged(steps)
 
 
-def ws281x(colours, order, high0, high1, period):
+def ws281x(colours, order, high0, low0, high1, low1):
     steps = []
     for colour in colours:
         for name in order:
             for bit in bits_of(colour["RGBW".index(name)], 8):
-                high = high1 if bit else high0
-                steps += [(1, high), (0, period - high)]
+                steps += [(1, high1), (0, low1)] if bit else [(1, high0), (0, low0)]
     return steps
 
 

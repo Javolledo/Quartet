@@ -3,11 +3,13 @@ import binascii
 import os
 
 import cocotb
+from cocotb.utils import get_sim_time
 
 from bench import Chip
 from common import Timebase, delay
 from devices.i2c.device import I2cChecker, I2cController, I2cEeprom24C02, I2cRegisterSensor
 from devices.spi.device import Controller, Format, Target
+from quartet import isa
 from quartet.asm import assemble
 from quartet.board import Board
 
@@ -198,6 +200,27 @@ async def encoder_model(clock, data, positions, bits, time):
 
 
 @cocotb.test()
+async def ssi_encoder_cut(dut):
+    """The controller stops after 5 and after 20 of 26 clocks. After the monoflop the next frame is a whole one."""
+    board = Board()
+    bus.SsiEncoder.add(board, bits=25, position=vectors.SSI[2])
+    noise(board)
+    async with new_chip(dut, wires("uio1", "uio3", "uo4", "uo5")) as chip:
+        clock = chip.wire("uio1", 0)
+        clock.drive(1)
+        await chip.load(board)
+        data, time = chip.wire("uio3"), Timebase(ppm=-PPM, jitter_ns=2)
+        await delay(30_000)
+        for clocks in (5, 20):
+            await ssi_read(clock, data, time, 1_000, clocks - 1)
+            await time.wait(25_000)
+            assert data.read() == 1, "idle after the monoflop"
+            word = await ssi_read(clock, data, time, 1_000, 25)
+            assert word == 1 << 25 | bus.gray(vectors.SSI[2]), (clocks, hex(word))
+            await time.wait(25_000)
+
+
+@cocotb.test()
 async def ssi_reader(dut):
     """The chip reads a 25-bit encoder at 500 kHz."""
     board = Board()
@@ -214,6 +237,24 @@ async def ssi_reader(dut):
 
         got = await chip.host(reads)
         assert got == vectors.SSI, got
+
+
+@cocotb.test(skip=RTL)
+async def ssi_reader_not_ready(dut):
+    """DATA is low before the first clock: that is no position."""
+    board = Board()
+    bus.SsiReader.add(board, bits=25)
+    async with new_chip(dut, wires("uio0", "uio1", "uio2", "uio3")) as chip:
+        chip.wire("uio3", 0).drive(0)
+        await chip.load(board)
+
+        def read(link):
+            try:
+                return bus.SsiReader(link, bits=25).read()
+            except Exception as error:
+                return type(error).__name__
+
+        assert await chip.host(read) == "SsiError"
 
 
 # ---------------------------------------------------------------- AD7920
@@ -249,36 +290,106 @@ async def adc_fast(dut):
     await run_adc(dut, 250)
 
 
-async def adc_model(cs, clock, data, codes, time):
-    """An AD7920: the first zero with /CS, the next bit at each fall of SCLK, free after the sixteenth."""
-    data.release()
-    for code in codes:
-        await falling_or(cs)
-        data.drive(0)
-        for i in range(14, -2, -1):
-            await clock.falling()
-            await time.wait(40)
-            if i >= 0:
-                data.drive(code >> i & 1)
-            else:
-                data.release()
-        await cs.rising()
-        data.release()
-
-
 @cocotb.test()
-async def adc_reader(dut):
-    """The chip reads a converter at 2 MHz."""
+async def adc_first_zero(dut):
+    """The limit in README.md. The first zero comes 2 to 3 clocks of the chip after /CS, without the pads. And /CS
+    has to be high for 500 ns: then the next frame is right, whatever its phase against the clock of the chip."""
+    board = Board()
+    bus.Ad7920.add(board, value=0xACE)
+    noise(board)
+    async with new_chip(dut, wires("uio0", "uio1", "uio3", "uo4", "uo5")) as chip:
+        chip.pull("uio3", rise_ns=5)
+        select, clock, data = chip.wire("uio0", 0), chip.wire("uio1", 0), chip.wire("uio3")
+        select.drive(1)
+        clock.drive(1)
+        await chip.load(board)
+        await delay(5_000)
+        lags = []
+        for turn in range(40):
+            start = get_sim_time("ns")
+            select.drive(0)
+            assert await data.wait_level(0, timeout_ns=300)
+            lags.append(get_sim_time("ns") - start)
+            await delay(125)
+            word = 0
+            for _ in range(16):
+                word = word << 1 | data.read()
+                clock.drive(0)
+                await delay(125)
+                clock.drive(1)
+                await delay(125)
+            assert word == 0xACE, hex(word)
+            select.drive(1)
+            await delay(501 + turn * 0.9)
+        cocotb.log.info("first zero %.1f to %.1f ns after /CS", min(lags), max(lags))
+        assert 22 < min(lags) and max(lags) <= 51, (min(lags), max(lags))
+
+
+class AdcModel:
+    """An AD7920: the first zero with /CS, the next bit at each fall of SCLK, free after the sixteenth. It starts in
+    power-down. /CS that rises after 2 to 9 falls of SCLK puts it there, and after 10 or more wakes it up. What it sends
+    in the frame that wakes it up is not valid."""
+    INVALID = 0x5A5
+
+    def __init__(self, cs, clock, data, codes, time):
+        self.cs, self.clock, self.data, self.codes, self.time = cs, clock, data, list(codes), time
+        self.awake, self.falls, self.code, self.frames = False, 0, 0, []
+
+    async def select(self):
+        self.data.release()
+        while True:
+            await falling_or(self.cs)
+            self.falls = 0
+            self.code = self.codes.pop(0) if self.awake and self.codes else self.INVALID
+            self.data.drive(0)
+            await self.cs.rising()
+            self.data.release()
+            self.frames.append(self.falls)
+            if self.falls >= 2:
+                self.awake = self.falls >= 10
+
+    async def shift(self):
+        while True:
+            await self.clock.falling()
+            self.falls += 1
+            await self.time.wait(40)
+            if self.cs.read() or self.falls > 15:
+                self.data.release()
+            else:
+                self.data.drive(self.code >> 15 - self.falls & 1)
+
+
+async def run_adc_reader(dut, work, frames, codes=vectors.ADC):
     board = Board()
     bus.Ad7920Reader.add(board)
     noise(board)
     async with new_chip(dut, wires("uio0", "uio1", "uio2", "uio3", "uo4", "uo5")) as chip:
         chip.pull("uio3", rise_ns=20)
-        data = chip.wire("uio3", 0)
-        chip.spawn(adc_model(chip.wire("uio0"), chip.wire("uio1"), data, vectors.ADC, Timebase(ppm=-PPM)))
+        model = AdcModel(chip.wire("uio0"), chip.wire("uio1"), chip.wire("uio3", 0), codes, Timebase(ppm=-PPM))
         await chip.load(board)
-        got = await chip.host(lambda link: [bus.Ad7920Reader(link).read() for _ in vectors.ADC])
+        for part in (model.select(), model.shift()):
+            chip.spawn(part)
+        got = await chip.host(lambda link: work(bus.Ad7920Reader(link)))
         assert got == vectors.ADC, got
+        assert model.frames == frames, model.frames
+
+
+@cocotb.test()
+async def adc_reader(dut):
+    """The chip reads a converter at 2 MHz. The first conversion only wakes it up."""
+    await run_adc_reader(dut, lambda adc: [adc.read() for _ in vectors.ADC], [16] * 6)
+
+
+@cocotb.test(skip=RTL)
+async def adc_reader_sleeps(dut):
+    """The same, with the converter in power-down between the second code and the third."""
+    def work(adc):
+        got = [adc.read(), adc.read()]
+        adc.power_down()
+        return got + [adc.read() for _ in vectors.ADC[2:]]
+
+    codes = vectors.ADC[:2] + [0] + vectors.ADC[2:]             # the frame that is cut takes one
+    await run_adc_reader(dut, work, [16] * 3 + [8] + [16] * 4, codes)
 
 
 # ---------------------------------------------------------------- MAX7219
@@ -312,6 +423,46 @@ async def display(dut):
 async def display_fast(dut):
     """CLK at 4 MHz."""
     await run_display(dut, 250)
+
+
+@cocotb.test()
+async def display_edges(dut):
+    """The corners of the data sheet: LOAD is high while the bits come and has only a short low pulse, DIN changes with
+    the rise of CLK that takes it (hold time 0) 30 ns after it was set, and LOAD rises together with the last rise."""
+    board = Board()
+    bus.Max7219.add(board)
+    noise(board)
+    async with new_chip(dut, wires("uio0", "uio1", "uio2", "uo4", "uo5")) as chip:
+        load, clock, data = [chip.wire(name, 0) for name in ("uio0", "uio1", "uio2")]
+        load.drive(1)
+        clock.drive(0)
+        data.drive(0)
+        await chip.load(board)
+        time = Timebase(ppm=-PPM)
+        await delay(2_000)
+        for register, value in vectors.MAX7219:
+            word = register << 8 | value
+            for i in range(15, -1, -1):
+                bit = word >> i & 1
+                data.drive(1 - bit)
+                await time.wait(95)
+                if not i:
+                    load.drive(0)
+                data.drive(bit)
+                await time.wait(30)
+                clock.drive(1)
+                data.drive(1 - bit)
+                if not i:
+                    load.drive(1)
+                await time.wait(125)
+                clock.drive(0)
+            await time.wait(250)                                # the next rise of CLK is 500 ns after LOAD
+        await delay(2_000)
+        got = await chip.host(lambda link: bus.Max7219(link).registers())
+        expected = [0] * 16
+        for register, value in vectors.MAX7219:
+            expected[register] = value
+        assert got == expected, got
 
 
 @cocotb.test()
@@ -388,12 +539,13 @@ class SdBench:
         assert binascii.crc_hqx(packet, 0) == 0, "CRC of the card"
         return packet[:512]
 
-    async def write(self, block, data, crc=None):
+    async def write(self, block, data, crc=None, after=4):
+        """The `after` bytes from the data response on. Then the select goes up."""
         crc = binascii.crc_hqx(data, 0) if crc is None else crc
         got = await self.spi.transfer([0xFF, *frame(24, block), 0xFF, 0xFF, 0xFF, 0xFE, *data,
-                                       *crc.to_bytes(2, "big"), 0xFF, 0xFF, 0xFF, 0xFF])
+                                       *crc.to_bytes(2, "big"), *[0xFF] * after])
         assert got[8] == 0, got[:10]
-        return got[-4:]
+        return got[-after:]
 
 
 def card_board():
@@ -460,6 +612,36 @@ async def without_crc(chip, card):
     assert await chip.host(lambda link: bus.SdCard(link).counts()) == (5, 3, 2)
 
 
+async def select_up(chip, card):
+    """The select goes up right after the data response, and after one byte of busy. The block is stored: "resetting the
+    CS signal will not terminate the programming process" (SD physical layer, 7.2.4). Hosts then ask with CMD13."""
+    cs, clock, _, _ = card.pins
+    for number, answer in ((1, [0xE5]), (2, [0xE5, 0])):
+        data = bytes([number]) + vectors.BLOCK1[1:]
+        assert await card.write(1, data, after=number) == answer
+        for _ in range(8):                                        # eight clocks without a select
+            await card.time.wait(card.period / 2)
+            clock.drive(1)
+            await card.time.wait(card.period / 2)
+            clock.drive(0)
+        assert await card.command(13, rest=1) == (0, [0])
+        assert await card.read(1) == data, number
+    assert await chip.host(lambda link: bus.SdCard(link).counts()) == (2, 2, 0)
+
+
+async def without_hcs(chip, card):
+    """A card of high capacity stays idle for a host that does not know them, and only CMD0 starts again. Only the first
+    ACMD41 counts. The OCR says that the card is not ready."""
+    assert await card.command(0) == (1, [])
+    assert await card.command(8, 0x1AA, 4) == (1, [0, 0, 1, 0xAA])
+    for hcs in (0, 0, 0, 1, 1):
+        assert await card.command(55) == (1, [])
+        assert await card.command(41, hcs << 30 | 0x100000) == (1, []), hcs
+    assert await card.command(58, rest=4) == (1, [0, 0xFF, 0x80, 0])
+    assert (await card.command(17, 0))[0] == 5, "no data before the card is ready"
+    await card.init()
+
+
 # The decoder sdcard_spi of sigrok can follow one block in one capture, so reading and writing are two tests.
 @cocotb.test(skip=RTL)
 async def sd_card_read(dut):
@@ -485,16 +667,28 @@ async def sd_card_crc_off(dut):
     await run_card(dut, 500, without_crc)
 
 
+@cocotb.test()
+async def sd_card_select_up(dut):
+    """At 2 MHz: the select goes up while the card is busy."""
+    await run_card(dut, 500, select_up)
+
+
+@cocotb.test(skip=RTL)
+async def sd_card_without_hcs(dut):
+    """At 2 MHz: ACMD41 with HCS = 0."""
+    await run_card(dut, 500, without_hcs)
+
+
 async def clocks_while_high(cs, clock, seen):
     while True:
         await clock.rising()
         seen.append(cs.read())
 
 
-async def run_host(dut, block_work):
+async def run_host(dut, block_work, ocr=0xC0, **card_settings):
     """The chip is the host, and its card is this chip too: four wires between cluster 1 and cluster 0."""
     board = Board(n_cluster=2)
-    bus.SdCard.add(board, blocks=(vectors.BLOCK0, bytes(512)))
+    bus.SdCard.add(board, blocks=(vectors.BLOCK0, bytes(512)), **card_settings)
     bus.SdHost.add(board, cluster=1, pins=HOST_PINS, hz=2e6)
     noise(board, group=0)
     routes = wires("uio0", "uio1", "uio2", "uio3", "uo4", "uo5")
@@ -507,7 +701,8 @@ async def run_host(dut, block_work):
 
         def work(link):
             host = bus.SdHost(link, cluster=1, pins=HOST_PINS)
-            assert host.init() == b"\xc0\xff\x80\x00"
+            link.write(0, isa.data_address(0, 8), ocr)
+            assert host.init() == bytes([ocr, 0xFF, 0x80, 0])
             block_work(host, bus.SdCard(link))
 
         await chip.host(work)
@@ -533,6 +728,88 @@ async def sd_host_read(dut):
 async def sd_host_write(dut):
     """Start and write one block."""
     await run_host(dut, host_writes)
+
+
+def host_counts_bytes(host, card):
+    """A card of standard capacity (CCS = 0) has addresses in bytes. Ours has no block 512, and says so."""
+    assert host.read_block(0) == vectors.BLOCK0
+    for call in (lambda: host.read_block(1), lambda: host.write_block(1, vectors.BLOCK1)):
+        try:
+            call()
+        except bus.SdError as error:
+            assert str(error).endswith("R1 = 40"), error
+        else:
+            raise AssertionError("the address went out in blocks")
+
+
+@cocotb.test(skip=RTL)
+async def sd_host_standard_capacity(dut):
+    """The card says in its OCR that it is one of standard capacity."""
+    await run_host(dut, host_counts_bytes, ocr=0x80)
+
+
+class PretendLink:
+    """Only the time of a chip, which a test moves."""
+    clocks = 0xFFF00000                                         # TIME goes through 0 during the test
+
+    def time(self, cluster):
+        return self.clocks & 0xFFFFFFFF
+
+
+class SlowCard(bus.SdHost):
+    """The driver with a card that needs `wait` seconds for everything, instead of a chip. A byte takes 20 us."""
+    def __init__(self, wait):
+        self.link, self._cluster, self._blocks, self.wait, self.begun = PretendLink(), 0, True, wait, 0
+
+    def power_up(self):
+        pass
+
+    def _bytes(self, data, last=False):
+        self.link.clocks += 1200 * len(data)
+        now = self.link.clocks
+        if len(data) == 7:                                      # a command
+            self.last, self.start = data[1] & 0x3F, now
+            return [0xFF] * 7
+        if len(data) == 516:                                    # a block to write
+            self.start, self.last = now, None
+            return [0xFF] * 516
+        ready = now - self.start >= self.wait * 60e6
+        if self.last is None:                                   # the data response, and then the busy of the card
+            self.last = "busy"
+            return [0xE5]
+        if self.last == "busy":
+            return [0xFF if ready else 0]
+        return [0xFE if ready else 0xFF] * len(data)
+
+    def _simple(self, index, argument=0, extra=0):
+        self.link.clocks += 30_000
+        self.begun = self.link.clocks if index == 0 else self.begun
+        ready = self.link.clocks - self.begun >= self.wait * 60e6
+        return {41: 0 if ready else 1, 13: 0, 58: 0}.get(index, 1), {8: b"\0\0\x01\xaa", 58: b"\xc0\xff\x80\0",
+                                                                     13: b"\0"}.get(index, b"")
+
+    def command(self, index, argument=0):
+        self._bytes([0xFF] + [0x40 | index] * 6)
+        return 0
+
+
+@cocotb.test(skip=RTL)
+async def sd_host_patience(dut):
+    """The limits of the standard: 1 s to get ready, 100 ms for a block to come and 250 ms, or 500 for SDXC, to store
+    one. Our driver does not give up before them, and it does later. Without the chip: too long to simulate."""
+    def fails(call, *arguments):
+        try:
+            call(*arguments)
+        except bus.SdError as error:
+            return str(error).startswith("the card does not")
+        return False
+
+    await delay(1)
+    assert not fails(SlowCard(1.0).init) and fails(SlowCard(1.2).init)
+    block = bytes(512)
+    assert not fails(SlowCard(0.5).write_block, 0, block) and fails(SlowCard(0.7).write_block, 0, block)
+    assert not fails(SlowCard(0.099).read_block, 0), "gives up before the block comes"
+    assert fails(SlowCard(0.12).read_block, 0)
 
 
 # ---------------------------------------------------------------- I2C
@@ -636,6 +913,47 @@ async def port_expander(dut):
     await run_port(dut, "standard")
 
 
+@cocotb.test()
+async def port_same_value(dut):
+    """A write of GPIO goes to OLAT also if the pins have that level already (data sheet, 1.6.10), and GPIO reads the
+    pins with IPOL. At 400 kbit/s, GPIO and OLAT also as two bytes of one write."""
+    board = Board()
+    bus.Mcp23008.add(board)
+    noise(board)
+    names = ["uio%d" % i for i in range(6)]
+    async with i2c_chip(dut, "uio6", "uio7", *names, mode="fast") as chip:
+        controller = master(chip, "uio6", "uio7", mode="fast")
+        gp = [chip.wire(name, 1) for name in names]
+        for i, wire in enumerate(gp):
+            wire.drive(0x15 >> i & 1)
+        await chip.load(board)
+        await delay(10_000)
+        listen(chip, "uio6", "uio7", mode="fast")
+
+        async def write(*data):
+            assert all((await controller.transfer(0x20, write=list(data))).acks)
+            await delay(5_000)
+
+        async def read(register):
+            return (await controller.transfer(0x20, write=[register], read=1)).data[0]
+
+        assert (await read(bus.GPIO), await read(bus.OLAT)) == (0x15, 0)
+        await write(bus.GPIO, 0x15)
+        assert (await read(bus.GPIO), await read(bus.OLAT)) == (0x15, 0x15)
+        for wire in gp:
+            wire.release()
+        await write(bus.IODIR, 0)
+        assert levels(gp) == 0x15, hex(levels(gp))
+        await write(bus.OLAT, 0x2A)
+        await write(bus.IODIR, 0)                               # the same value again, in another register
+        assert levels(gp) == 0x2A, hex(levels(gp))
+        await write(bus.IPOL, 0x03)
+        assert (await read(bus.GPIO), await read(bus.OLAT)) == (0x29, 0x2A)
+        await write(bus.GPIO, 0x3F, 0x0C)
+        assert levels(gp) == 0x0C and await read(bus.OLAT) == 0x0C, hex(levels(gp))
+        chip.report.clean()
+
+
 @cocotb.test(skip=RTL)
 async def port_expander_fast(dut):
     """The same at 400 kbit/s."""
@@ -724,3 +1042,102 @@ async def smbus_controller(dut):
         assert await chip.host(work) == 0x2EE0
         assert bytes(model.registers[0x20:0x22]) == b"\x34\x12" and model.pec_errors == 0
         chip.report.clean()
+
+
+async def stop_clock(controller, bits):
+    """A START and these bits; then SCL stays low. SDA is let go."""
+    sda, scl = controller.sda, controller.scl
+    sda.open_drain(0)
+    await delay(5_000)
+    for bit in bits:
+        scl.open_drain(0)
+        await delay(500)
+        sda.open_drain(bit)
+        await delay(4_500)
+        scl.release()
+        await delay(5_000)
+    scl.open_drain(0)
+    await delay(500)
+    sda.release()
+    await delay(4_500)
+
+
+def as_bits(*values):
+    """Bytes of a controller that lets go of SDA for each acknowledge."""
+    return [int(bit) for value in values for bit in f"{value:08b}1"]
+
+
+@cocotb.test(skip=RTL)
+async def smbus_device_timeout(dut):
+    """The controller stops with SCL low while the device holds SDA low: in an acknowledge, and in a 0 that it sends.
+    It waits 25 ms at least, and is ready for a START after 35 ms at most (SMBus 3.3.1, 4.2.2)."""
+    board = Board()
+    command, value = vectors.SMBUS_WORDS[0]
+    bus.SmbusDevice.add(board, words={command: value & 0xFF00})
+    async with i2c_chip(dut, "uio0", "uio1") as chip:
+        controller = master(chip, "uio0", "uio1")
+        await chip.load(board)
+        await delay(10_000)
+        address = vectors.SMBUS_ADDRESS << 1
+        for bits in (as_bits(address)[:8], as_bits(address, command)[:17]):
+            await stop_clock(controller, bits)
+            assert controller.sda.read() == 0, "the device acknowledges"
+            await delay(24_900_000)
+            assert controller.sda.read() == 0, "too early"
+            await delay(10_000_000)
+            assert controller.sda.read() == 1, "SDA is still low"
+            controller.scl.release()
+            await delay(50_000)
+            got = await controller.transfer(vectors.SMBUS_ADDRESS, write=[command], read=2, pec=True)
+            assert got.pec_ok and got.data == [0, value >> 8], got
+            await delay(50_000)
+
+
+@cocotb.test(skip=RTL)
+async def smbus_device_command(dut):
+    """Commands 0 to 127 exist. Another one is not acknowledged, and its data does not go to a word of the device."""
+    board = Board()
+    bus.SmbusDevice.add(board, words={0x08: 0x0BB8})
+    async with i2c_chip(dut, "uio0", "uio1") as chip:
+        controller = master(chip, "uio0", "uio1")
+        await chip.load(board)
+        await delay(10_000)
+        got = await controller.transfer(vectors.SMBUS_ADDRESS, write=[0x88, 0x34, 0x12], pec=True)
+        assert got.acks == [True, False], got.acks
+        assert await chip.host(lambda link: bus.SmbusDevice(link).get(0x08)) == 0x0BB8
+
+
+class SlowDevice(I2cRegisterSensor):
+    """It holds SCL low once, after the acknowledge of its address."""
+    async def _clock(self, position, level=1):
+        try:
+            return await super()._clock(position, level)
+        finally:
+            if position == 8:
+                self.stretch.clear()
+
+
+@cocotb.test(skip=RTL)
+async def smbus_controller_stretch(dut):
+    """A device may hold SCL low for 25 ms in a message (SMBus 3.3.1, table 2). For 36 ms it may not."""
+    board = Board()
+    bus.SmbusController.add(board)
+    async with i2c_chip(dut, "uio0", "uio1") as chip:
+        model = SlowDevice(chip.wire("uio0", 0), chip.wire("uio1", 0), vectors.SMBUS_ADDRESS,
+                           registers={0x09: 0xE0, 0x0A: 0x2E}, pec=True, pec_read_len=2, smbus=True, stretch={})
+        chip.spawn(model.run())
+        await chip.load(board)
+        await delay(10_000)
+        for held, expected in ((15e6, 0x2EE0), (24.9e6, 0x2EE0), (36e6, "SclHeld"), (0, 0x2EE0)):
+            if held:
+                model.stretch[8] = held
+
+            def work(link):
+                try:
+                    return bus.SmbusController(link).read_word(vectors.SMBUS_ADDRESS, 0x09)
+                except bus.i2c.I2cError as error:
+                    return type(error).__name__
+
+            got = await chip.host(work)
+            assert got == expected, (held, got)
+            await delay(10_000_000 if got == "SclHeld" else 10_000)

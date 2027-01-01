@@ -2,19 +2,20 @@
 ; and Read Byte of the low half. A write is stored only if its PEC is right; else the PEC byte is not acknowledged.
 ; The CRC-8 (x^8 + x^2 + x + 1) of the whole message is computed here, so a device can change its words at any time.
 ; One thread, no line unit. At 100 kHz a bit is 600 clocks, and the CRC of a byte takes 250: no clock stretching.
+; If SCL stays low for more than 25 ms, the device lets go of SDA and waits for a START (SMBus 3.3.1, 4.2.2).
 ;
-; r0 scratch, r1 byte, r2 CRC in the high byte, r3 bit count, r4 command, r5 return address, r6 byte to send, r7 the
-; polynomial
+; r0 scratch, r1 byte, r2 CRC in the high byte, r3 bit count, r4 command, r5 return address, r6 byte to send, r7 return
+; address of `up` and scratch
 .pin SDA, uio0
 .pin SCL, uio1
 .equ ADDRESS, 0         ; host: address of 7 bits, shifted left once
 .equ WRITES, 1          ; words stored
 .equ BAD, 2             ; writes refused for their PEC
 .equ LO, 3
+.equ RET, 4
+.equ HELD, 24           ; units of 65536 clocks, 1.09 ms: 23 to 24 of them are 25.1 to 26.2 ms. The limit is 25 to 35
 .equ REGS, 128          ; 128 words
 
-        ldi   r7, 0
-        ldih  r7, 0x07
 idle:   hi    SDA
         waitp SDA, 1
         waitp SDA, 0
@@ -30,7 +31,8 @@ idle:   hi    SDA
         jal   r5, ack
         jal   r5, rxbyte            ; command
         mov   r4, r1
-        andi  r4, 0x7F
+        tsti  r4, 0x80
+        bnz   idle                  ; there is no such command
         jal   r5, ack
         jal   r5, rxbyte            ; a repeated START leaves from here to `again`
         st    r1, [LO]
@@ -88,7 +90,7 @@ again:  waitp SCL, 0
 ; SDA while SCL is high leaves the routine: a STOP or a repeated START.
 rxbyte: ldi   r1, 0
         ldi   r3, 8
-rbit:   waitp SCL, 1
+rbit:   jal   r7, up
         tstp  SDA, 1
         bz    low                   ; bz: it is low
 high:   tstp  SCL, 1
@@ -118,7 +120,7 @@ ack:    nop                         ; 300 ns of hold time after the fall of SCL
         swap  r0, r1
         xor   r2, r0
         jal   r3, shift8
-        waitp SCL, 1
+        jal   r7, up
         waitp SCL, 0
         nop
         nop
@@ -131,7 +133,7 @@ txbyte: swap  r1, r6
         ldi   r3, 8
 tbit:   nop
         out   SDA, msb
-        waitp SCL, 1
+        jal   r7, up
         waitp SCL, 0
         djnz  r3, tbit
         nop
@@ -140,14 +142,29 @@ tbit:   nop
         swap  r0, r1
         xor   r2, r0
         jal   r3, shift8
-        waitp SCL, 1
+        jal   r7, up
         tstp  SDA, 0
         bz    idle                  ; not acknowledged: the controller has all that it wants
         waitp SCL, 0
         jr    r5
 
-; Eight steps of the CRC in r2. Uses r0, returns to r3.
-shift8: ldi   r0, 8
+; Waits until SCL is high and goes back to r7, or to `idle` if it was low for too long. Uses r0.
+up:     st    r7, [RET]
+        ld    r7, SYS.TIMEH
+        addi  r7, HELD
+held:   tstp  SCL, 1
+        bnz   risen                 ; bnz: it is high
+        ld    r0, SYS.TIMEH
+        cmp   r0, r7
+        bnz   held
+        jmp   idle
+risen:  ld    r7, [RET]
+        jr    r7
+
+; Eight steps of the CRC in r2. Uses r0 and r7, returns to r3.
+shift8: ldi   r7, 0
+        ldih  r7, 0x07              ; the polynomial
+        ldi   r0, 8
 sloop:  or    r2, r2
         bn    stop1
         shl   r2, r2

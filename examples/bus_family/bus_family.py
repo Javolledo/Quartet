@@ -7,7 +7,7 @@ import importlib.util
 from pathlib import Path
 
 from quartet import isa
-from quartet.asm import assemble_file
+from quartet.asm import assemble, assemble_file
 
 HERE = Path(__file__).resolve().parent
 
@@ -36,6 +36,7 @@ class ShiftDevice:
     FILL = 0                    # level after the word
     RECEIVE = False
     ENABLE = "always"           # "neighbour": the data wire is free outside a word
+    FABRIC = "shift.v"
     VALUE, SLOTS = 8, (8, 10)
 
     def __init__(self, link, *, cluster=0, thread=0):
@@ -55,14 +56,15 @@ class ShiftDevice:
                 3: 0 if quiet_us is None else round(quiet_us * 60), 4: txc | 4 << isa.TXC_TAG_SHIFT,
                 5: page + cls.SLOTS[0], 6: 0, 7: 0, 8: value >> second, 9: value & (1 << second) - 1}
         data.update({16 + i: 0 for i in range(16)})
-        program = assemble_file(HERE / "shift.s")
-        board.thread(thread, program, data=data, group=group, cluster=cluster)
         ctrl = isa.CTRL_TXEN | isa.CTRL_MSB | isa.CTRL_ALIGN | isa.CTRL_FABEN
         if cls.RECEIVE:
             ctrl |= isa.CTRL_RXEN | 15 << isa.CTRL_RXNB_SHIFT
+        data[12] = ctrl
+        program = assemble_file(HERE / "shift.s")
+        board.thread(thread, program, data=data, group=group, cluster=cluster)
         psel = (_read_pin(pins["clk"]) | _read_pin(pins.get("sel")) << 4 | _read_pin(pins.get("din")) << 8 | 0xF000)
         board.line_unit(unit, group=group, cluster=cluster, ctrl=ctrl, txc=txc | (4 if cls.FILL else 0) << 4, div=1,
-                        psel=psel, fabric=str(HERE / "shift.v"))
+                        psel=psel, fabric=str(HERE / cls.FABRIC))
         if pins.get("dout"):
             board.pin(pins["dout"], group=group, cluster=cluster, line=(unit, 0), enable=cls.ENABLE)
         return program
@@ -135,7 +137,8 @@ class SsiEncoder(ShiftDevice):
 
 
 class Ad7920(ShiftDevice):
-    """The chip is a 12-bit converter AD7920: 16 clocks under /CS, four zeros and the code. SCLK idles high."""
+    """The chip is a 12-bit converter AD7920: 16 clocks under /CS, four zeros and the code. SCLK idles high. The first
+    zero comes later than the data sheet allows: see the limits in README.md. It is never in power-down."""
     PINS = {"clk": "uio1", "sel": "uio0", "din": None, "dout": "uio3"}
     FALL, ENABLE = True, "neighbour"
 
@@ -151,10 +154,10 @@ class Ad7920(ShiftDevice):
 
 
 class Max7219(ShiftDevice):
-    """The chip is a display driver MAX7219: it takes the last 16 bits before LOAD rises and keeps the registers.
-    No DOUT, so it is the last one of a chain."""
+    """The chip is a display driver MAX7219: it takes the last 16 bits before LOAD rises and keeps the registers. As in
+    the original, the level of LOAD does not matter for the bits. No DOUT, so it is the last one of a chain."""
     PINS = {"clk": "uio1", "sel": "uio0", "din": "uio2", "dout": None}
-    FALL, RECEIVE = True, True
+    FALL, RECEIVE, FABRIC = True, True, "max7219.v"
     DECODE, INTENSITY, SCAN_LIMIT, SHUTDOWN, TEST = 9, 10, 11, 12, 15
 
     @classmethod
@@ -190,8 +193,13 @@ class NesConsole(SpiRole):
         return {name for i, name in enumerate(NesGamepad.BUTTONS) if not value & 0x80 >> i}
 
 
+class SsiError(Exception):
+    pass
+
+
 class SsiReader(SpiRole):
-    """The chip reads an SSI encoder: bits + 1 clocks. The monoflop of the encoder passes between two calls."""
+    """The chip reads an SSI encoder: bits + 1 clocks. The monoflop of the encoder passes between two calls. Before the
+    first clock DATA is high: low means an encoder that is not ready, or a broken wire, and read() raises SsiError."""
     PINS, MODE, HZ = {"cs": "uio0", "sck": "uio1", "mosi": "uio2", "miso": "uio3"}, 2, 500_000
 
     def __init__(self, link, *, bits=25, **kw):
@@ -203,13 +211,30 @@ class SsiReader(SpiRole):
         return super().add(board, width=bits + 1, **kw)
 
     def read(self):
-        return from_gray(self.spi.transfer([0])[0] & (1 << self.bits) - 1)
+        word = self.spi.transfer([0])[0]
+        if not word >> self.bits:
+            raise SsiError("DATA was low before the first clock")
+        return from_gray(word & (1 << self.bits) - 1)
 
 
 class Ad7920Reader(SpiRole):
+    """The chip reads an AD7920. After its supply comes up, and after power_down(), the converter may be in power-down,
+    and the next conversion only wakes it up: its data is not valid. So the first read() makes one more and drops it."""
     PINS, MODE, WIDTH, HZ = {"cs": "uio0", "sck": "uio1", "mosi": "uio2", "miso": "uio3"}, 2, 16, 2e6
 
+    def __init__(self, link, **kw):
+        super().__init__(link, **kw)
+        self._awake = False
+
+    def power_down(self):
+        """/CS rises after eight clocks: between the second and the tenth, the converter goes to sleep."""
+        self.spi.transfer([0], width=8)
+        self._awake = False
+
     def read(self):
+        if not self._awake:
+            self.spi.transfer([0])
+            self._awake = True
         return self.spi.transfer([0])[0] >> 1 & 0xFFF      # sampled after each fall: one bit late
 
 
@@ -240,8 +265,8 @@ def block_words(data):
 
 
 class SdCard:
-    """The chip is a card of two blocks (SDHC addressing: the argument of CMD17 and CMD24 is the block). It takes the
-    data memory of its cluster. SCK up to 2 MHz."""
+    """The chip is a card of two blocks, of high capacity: the argument of CMD17 and CMD24 is the block, and it gets
+    ready only for a host that sets HCS in ACMD41. It takes the data memory of its cluster. SCK up to 2 MHz."""
 
     def __init__(self, link, *, cluster=0, thread=0):
         self.link, self.cluster, self.page = link, cluster, isa.data_address(thread)
@@ -294,12 +319,16 @@ def crc7(data):
 
 
 class SdHost(SpiRole):
-    """The chip reads and writes a card: examples/spi, and the protocol is here in the computer."""
+    """The chip reads and writes a card: examples/spi, and the protocol is here in the computer. init() finds out if the
+    card counts its addresses in blocks or in bytes. The time limits are those of the standard, in time of the chip."""
     PINS, MODE, HZ = SD_PINS, 0, 400_000
+    READ_S, WRITE_S, INIT_S = 0.1, 0.6, 1.1         # 4.6.2: 100 ms, more than 500 ms; 4.2.3: more than 1 s
+    CLOCKS = 60_000_000
 
     def __init__(self, link, *, cluster=0, thread=0, pins=None, group=0):
         super().__init__(link, cluster=cluster, thread=thread)
-        self.link = link
+        self._cluster = cluster
+        self.link, self._blocks = link, True
         cs = {**SD_PINS, **(pins or {})}["cs"]
         self._pin = isa.CHIP_PIN0 + isa.DRIVE_PINS.index(cs)
         self._word = group | cluster << isa.PIN_CLUSTER_SHIFT | isa.PIN_LEVEL | isa.PIN_ENABLE
@@ -332,7 +361,12 @@ class SdHost(SpiRole):
         self._done()
         return answer, rest
 
-    def init(self, tries=100):
+    def _limit(self, seconds):
+        """A function that says if this time has passed since now. Ask it before the look at the card that it is for."""
+        start = self.link.time(self._cluster)
+        return lambda: (self.link.time(self._cluster) - start) & 0xFFFFFFFF > seconds * self.CLOCKS
+
+    def init(self):
         """The usual start of a card of version 2, with CMD59: without it a card checks no CRC. Returns the OCR."""
         self.power_up()
         if self._simple(0)[0] != 1:
@@ -342,25 +376,39 @@ class SdHost(SpiRole):
             raise SdError("CMD8: %02x %s" % (answer, echo.hex()))
         if self._simple(59, 1)[0] != 1:
             raise SdError("the card does not take CMD59")
-        for _ in range(tries):
+        over, late = self._limit(self.INIT_S), False
+        while not late:
+            late = over()
             self._simple(55)
             if self._simple(41, 1 << 30)[0] == 0:
-                return self._simple(58, extra=4)[1]
-        raise SdError("the card does not get ready")
+                break
+        else:
+            raise SdError("the card does not get ready")
+        ocr = self._simple(58, extra=4)[1]
+        self._blocks = bool(ocr[0] & 0x40)                      # CCS. Without it the addresses are bytes
+        if not self._blocks and self._simple(16, 512)[0]:
+            raise SdError("the card does not take blocks of 512 bytes")
+        return ocr
 
-    def _until(self, wanted, tries=4000):
-        for _ in range(tries):
+    def _address(self, block):
+        return block if self._blocks else 512 * block
+
+    def _until(self, wanted, seconds):
+        over, late = self._limit(seconds), False
+        while not late:
+            late = over()
             value = self._bytes([0xFF])[0]
             if wanted(value):
                 return value
+        self._done()
         raise SdError("the card does not answer")
 
     def read_block(self, block):
-        answer = self.command(17, block)
+        answer = self.command(17, self._address(block))
         if answer:
             self._done()
             raise SdError("CMD17: R1 = %02x" % answer)
-        if self._until(lambda v: v != 0xFF) != 0xFE:
+        if self._until(lambda v: v != 0xFF, self.READ_S) != 0xFE:
             self._done()
             raise SdError("no start token")
         packet = bytes(self._bytes([0xFF] * 514))
@@ -373,7 +421,7 @@ class SdHost(SpiRole):
         """crc: another value than the right one, to try the card."""
         if len(data) != 512:
             raise ValueError("a block has 512 bytes")
-        answer = self.command(24, block)
+        answer = self.command(24, self._address(block))
         if answer:
             self._done()
             raise SdError("CMD24: R1 = %02x" % answer)
@@ -381,10 +429,13 @@ class SdHost(SpiRole):
         self._bytes([0xFF, 0xFE, *data, *crc.to_bytes(2, "big")])
         response = self._bytes([0xFF])[0] & 0x1F
         if response == 0x05:
-            self._until(lambda v: v != 0)
+            self._until(lambda v: v == 0xFF, self.WRITE_S)
         self._done()
         if response != 0x05:
             raise SdError("data response %02x" % response)
+        answer, errors = self._simple(13, extra=1)              # some errors are found only while it programs (7.2.4)
+        if answer or errors[0]:
+            raise SdError("CMD13 after the write: R2 = %02x%02x" % (answer, errors[0]))
 
 
 # ---------------------------------------------------------------- I2C: examples/i2c
@@ -454,14 +505,28 @@ class Mcp23008:
     """The chip is the port expander MCP23008: target.s for the registers, port.s for six pins, GP0 to GP5 on uio0
     to uio5. No interrupts, no pull-ups, and the address goes on past register 10."""
     PINS = ("uio6", "uio7")             # SDA, SCL
+    # target.s has to tell port.s which register was written, and with what: both before it counts the write.
+    TELLS = "        st r0, [4]\n        st isr, [5]\n"
 
     def __init__(self, link, *, thread=0, cluster=0):
         self.registers_of = i2c.I2cSensor(link, thread=thread, cluster=cluster)
 
     @staticmethod
     def add(board, *, address=0x20, thread=0, port_thread=2, group=0, cluster=0):
-        i2c.add(board, role="target", address=address, registers=bytes([0xFF]) + bytes(10), pins=Mcp23008.PINS,
-                speed=400_000, threads=(thread,), group=group, cluster=cluster)
+        # As i2c.add(role="target") does it, with the two instructions. They go before the register number moves on.
+        source = (i2c.HERE / "target.s").read_text()
+        place = "        addi r0, 1\n        andi r0, 0xFF\n        ld r1, [COUNT]\n"
+        if source.count(place) != 1:
+            raise ValueError("examples/i2c/target.s has changed: where does it count a write?")
+        source = source.replace(place, Mcp23008.TELLS + place)
+        sda, scl = Mcp23008.PINS
+        target = assemble(source, "target.s", pins={"SDA": sda, "SCL": scl})
+        data = {i2c.ADDRESS: address, i2c.HELD: 0, i2c.COUNT: 0, 4: 0, 5: 0}
+        data.update({i2c.REGISTERS + i: 0 for i in range(i2c.REGISTERS)})
+        data[i2c.REGISTERS] = 0xFF00                            # IODIR: all inputs
+        board.thread(thread, target, data=data, group=group, cluster=cluster)
+        for name in Mcp23008.PINS:
+            board.pin(name, group=group, cluster=cluster, enable="opendrain")
         program = assemble_file(HERE / "port.s")
         board.thread(port_thread, program, data={0: isa.data_address(thread) + i2c.REGISTERS}, group=group,
                      cluster=cluster, drives=["uio%d" % i for i in range(6)])
@@ -510,7 +575,8 @@ def pec(message):
 
 
 class SmbusDevice:
-    """The chip is an SMBus device with PEC: 128 commands, each a word. smbus.s, up to 100 kHz."""
+    """The chip is an SMBus device with PEC: 128 commands, each a word. smbus.s, up to 100 kHz. It lets go of the bus
+    when SCL has been low for 25 ms."""
     PINS = ("uio0", "uio1")             # SDA, SCL
 
     def __init__(self, link, *, thread=0, cluster=0):
@@ -543,15 +609,17 @@ class PecError(Exception):
 
 
 class SmbusController:
-    """The chip talks to an SMBus device with PEC: examples/i2c, and the PEC is computed here."""
-    PINS = ("uio0", "uio1")
+    """The chip talks to an SMBus device with PEC: examples/i2c, and the PEC is computed here. A device may hold SCL
+    low for 25 ms in one message, and a controller gives up between 25 and 35 ms (SMBus 3.3.1, table 2)."""
+    PINS, STRETCH_US = ("uio0", "uio1"), 30_000
 
     def __init__(self, link, *, thread=0, cluster=0):
         self.bus = i2c.I2cController(link, thread=thread, cluster=cluster)
 
     @staticmethod
     def add(board, *, speed=100_000, pins=None, **kw):
-        return i2c.add(board, role="controller", speed=speed, pins=pins or SmbusController.PINS, **kw)
+        return i2c.add(board, role="controller", speed=speed, pins=pins or SmbusController.PINS,
+                       **{"stretch_us": SmbusController.STRETCH_US, **kw})
 
     def write_word(self, address, command, value, code=None):
         """code: another PEC than the right one, to try the device. A refused PEC raises examples/i2c's Nack."""

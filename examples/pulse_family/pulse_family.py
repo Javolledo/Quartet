@@ -234,11 +234,14 @@ def _number(bits):
     return int(bits, 2)
 
 
-def _near(us, bits, tolerance=0.25):
-    return us * (1 - tolerance), us * (1 + tolerance), bits
+def _light(us, bits, off):
+    """What the output of an infrared receiver makes of `us` of light or dark: the remote may be off by `off`, and the
+    receiver by 5 periods of the carrier (Vishay TSOP382), 125 us at 40 kHz and 139 at 36. We allow 170."""
+    return us * (1 - off) - IR_RECEIVER, us * (1 + off) + IR_RECEIVER, bits
 
 
 # -- Sony SIRC: 12, 15 or 20 bits at 40 kHz --------------------------------------------------------------------------
+IR_RECEIVER = 170                       # us
 SIRC = 600                              # us. A mark of 1 unit is a 0, of 2 a 1, of 4 the start. Spaces have 1 unit
 SIRC_FIELDS = {12: (7, 5), 15: (7, 8), 20: (7, 5, 8)}
 SircKey = namedtuple("SircKey", "command address extended bits")
@@ -262,8 +265,8 @@ class SonyRemote(Sender):
 
 def add_sony_receiver(board, pin="uio1", **where):
     """pin: the output of an infrared receiver, low while there is light."""
-    marks = [_near(SIRC, "0"), _near(2 * SIRC, "1", 0.15), _near(4 * SIRC, "1" * 6, 0.15)]
-    return add_length_receiver(board, pin, marks, [_near(SIRC, "")], 1_500, **where)
+    marks = [_light(SIRC * n, bits, 0.08) for n, bits in ((1, "0"), (2, "1"), (4, "1" * 6))]
+    return add_length_receiver(board, pin, marks, [_light(SIRC, "", 0.08)], 1_500, **where)
 
 
 class SonyReceiver(Receiver):
@@ -310,7 +313,7 @@ class Rc6Remote(Sender):
 def add_rc6_receiver(board, pin="uio1", **where):
     """pin: the output of an infrared receiver, low while there is light."""
     def runs(level, lengths):
-        return [((n - 0.4) * RC6, (n + 0.4) * RC6, level * n) for n in lengths]
+        return [_light(n * RC6, level * n, 0.03) for n in lengths]
     return add_length_receiver(board, pin, runs("1", (1, 2, 3, 6)), runs("0", (1, 2, 3)), 2_000, **where)
 
 
@@ -346,13 +349,20 @@ def add_carrier(board, envelope, led, khz, *, unit=1, group=0, cluster=0, hz=HZ)
 
 
 # -- LED strips ------------------------------------------------------------------------------------------------------
-LedKind = namedtuple("LedKind", "zero one reset order sample")      # us high and low of a bit, pause, where to sample
-WS2812 = LedKind((0.4, 0.9), (0.8, 0.5), 300, "GRB", 0.57)
-SK6812 = LedKind((0.3, 0.967), (0.667, 0.6), 100, "GRBW", 0.43)
+# What the data sheet of each part lets a 0 and a 1 last, high and low, (from us, to us), and its reset in us. zero and
+# one: what the chip sends, inside of that, with 76 clocks a bit at least. No sending suits all with room to spare: a 1
+# of the WS2812B is low for 0.6 us at most, and one of the V5 for 0.58 at least.
+LedKind = namedtuple("LedKind", "high0 low0 high1 low1 reset order zero one")
+WS2812 = LedKind((0.20, 0.50), (0.65, 0.95), (0.55, 0.85), (0.45, 0.75), 50, "GRB", (0.367, 0.9), (0.7, 0.6))
+WS2812B = LedKind((0.25, 0.55), (0.70, 1.00), (0.65, 0.95), (0.30, 0.60), 50, "GRB", (0.4, 0.867), (0.8, 0.467))
+WS2812B_V5 = LedKind((0.22, 0.38), (0.58, 1.00), (0.58, 1.00), (0.58, 1.00), 280, "GRB", (0.3, 0.967), (0.8, 0.633))
+SK6812 = LedKind((0.15, 0.45), (0.75, 1.05), (0.45, 0.75), (0.45, 0.75), 80, "GRBW", (0.3, 0.967), (0.667, 0.6))
+LED_PAUSE = 300                         # us that the chip sends, a reset for all of them
 
 
-def add_led_strip(board, pin="uio0", *, kind=WS2812, **where):
-    """128 LEDs of 24 bits or 96 of 32. More with buffer=(address, words)."""
+def add_led_strip(board, pin="uio0", *, kind=WS2812B_V5, **where):
+    """128 LEDs of 24 bits or 96 of 32. More with buffer=(address, words). kind: the part, from the table above, with
+    _replace(order="GRB") for a SK6812 without white."""
     zero, one = ([(1, high), (0, low)] for high, low in (kind.zero, kind.one))
     return add_sender(board, pin, zero, one, idle=0, **where), kind
 
@@ -363,14 +373,21 @@ class LedStrip(Sender):
         kind, = self.settings
         self.wait()
         order = ["RGBW".index(name) for name in kind.order]
-        self.prepare("".join(_msb(colour[i], 8) for colour in colours for i in order), gap=kind.reset)
+        self.prepare("".join(_msb(colour[i], 8) for colour in colours for i in order), gap=LED_PAUSE)
         self.start()
 
 
-def add_led_lamps(board, count, pin="uio1", *, kind=WS2812, **where):
-    """The chip in place of `count` LEDs. Without a buffer=(address, words) the page has room for 41 of 24 bits."""
-    slot = count * len(kind.order) // 2 + 3
-    return add_sampling_receiver(board, pin, pin, kind.sample, 50, slot=slot, **where), kind, count
+def add_led_lamps(board, count, pin="uio1", *, kind=WS2812B_V5, thread=0, cluster=0, group=0, hz=HZ, buffer=None):
+    """The chip in place of `count` LEDs. Without a buffer=(address, words) the page has room for 41 of 24 bits. Takes
+    the line unit of its thread, which reads a bit in the middle between the longest 0 and the shortest 1."""
+    unit, quarter = thread // 2, _clocks(0.9 * kind.reset / 4, hz)
+    if quarter > 4095:
+        raise ValueError("the clock is too fast to measure the reset of this part")
+    middle = (kind.high0[1] + kind.high1[0]) / 2 * hz / 1e6
+    board.line_unit(unit, group=group, cluster=cluster, fabric=HERE / "led.v", div=quarter, mid=int(middle - 1.5),
+                    psel=isa.READ_PINS.index(pin) | 0xFFF0)
+    return _add_receiver(board, {"LINE": pin, "DATA": pin}, {3: 2}, thread, cluster, group, hz, buffer,
+                         count * len(kind.order) // 2 + 3), kind, count
 
 
 class LedLamps(Receiver):
@@ -482,12 +499,13 @@ class RfidTag(Sender):
         self.wait()
 
 
-def add_rfid_reader(board, pin="uio1", *, coding="manchester", cycles=64, **where):
+def add_rfid_reader(board, pin="uio1", *, coding="manchester", cycles=64, idle=0, **where):
     """pin: the output of the demodulator of a reader, which moves the edges. One or two halves are told apart in the
-    middle, at 48 cycles of 64 (EM Microelectronic, AN604010), so each level may be half of a half longer or shorter."""
+    middle, at 48 cycles of 64 (EM Microelectronic, AN604010), so each level may be half of a half longer or shorter.
+    idle: its level without a card."""
     half = cycles * 8 / 2
     low, high = ([(0.5 * half, 1.5 * half, bit), (1.5 * half, 2.5 * half, 2 * bit)] for bit in "01")
-    return add_length_receiver(board, pin, low, high, 3 * half, idle=0, **where), coding
+    return add_length_receiver(board, pin, low, high, 3 * half, idle=idle, **where), coding, idle
 
 
 class RfidReader(Receiver):
@@ -500,6 +518,8 @@ class RfidReader(Receiver):
         found = []
         for mark, halves in self.slots():
             self.halves += halves
+            if not mark and self.halves[-1:] != str(self.settings[1]):
+                self.halves += str(self.settings[1])            # the last half of the card had the level of the silence
             at = 0
             while len(self.halves) - at >= 128:
                 number = self._tag(self.halves[at:at + 128])
@@ -511,7 +531,7 @@ class RfidReader(Receiver):
 
     def _tag(self, halves):
         pairs = [halves[i:i + 2] for i in range(0, 128, 2)]
-        if self.settings == ["manchester"]:
+        if self.settings[0] == "manchester":
             if not set(pairs) <= {"01", "10"}:
                 return None
             bits = "".join(pair[0] for pair in pairs)
@@ -576,7 +596,7 @@ def add_climate_sensor(board, pin="uio0", *, threads=(0, 1), **where):
         raise ValueError("the two threads are 0 and 1, or 2 and 3")
     hz = where.get("hz", HZ)
     wake = assemble((HERE / "am230x_wake.s").read_text(), "am230x_wake.s", pins={"LINE": pin})
-    board.thread(threads[1], wake, data={0: _clocks(800, hz) // 2}, group=where["group"], cluster=where["cluster"])
+    board.thread(threads[1], wake, data={0: _clocks(750, hz) // 2}, group=where["group"], cluster=where["cluster"])
     return port
 
 
@@ -596,7 +616,7 @@ def add_climate_controller(board, pin="uio0", *, threads=(0, 1), **where):
     ask = add_sender(board, pin, [(0, 50), (1, 26)], [(0, 50), (1, 70)], idle="z", open_drain=True,
                      thread=threads[0], **where)
     low = [(40, 90, ""), (900, 1_300, "")]                  # before a bit or the answer, and the order itself
-    high = [(10, 40, "0"), (40, 62, ""), (62, 90, "1"), (90, 210, "")]      # between 40 and 62 nothing is a bit
+    high = [(5, 40, "0"), (40, 62, "00"), (62, 100, "1"), (100, 210, "00")]     # 00: no bit, and it moves the others
     return ask, add_length_receiver(board, pin, low, high, 300, thread=threads[1], **where)
 
 
@@ -616,8 +636,8 @@ class ClimateController:
                 bits = bits[:-24]
             data = bits[-40:]
             octets = [_number(data[i:i + 8]) for i in range(0, len(data), 8)]
-            # before the 40 bits: the answer, which looks like a 1, and the wait before it, which can look like a 0
-            if bits[:-40] in ("1", "01") and sum(octets[:4]) & 0xFF == octets[4]:
+            # before the 40 bits: the wait of 10 to 200 us, which is 0, 00 or 1, and the answer, which looks like a 1
+            if bits[:-40] in ("01", "001", "11") and sum(octets[:4]) & 0xFF == octets[4]:
                 humidity, raw = _number(data[:16]), _number(data[16:32])
                 return Climate(humidity / 10, (raw & 0x7FFF) / (-10 if raw >> 15 else 10))
         return None
@@ -632,10 +652,9 @@ CecPort = namedtuple("CecPort", "cluster thread listener hz address")
 
 def add_cec(board, pin="uio0", *, address=4, threads=(0, 1), cluster=0, group=0, hz=HZ):
     """A device of the line, initiator and follower. pin has the pull-up of CEC. address: the logical one, 0 to 14."""
-    out, listener = threads
-    board.thread(out, _program("cec_out.s", LINE=pin), data={0: _clocks(CEC_UNIT, hz), 5: 0}, group=group,
-                 cluster=cluster)
-    times = [_clocks(us, hz) for us in (3_450 / 8, 540, 1_050 / 2, 1_700 / 4)]
+    (out, listener), unit = threads, _clocks(CEC_UNIT, hz)
+    board.thread(out, _program("cec_out.s", LINE=pin), data={0: unit, 5: 0, 6: unit - 64}, group=group, cluster=cluster)
+    times = [_clocks(us, hz) for us in (3_450 / 8, 540, 1_050 / 2, 1_750 / 4, 260, 500)]
     board.thread(listener, _program("cec_in.s", LINE=pin), data=dict(enumerate([0, 1 << address, *times])),
                  group=group, cluster=cluster)
     board.pin(pin, enable="opendrain", idle="z", shared=True, group=group, cluster=cluster)
