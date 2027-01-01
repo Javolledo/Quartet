@@ -126,6 +126,7 @@ jobs:
           - {chip: rtl, part: 1, parts: 4}
           - {chip: rtl, part: 2, parts: 4}
           - {chip: rtl, part: 3, parts: 4}
+          - {chip: rtl, part: selftest, parts: 4}   # 40 minutes alone
     steps:
       - uses: actions/checkout@v7
       - uses: YosysHQ/setup-oss-cad-suite@v4
@@ -143,6 +144,7 @@ jobs:
           CLUSTERS: 2                               # as in src/config.json
           QUARTET_SEED: ${{ github.run_number }}
         run: |
-          all=(examples/*/protocol.py sw/demo_board/tests/protocol.py); folders=()
-          for i in "${!all[@]}"; do [ $((i % ${{ matrix.parts }})) = ${{ matrix.part }} ] && folders+=("$(dirname "${all[i]}")"); done
+          all=(examples/*/protocol.py); folders=()
+          for i in "${!all[@]}"; do [ $((i % ${{ matrix.parts }})) = "${{ matrix.part }}" ] && folders+=("$(dirname "${all[i]}")"); done
+          [ "${{ matrix.part }}" = selftest ] || [ "$CHIP${{ matrix.part }}" = model0 ] && folders+=(sw/demo_board/tests)
           .venv/bin/python -B verif/bench/run.py -j 2 "${folders[@]}"
