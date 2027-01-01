@@ -3,8 +3,8 @@
 Three rules guided all of it:
 
 1. **Nobody checks their own work.** The specification, the RTL, the model, the devices and the programs were written by different authors, most of them AI models of three companies (section 8).
-   Each one worked from the [specification](spec.md), without looking at what the others wrote.
-2. **Every check has to be able to fail.** Next to each check there is an error planted on purpose that it has to catch. A check that never failed proves nothing.
+   I2S and S/PDIF are the exception: one author wrote the program and the device, and sigrok is the independent judge. Each one worked from the [specification](spec.md), without looking at what the others wrote.
+2. **Every check has to be able to fail.** Next to each check, except the lint, there is an error planted on purpose that it has to catch. A check that never failed proves nothing.
 3. **What was not checked is written down** (section 7).
 
 ## 1. The layers
@@ -40,7 +40,7 @@ everybody implements it faithfully. The most serious ones:
 
 ## 3. Two implementations of one text
 
-The specification says what the chip does in each clock. Two authors who never saw the code of each other turned it into RTL and into a [C++ model](../verif/model). Then both run side by side, with random
+The specification says what the chip does in each clock. The authors of the RTL and the author of the [C++ model](../verif/model) worked from it and never saw the code of each other. Then both run side by side, with random
 programs, random configuration, random eFPGA functions, traffic of the host and noise on the pins, and their whole state is compared in every clock.
 
 When they differ, one of the two is wrong or the text can be read in two ways. All three things happened:
@@ -97,7 +97,7 @@ Each protocol of [`examples/`](../examples) then passes five kinds of tests:
 They run on the C++ model, which is fast, and the first and the last kind also on the RTL. The model starts with random memories when `QUARTET_SEED` is set, because a real SRAM does.
 
 **A third party.** We wrote both ends of these wires. So the decoders of [sigrok](https://sigrok.org), written by other people for real logic analysers, read the same wires, and their list has to be exactly the
-one of the test: the same bytes, in the same order, and nothing else. A run with one wrong bit has to be noticed, for every protocol.
+one of the test: the same bytes, in the same order, and nothing else. A run with one wrong bit has to be noticed, in each of the 13 cases. Sigrok has no decoder for 10BASE-T, and SpaceWire, USB at full speed and the SPI tap have no case.
 
 **A real Linux kernel.** In [`verif/linux`](../verif/linux) the other end of the wires is not a model of a computer but the kernel itself, with the drivers that it has for everybody. It finds the USB port of the chip and makes
 `/dev/ttyACM0`, finds the keyboard and reads its keys, and reaches the Ethernet port with its own ARP. 300 pings, 300 UDP messages and 64 KiB through the serial port, there and back, came without a loss. The chip and the wires are still simulated.
@@ -125,7 +125,8 @@ The first runs found mistakes in our self-test and in our scripts, none in the c
 Without interrupts none of 238 failed.
 
 **Never late.** The thread of a program always runs at the same speed, so the time of each path can be counted. [`quartet.timing`](../verif/timing) follows all of them and says how many clocks are left at each deadline, or gives an
-input with which the program is late. Of the 76 deadlines in the example programs, 60 are proved and 11 may be late because the program says so. The other 5 still need a note about what the other side may do. Is the tool right? 1,450 random programs ran on the
+input with which the program is late. Nearly all the deadlines depend on values that the host writes, such as the length of a bit, so the tool needs their range in [a note](../verif/timing/examples.txt). With the notes, 61 of the 77 deadlines of the examples are proved, 11 may be late on purpose and 5 are open. Without them only one is proved,
+and nothing checks yet that the driver stays within the ranges. Is the tool right? 1,450 random programs ran on the
 C++ model: none that was proved was ever late, and with one clock less than the tool asks for, the tool refuses all of them. 22 broken copies of the tool are all caught.
 
 **An assumption that hid mistakes.** At first a transfer of the host took 7 clocks on the model. On the wire it takes 360 at 8 MHz. Every test passed. With the true time seven of them failed: two promised more Ethernet

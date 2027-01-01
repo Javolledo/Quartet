@@ -18,7 +18,7 @@ at most three processes, and every line with a random choice prints its seed.
   bound can be too careful: most of those are at most 3 clocks away;
 - takes one clock from P. That has to be refused, and if the analysis gives an example, the model has to be late with it.
 
-**The examples.** `examples.txt` has the notes that they need, because their sources are not changed here. It says where each number
+**The examples.** With the notes 61 of 77 deadlines are proved, without them one. `examples.txt` has the notes, because their sources are not changed here. It says where each number
 comes from. They are assumptions: nothing here checks that the host writes only those values.
 
 **Not covered.** The model is the C++ one, not the RTL. The random programs use one thread, and no `swap`, `mov` or `ror4` on a

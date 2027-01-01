@@ -1,6 +1,7 @@
 """Runs the timing analysis on the programs of the examples, as they are and with the notes of examples.txt."""
 
 import argparse
+import re
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -13,6 +14,9 @@ from quartet import timing  # noqa: E402
 
 COLUMNS = {timing.PROVED: "proved", timing.ACCEPTED: "late on purpose", timing.ASSUME: "needs a note",
            timing.LATE: "can be late", timing.OPEN: "not proved"}
+
+PARTS = {"jtag_target/long.s", "jtag_target/mailbox.s"}         # text that jtag_target.py adds to jtag_target.s
+TIMED = re.compile(r"^(waitt|sync|at)\b|,\s*(t|to)\b", re.MULTILINE)
 
 
 def read_notes(path):
@@ -69,6 +73,11 @@ def main():
     files = sorted(str(path.relative_to(ROOT / "examples")) for path in (ROOT / "examples").glob("**/*.s"))
     lost = set(notes) - set(files)
     files = [name for name in files if not args.names or any(part in name for part in args.names)]
+    parts = {name for name in files if name in PARTS}
+    for name in parts:
+        if TIMED.search("\n".join(map(code_of, (ROOT / "examples" / name).read_text().splitlines()))):
+            sys.exit("%s is only a part of a program, and now it has a deadline" % name)
+    files = [name for name in files if name not in parts]
     with ProcessPoolExecutor(3) as pool:
         results = list(pool.map(run, [(name, *notes.get(name, ({}, []))) for name in files]))
     row = "%-32s" + " %15s" * len(COLUMNS) + " %9s"
@@ -85,6 +94,7 @@ def main():
         cells = [str(plain[key]) if plain[key] == noted[key] else "%d > %d" % (plain[key], noted[key]) for key in COLUMNS]
         print(row % (name, *(cell if cell != "0" else "-" for cell in cells), "-" if slack is None else slack))
     print("\nWithout deadlines: " + (", ".join(empty) or "none"))
+    print("Parts that another program includes, without deadlines: " + (", ".join(sorted(parts)) or "none"))
     for name in sorted(lost):
         print("examples.txt has notes for a file that is not there: " + name)
     return 1 if left or lost else 0

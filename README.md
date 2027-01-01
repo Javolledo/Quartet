@@ -35,7 +35,7 @@ instruction set.
 
 ## Protocols
 
-Each one is a folder with the program, the Verilog of its eFPGA, the driver for the host computer and its tests. The device at the other end of the wires is a model written by somebody else from the standard.
+Each one is a folder with the program, the Verilog of its eFPGA, the driver for the host computer and its tests. The device at the other end of the wires is a model written from the standard, by somebody else except for I2S and S/PDIF.
 
 | Protocol | The chip is | Speed | Threads, line units, LUTs |
 |---|---|---|---|
