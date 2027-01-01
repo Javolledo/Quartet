@@ -9,8 +9,9 @@ HERE = Path(__file__).parent
 
 # Words of the page of the thread, as in host.s and keyboard.s
 SEND, SENT, COMMAND, RESULT, RX_HEAD, RX_TAIL, PHASE, FILTER, INHIBIT, SETUP, ANSWER = range(11)
-TX_HEAD, TX_TAIL, KB_RX_HEAD, KB_RX_TAIL, REPLY, LAST, ACK_FRAME, RESEND_FRAME, ECHO_FRAME = range(9)
-ECHO_WORD, RESEND_WORD, KB_SETUP, LOW, LOOK, HIGH, GAP, KB_ANSWER, SAMPLE, REST, CHECKED = range(9, 20)
+TX_HEAD, TX_TAIL, KB_RX_HEAD, KB_RX_TAIL, REPLY, EXPECT = range(6)
+KB_SETUP, LOW, LOOK, HIGH, GAP, KB_ANSWER, SAMPLE, REST, CHECKED = range(11, 20)
+ACK_LIST, RESEND_LIST, ECHO_LIST, ID_LIST, LAST_LIST, TABLE = 20, 22, 24, 26, 30, 32
 HOST_RING, TX_RING, KB_RX_RING, SIZE = 64, 64, 128, 64
 ACKED, NOT_ACKED, NO_CLOCK = 1, 2, 3
 
@@ -20,6 +21,25 @@ ANSWER_MS = 15                  # first clock after a command
 KEYBOARD_US = {KB_SETUP: 15, LOW: 40, LOOK: 5, HIGH: 20, GAP: 55, KB_ANSWER: 100, SAMPLE: 8, REST: 17}
 
 SET_LEDS, ECHO, ACK, RESEND = 0xED, 0xEE, 0xFA, 0xFE
+
+# The keyboard role: what each command gets from the thread, and what it changes
+ONE, MANY, KEEP, DROP = 1, 2, 4, 8  # one value follows; any number of them; leaves that as it is; empties the queue
+ANSWERS = {ACK_LIST: (ACK,), RESEND_LIST: (RESEND,), ECHO_LIST: (ECHO,), ID_LIST: (ACK, 0xAB, 0x83),
+           LAST_LIST: (0xAA,)}      # the thread keeps the last byte it has sent in this one
+COMMANDS = {
+    0xED: (ACK_LIST, ONE),          # set the lights
+    0xEE: (ECHO_LIST, 0),
+    0xEF: (RESEND_LIST, KEEP),      # invalid
+    0xF0: (ACK_LIST, ONE | DROP),   # scan code set
+    0xF1: (RESEND_LIST, KEEP),      # invalid
+    0xF2: (ID_LIST, 0),             # read identification
+    0xF3: (ACK_LIST, ONE),          # typematic rate and delay
+    **{byte: (ACK_LIST, DROP) for byte in range(0xF4, 0xFB)},          # enable, disable, default, all keys
+    **{byte: (ACK_LIST, MANY | DROP) for byte in (0xFB, 0xFC, 0xFD)},  # kind of some keys
+    0xFE: (LAST_LIST, KEEP),        # resend
+    0xFF: (ACK_LIST, DROP),         # reset
+}
+KEYBOARD_WORDS = TABLE + len(COMMANDS)
 
 Code = namedtuple("Code", "data ok")
 
@@ -60,10 +80,12 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui
         data.update({word: 0 for word in (SEND, SENT, COMMAND, RESULT, RX_HEAD, RX_TAIL)})
         data[ANSWER] = round(ANSWER_MS * 1000 / us[PHASE])
     else:
-        data.update({word: 0 for word in (TX_HEAD, TX_TAIL, KB_RX_HEAD, KB_RX_TAIL, REPLY)})
-        data.update({ACK_FRAME: key_frame(ACK), RESEND_FRAME: key_frame(RESEND), ECHO_FRAME: key_frame(ECHO),
-                     LAST: key_frame(0xAA), ECHO_WORD: command_word(ECHO) << 6,
-                     RESEND_WORD: command_word(RESEND) << 6, CHECKED: 0x7FC0})
+        data.update({word: 0 for word in (TX_HEAD, TX_TAIL, KB_RX_HEAD, KB_RX_TAIL, REPLY, EXPECT)})
+        data[CHECKED] = 0x7FC0
+        for start, answer in ANSWERS.items():
+            data.update({start + i: key_frame(byte) for i, byte in enumerate(answer)})
+            data[start + len(answer)] = 0
+        data.update({TABLE + byte - 0xED: start << 8 | flags for byte, (start, flags) in COMMANDS.items()})
     board.thread(thread, program, data=data, group=group, cluster=cluster)
     for name in pins:
         board.pin(name, group=group, cluster=cluster, enable="opendrain")
@@ -146,28 +168,33 @@ class Ps2Host(_Page):
         if result != ACKED:
             raise Ps2Error("the keyboard gives no clock" if result == NO_CLOCK else "no acknowledge")
 
-    def command(self, byte, tries=3):
-        """Sends a byte and takes the ACK of the keyboard. Sends again if it asks for that, or its answer is bad.
-        Codes of keys that arrive meanwhile are kept for receive()."""
-        for _ in range(tries):
-            self._fetch()
-            seen = len(self.pending)
-            self.send(byte)
-            found = []
+    def _acknowledged(self, byte):
+        """Sends a byte and takes the reply of the keyboard: False if that is RESEND, or a bad frame. Codes of keys
+        that arrive meanwhile are kept for receive()."""
+        self._fetch()
+        seen = len(self.pending)
+        self.send(byte)
+        found = []
 
-            def answered():
-                self._fetch()
-                found[:] = [i for i in range(seen, len(self.pending))
-                            if self.pending[i].data in (ACK, RESEND) or not self.pending[i].ok]
-                return found
-            self._wait(answered, "no reply to 0x%02X" % byte)
-            if self.pending.pop(found[0]) == Code(ACK, True):
+        def answered():
+            self._fetch()
+            found[:] = [i for i in range(seen, len(self.pending))
+                        if self.pending[i].data in (ACK, RESEND) or not self.pending[i].ok]
+            return found
+        self._wait(answered, "no reply to 0x%02X" % byte)
+        return self.pending.pop(found[0]) == Code(ACK, True)
+
+    def command(self, byte, value=None, tries=3):
+        """Sends a command, and its value byte if it has one, each to be acknowledged. If the keyboard asks for one
+        again, or its answer is bad, both are sent again."""
+        parts = (byte,) if value is None else (byte, value)
+        for _ in range(tries):
+            if all(self._acknowledged(part) for part in parts):
                 return
         raise Ps2Error("0x%02X is not accepted" % byte)
 
     def set_leds(self, scroll=False, num=False, caps=False):
-        self.command(SET_LEDS)
-        self.command(bool(scroll) | bool(num) << 1 | bool(caps) << 2)
+        self.command(SET_LEDS, bool(scroll) | bool(num) << 1 | bool(caps) << 2)
 
 
 class Ps2Keyboard(_Page):
@@ -188,7 +215,7 @@ class Ps2Keyboard(_Page):
         self._wait(lambda: self._get(TX_TAIL) == self.head, "the host does not take the codes")
 
     def commands(self):
-        """List of Code(data, ok) that the host has sent. The thread has already answered ACK or RESEND.
+        """List of Code(data, ok) that the host has sent. The thread has already answered each.
         Only the last 64 are kept: Code(None, False) stands for older ones that were written over."""
         result = []
         for word in self._take(KB_RX_HEAD, KB_RX_TAIL, KB_RX_RING):

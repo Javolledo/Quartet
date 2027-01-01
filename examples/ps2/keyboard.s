@@ -1,17 +1,13 @@
 ; PS/2 keyboard. Gives the clock for its own codes, which the computer queues, and for the commands of the host, which
-; it answers on its own with ACK, or RESEND after a bad frame. ECHO and RESEND have their own answers.
+; it answers on its own. What each command gets is in a table that ps2.py writes, one word for each from 0xED to 0xFF:
+; the list of frames of the answer in the upper byte, and the flags below. A list ends with a 0.
 ; Both wires are open drain (the pin matrix does it), so driving a 1 releases.
 .equ TX_HEAD, 0         ; computer: frames queued
 .equ TX_TAIL, 1         ; thread: frames sent
 .equ RX_HEAD, 2         ; thread: commands received
 .equ RX_TAIL, 3         ; computer: commands taken
-.equ REPLY, 4           ; thread: frame to send before the queue, 0 for none
-.equ LAST, 5            ; thread: the last frame sent
-.equ ACK_FRAME, 6       ; the answers, as frames: start, data, parity, stop, from bit 0
-.equ RESEND_FRAME, 7
-.equ ECHO_FRAME, 8
-.equ ECHO_WORD, 9       ; the commands of the host, as received
-.equ RESEND_WORD, 10
+.equ REPLY, 4           ; thread: next frame of the list that is being sent, 0 for none
+.equ EXPECT, 5          ; thread: the command waits for a value (ONE) or for any number of them (MANY)
 .equ SETUP, 11          ; DATA moves, or the host's time ends, then CLK falls
 .equ LOW, 12            ; CLK low
 .equ LOOK, 13           ; after CLK is released, look whether the host holds it
@@ -21,6 +17,15 @@
 .equ SAMPLE, 17         ; CLK released to reading DATA of the host
 .equ REST, 18           ; CLK high after reading, before the SETUP of the next clock
 .equ CHECKED, 19        ; data and parity of a command as received
+.equ ACK_LIST, 20       ; the lists, as frames: start, data, parity, stop, from bit 0
+.equ RESEND_LIST, 22
+.equ LAST_LIST, 30      ; thread: the last frame sent that was not a RESEND
+.equ TABLE, 32
+.equ FIRST, 0xED        ; the first byte that is a command
+.equ ONE, 1             ; flags: what EXPECT becomes
+.equ MANY, 2            ; (0 if neither)
+.equ KEEP, 4            ; EXPECT stays as it is
+.equ DROP, 8            ; the frames that wait in the queue are thrown away
 .equ TX_RING, 64
 .equ RX_RING, 128
 .equ SIZE, 64
@@ -48,15 +53,15 @@ watch:  tstp CLK, 0
         tstp DATA, 0
         bnz idle
         bndue watch
-        ld osr, [REPLY]
-        cmpi osr, 0
+        ld r1, [REPLY]
+        cmpi r1, 0
         bnz frame
         mov r1, r4
         andi r1, SIZE-1
         addi r1, TX_RING
-        own r1, r1
+frame:  own r1, r1
         ld osr, [r1]
-frame:  mov r0, osr
+        mov r0, osr
         ldi r2, 11
 tbit:   out DATA
         ld r1, [SETUP]
@@ -82,12 +87,20 @@ high:   ld r1, [HIGH]
         waitt r1
         djnz r2, tbit
 sent:   hi DATA
-        st r0, [LAST]
-        ld r1, [REPLY]
+        ld r1, [RESEND_LIST]
+        cmp r0, r1
+        bz kept
+        st r0, [LAST_LIST]
+kept:   ld r1, [REPLY]
         cmpi r1, 0
         bz queued
-        ldi r1, 0
-        st r1, [REPLY]
+        addi r1, 1
+        own r2, r1
+        ld r2, [r2]
+        cmpi r2, 0
+        bnz more
+        ldi r1, 0               ; the list has ended
+more:   st r1, [REPLY]
         jmp idle
 queued: addi r4, 1
         st r4, [TX_TAIL]
@@ -132,22 +145,44 @@ ack:    lo DATA
         ld r1, [CHECKED]
         and r1, isr
         par r1, r1
-        ld r0, [RESEND_FRAME]
         cmpi r1, 1              ; odd parity
-        bnz answer
+        bnz bad
         li r1, 0x8000
         cmp isr, r1             ; the stop bit is the top one
-        bn answer
-        ld r0, [ECHO_FRAME]
-        ld r1, [ECHO_WORD]
-        cmp isr, r1
-        bz answer
-        ld r0, [LAST]
-        ld r1, [RESEND_WORD]
-        cmp isr, r1
-        bz answer
-        ld r0, [ACK_FRAME]
-answer: st r0, [REPLY]
+        bn bad
+        ror4 r1, isr            ; the byte is in bits 6 to 13
+        shr r1, r1
+        shr r1, r1
+        andi r1, 0xFF
+        ldi r0, FIRST
+        sub r1, r0
+        bn value                ; below the commands
+        addi r1, TABLE
+        own r1, r1
+        ld r1, [r1]
+        tsti r1, KEEP
+        bnz list                ; bnz: the flag is set
+        mov r0, r1
+        andi r0, 3
+        st r0, [EXPECT]
+        tsti r1, DROP
+        bz list
+        ld r4, [TX_HEAD]
+        st r4, [TX_TAIL]
+list:   swap r1, r1
+        andi r1, 0xFF
+        jmp answer
+value:  ld r0, [EXPECT]
+        cmpi r0, 0
+        bz bad                  ; nothing waits for it
+        cmpi r0, ONE
+        bnz yes
+        ldi r0, 0
+        st r0, [EXPECT]
+yes:    ldi r1, ACK_LIST
+        jmp answer
+bad:    ldi r1, RESEND_LIST
+answer: st r1, [REPLY]
         jmp idle
 
 ; one clock for a bit of the host, up to the moment to read it. bnz afterwards: the host holds CLK.

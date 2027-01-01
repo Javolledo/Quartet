@@ -316,7 +316,7 @@ async def responder_bad_neighbour(dut):
         await master._send_byte(0x55, bench.bit_ns)
         frame = await master.request(0x22, 4)
         assert bytes(frame.data) == DATA4, frame
-        assert await bench.host("received", 0x23) is None
+        await bench.fails(lib.BadResponse, "received", 0x23)
 
         other = chip.wire(BUS, 2)
 
@@ -529,44 +529,6 @@ async def responder_framing_error_in_a_zero(dut):
         assert await bench.host("received", 0x23) == b"\x00\x00"
 
 
-# Gaps in bits, for 4 bytes of data: the whole response may take 1.4 x 50 = 70 bits
-SLOW_RESPONSES = [(dict(inter_byte_bits=4.5), True), (dict(space_bits=19), True),        # 69 and 69 bits
-                  (dict(inter_byte_bits=7), False), (dict(space_bits=26), False),        # 79 and 76 bits
-                  (dict(inter_byte_bits=40), False)]
-
-
-@cocotb.test(skip=model_only)
-async def commander_response_time(dut):
-    """The limit of LIN 2.2A is for the whole response, not for each gap."""
-    async with Chip(dut, {BUS: 0}) as chip:
-        bench = Bench(chip, check=False)
-        node = bench.responder(publishes={0x11: (DATA4, True)})
-        await bench.load()
-        for gaps, in_time in SLOW_RESPONSES:
-            node.inject = device.LinResponseInjection(**gaps)
-            if in_time:
-                assert await bench.host("request", 0x11, 4) == DATA4, gaps
-            else:
-                await bench.fails(lib.LinError, "request", 0x11, 4)
-            await delay(250 * bench.bit_ns)                  # the responder finishes what it was sending
-
-
-@cocotb.test(skip=model_only)
-async def responder_response_time(dut):
-    async with Chip(dut, {BUS: 0}) as chip:
-        bench = Bench(chip, role="responder", check=False)
-        master = bench.commander()
-        await bench.load()
-        await bench.host("subscribe", 0x23, 4)
-        for gaps, in_time in SLOW_RESPONSES:
-            await master.publish(0x23, DATA4, response=device.LinResponseInjection(**gaps))
-            await delay(5 * bench.bit_ns)
-            if in_time:
-                assert await bench.host("received", 0x23) == DATA4, gaps
-            else:
-                await bench.fails(lib.BadResponse, "received", 0x23)
-
-
 @cocotb.test(skip=model_only)
 async def responder_read_while_receiving(dut):
     """The computer reads the last response while the next one arrives: it gets the last one, whole."""
@@ -686,4 +648,130 @@ async def fastest_responder(dut):
             break
         best = baud
     print(f"fastest as responder {best} baud", flush=True)
-    assert best == 150_000 and "%d as responder" % (best // 1000) in readme_text(), best
+    assert best == 200_000 and "%d as responder" % (best // 1000) in readme_text(), best
+
+
+async def rest_of_header(master, frame_id, bit_ns):
+    """The break is already on the bus: delimiter, sync field, identifier, and the response that comes."""
+    await master._put(1, 1.5 * bit_ns)
+    await master._send_byte(0x55, bit_ns)
+    await master._send_byte(device.make_pid(frame_id), bit_ns, False, 0.5)
+    return await master._receive_response(master._new_frame(frame_id, None), 4, bit_ns)
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(where=["instead of sync", "instead of identifier", "in the identifier", "in a received byte",
+                           "in our response", "on our last stop bit"])
+async def break_anywhere(dut, where):
+    """LIN 2.2A 2.3.1.2: a break ends whatever is going on, and the new frame is processed."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip, role="responder", check=False)
+        master = bench.commander()
+        bit = bench.bit_ns
+        await bench.load()
+        await bench.host("publish", 0x22, DATA4)
+        await bench.host("subscribe", 0x23, 4)
+
+        async def start_of_header(parts):
+            await master._put(0, 14 * bit)
+            await master._put(1, 1.5 * bit)
+            if parts > 1:
+                await master._send_byte(0x55, bit)
+
+        if where == "on our last stop bit":
+            frame = await master.request(0x22, 4)            # returns in the middle of it, and the next one starts
+            frame = await master.request(0x22, 4)
+            assert bytes(frame.data) == DATA4, frame
+            return
+        elif where == "instead of identifier":
+            await start_of_header(2)
+        elif where == "in the identifier":
+            await start_of_header(2)
+            await master._put(0, bit)                        # start bit and two data bits, then the break
+            await master._put(1, 2 * bit)
+        elif where == "in a received byte":
+            await master.send_header(0x23)
+            await master._send_byte(0x11, bit)
+            await master._put(0, bit)
+            await master._put(1, 2 * bit)
+        else:
+            await master.send_header(0x22, stop_bits=0.5)
+            await delay(17.3 * bit)                          # inside the second byte of the response
+        await master._put(0, 14 * bit)
+        frame = await rest_of_header(master, 0x22, bit)
+        assert frame.checksum_ok and bytes(frame.data) == DATA4, frame
+        if where == "in a received byte":
+            await bench.fails(lib.BadResponse, "received", 0x23)
+
+
+@cocotb.test(skip=model_only)
+async def responder_takes_a_late_response(dut):
+    """LIN 2.2A 2.3.2: nodes do not check the time of a frame. A response is taken up to the next break, and one that
+    the break cuts short is an error."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip, role="responder", check=False)
+        master = bench.commander()
+        await bench.load()
+        await bench.host("subscribe", 0x23, 4)
+        for gaps in (dict(space_bits=40), dict(space_bits=200), dict(inter_byte_bits=7), dict(inter_byte_bits=40)):
+            await master.publish(0x23, DATA4, response=device.LinResponseInjection(**gaps))
+            await delay(5 * bench.bit_ns)
+            assert await bench.host("received", 0x23) == DATA4, gaps
+        await master.publish(0x23, DATA4, header=device.LinHeaderInjection(space_bits=30))
+        await delay(5 * bench.bit_ns)
+        assert await bench.host("received", 0x23) == DATA4, "gap inside the header"
+
+        await master.send_header(0x23)                      # nobody answers: no data and no error
+        await delay(100 * bench.bit_ns)
+        await master.send_header(0x05)
+        await delay(5 * bench.bit_ns)
+        assert await bench.host("received", 0x23) is None
+
+        await master.send_header(0x23)                      # two bytes of five, and then the next frame
+        for byte in DATA4[:2]:
+            await master._send_byte(byte, bench.bit_ns)
+        await delay(30 * bench.bit_ns)
+        assert await bench.host("received", 0x23) is None   # it may still come
+        await master.send_header(0x05)
+        await delay(5 * bench.bit_ns)
+        await bench.fails(lib.BadResponse, "received", 0x23)
+
+
+@cocotb.test(skip=model_only)
+async def commander_slot(dut):
+    """The commander ends a frame when its slot ends, which the caller chooses: 200 bit times unless it says."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip, check=False)
+        node = bench.responder(publishes={0x11: (DATA4, True)})
+        await bench.load()
+        for gaps, slot, in_time in ((dict(space_bits=40), None, True), (dict(inter_byte_bits=7), None, True),
+                                    (dict(inter_byte_bits=40), 250, True), (dict(space_bits=19), 75, True),
+                                    (dict(space_bits=19), 60, False), (dict(space_bits=110), 100, False)):
+            node.inject = device.LinResponseInjection(**gaps)
+            args = (0x11, 4) if slot is None else (0x11, 4, None, slot)
+            if in_time:
+                assert await bench.host("request", *args) == DATA4, gaps
+            else:
+                await bench.fails(lib.LinError, "request", *args)
+            await delay(150 * bench.bit_ns)                  # the responder finishes what it was sending
+
+
+@cocotb.test(skip=model_only)
+async def diagnostic_checksum(dut):
+    """LIN 2.2A 2.3.1.5: identifiers 0x3C and 0x3D always use the classic checksum."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip)
+        node = bench.responder(publishes={0x3D: (DATA8, False)}, listens={0x3C: (8, False)})
+        await bench.load()
+        for method, args in (("publish", (0x3C, DATA8, True)), ("request", (0x3D, 8, True))):
+            try:
+                await bench.host(method, *args)
+            except ValueError as error:
+                print(f"refused: {error}", flush=True)
+            else:
+                raise AssertionError(f"{method} took an enhanced checksum for a diagnostic frame")
+        await bench.host("publish", 0x3C, DATA8, False)
+        assert await bench.host("request", 0x3D, 8) == DATA8
+        await bench.silence()
+        assert [(f.frame_id, f.checksum_ok) for f in node.received] == [(0x3C, True), (0x3D, True)]
+        chip.report.clean()

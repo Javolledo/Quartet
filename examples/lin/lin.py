@@ -12,12 +12,12 @@ OK, STUCK, CLASH = 0, 1, 2
 # and of the responder, as in responder.s
 R_HALF, HEADERS, LAST, CLASHES, FREE, EXTRA = 0, 1, 2, 3, 5, 16
 SLOTS, N_SLOTS, SLOT_SIZE = 96, 10, 16
-S_PID, S_CONTROL, S_DONE, S_WINDOW, S_WORDS, S_BUF = 0, 1, 2, 3, 4, 13
+S_PID, S_CONTROL, S_DONE, S_WORDS, S_BUF = 0, 1, 2, 4, 13
 PUBLISH = 0x80
 BUFFER_WORDS = 9
-BYTE_HALVES = 19                            # from the start edge of a byte to the sample of its stop bit
 
 DIAGNOSTIC_IDS = (0x3C, 0x3D)               # their checksum is always the classic one
+SLOT_BITS = 200                             # what a commander waits for a response: 8 bytes take 90, and may take 126
 
 
 class LinError(Exception):
@@ -41,11 +41,18 @@ def protected_id(frame_id):
     return frame_id | (bit[0] ^ bit[1] ^ bit[2] ^ bit[4]) << 6 | (1 ^ bit[1] ^ bit[3] ^ bit[4] ^ bit[5]) << 7
 
 
+def is_enhanced(frame_id, enhanced=None):
+    """Whether the checksum of this identifier covers it. ValueError for a diagnostic frame with enhanced=True."""
+    if frame_id not in DIAGNOSTIC_IDS:
+        return True if enhanced is None else enhanced
+    if enhanced:
+        raise ValueError("identifiers 0x3C and 0x3D always have the classic checksum")
+    return False
+
+
 def checksum(frame_id, data, enhanced=None):
     """enhanced: over the protected identifier too. LIN 1.x nodes and the diagnostic frames use the classic one."""
-    if enhanced is None:
-        enhanced = frame_id not in DIAGNOSTIC_IDS
-    total = protected_id(frame_id) if enhanced else 0
+    total = protected_id(frame_id) if is_enhanced(frame_id, enhanced) else 0
     for byte in data:
         total += byte
         if total > 255:
@@ -85,12 +92,6 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0",), r
     return program
 
 
-def _window(length):
-    """Half bits that a response may take, counted from the middle of the stop bit of the identifier: its nominal time
-    is 10 bits a byte, and it may be 1.4 times that."""
-    return 28 * (length + 1) + 1
-
-
 class _Page:
     def __init__(self, link, thread, cluster, patience):
         """patience: the longest wait, in units of 65536 clocks of the chip (1.1 ms at 60 MHz)."""
@@ -111,16 +112,20 @@ class LinCommander(_Page):
     def __init__(self, link, *, thread=0, cluster=0, patience=500):
         super().__init__(link, thread, cluster, patience)
         self.number = self._get(DONE)
+        self.half = self._get(HALF)                 # clocks of half a bit
 
-    def _run(self, frame_id, send, receive):
+    def _run(self, frame_id, send, receive, slot=SLOT_BITS):
         if send:
             self._put(BUFFER, send)
-        self._put(PID, [word(protected_id(frame_id)), len(send), receive, _window(max(receive - 1, 0))])
+        # the thread counts from the middle of the stop bit of the identifier, half a bit before the header ends
+        window = 2 * slot + 1
+        self._put(PID, [word(protected_id(frame_id)), len(send), receive, window])
         self.number = (self.number + 1) & 0xFFFF
         self._put(GO, self.number)
         since = self.link.read_word(self.cluster, isa.sys_address("TIMEH"))
         while self._get(DONE) != self.number:
-            if (self.link.read_word(self.cluster, isa.sys_address("TIMEH")) - since) & 0xFFFF > self.patience:
+            waited = (self.link.read_word(self.cluster, isa.sys_address("TIMEH")) - since) & 0xFFFF
+            if waited > self.patience + (window * self.half >> 16):
                 raise LinError("no answer of the thread: is it running?")
         status, got = self._get(STATUS, 2)
         if status != OK:
@@ -133,11 +138,15 @@ class LinCommander(_Page):
             raise ValueError("a frame has 1 to 8 bytes of data")
         self._run(frame_id, [word(b) for b in bytes(data) + bytes((checksum(frame_id, data, enhanced),))], 0)
 
-    def request(self, frame_id, length, enhanced=None):
-        """Header, and the response of a responder: `length` bytes of data."""
+    def request(self, frame_id, length, enhanced=None, slot=SLOT_BITS):
+        """Header, and the response of a responder: `length` bytes of data. slot: the bit times after the header in
+        which it has to be complete, as the schedule of the network gives them to this frame. Send nothing before."""
         if not 1 <= length <= 8:
             raise ValueError("a frame has 1 to 8 bytes of data")
-        words = self._run(frame_id, [], length + 1)
+        if not 1 <= slot <= 16_000:
+            raise ValueError("a slot of 1 to 16000 bit times")
+        is_enhanced(frame_id, enhanced)             # before anything goes on the bus
+        words = self._run(frame_id, [], length + 1, slot)
         if not words:
             raise NoResponse("nobody answers identifier 0x%02X" % frame_id)
         if any(not w & 0x8000 for w in words):
@@ -160,6 +169,7 @@ class LinResponder(_Page):
     def _slot(self, frame_id, length, enhanced, control, words):
         if not 1 <= length <= 8:
             raise ValueError("a frame has 1 to 8 bytes of data")
+        is_enhanced(frame_id, enhanced)
         if frame_id in self.slots:
             index = self.slots[frame_id][0]
         else:
@@ -169,8 +179,7 @@ class LinResponder(_Page):
                 raise LinError("all %d slots are taken" % N_SLOTS)
             index = free[0]
         self._put(index + S_PID, 0)                 # off while it changes
-        # this thread counts the waiting up to the start of the last byte, so without the time of that byte
-        self._put(index + S_CONTROL, [control, 0, _window(length) - BYTE_HALVES])
+        self._put(index + S_CONTROL, [control, 0])
         if words:
             self._put(self._get(index + S_BUF), words)
         self._put(index + S_PID, protected_id(frame_id) << 7 | 0x8000)
@@ -196,7 +205,8 @@ class LinResponder(_Page):
         return new
 
     def received(self, frame_id):
-        """Data of the last complete response since the last call, or None. BadResponse if it is wrong."""
+        """Data of the last response since the last call, or None. BadResponse if it is wrong. A response that stops
+        half way shows when the next frame begins."""
         index, length, enhanced, seen = self.slots[frame_id]
         for _ in range(3):
             done = self._get(index + S_DONE)

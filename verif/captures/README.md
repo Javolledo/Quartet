@@ -19,7 +19,7 @@ Results of 2027-01-01.
 |---|--:|--:|--:|--:|---|
 | UART | 229 | 165 | 161 | 4 | 50 slow, 10 undersampled, 3 word size, 1 analog |
 | DMX512 | 17 | 15 | 15 | 0 | 2 undersampled |
-| LIN | 5 | 5 | 4 | 1 | |
+| LIN | 5 | 5 | 5 | 0 | |
 | CAN | 16 | 6 | 6 | 0 | 8 FD, 2 undersampled |
 | PS/2 | 2 | 2 | 1 | 1 | |
 | SPI target | 158 | 39 | 39 | 0 | 22 fast, 28 mode, 29 undersampled, 25 select, 15 other |

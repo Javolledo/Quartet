@@ -38,12 +38,12 @@ happen. Registers `4C` to `4E` then get `A0 4C 4C`. The controller runs 400 kHz 
 (4 MHz samples; UM10204 asks 1.3), so it is slightly out, but the damage is silent. Ideal controllers up to 418 kbit/s
 with 1.3 us low pass.
 
-## The capture is outside its standard, or too coarse
+**5. Corrected: the LIN responder refused all 58 responses of a slow node.** `uart/lin/lin_generated/stress`, first at
+0.200009 s: 4 data bytes take 82.8 bit times, and the responder gave them 1.4 x 10 x (4 + 1) = 70. All 58 take 1.55 to
+1.66 times the nominal time. LIN 2.2A, 2.3.2, leaves that maximum to the tools that test a network: nodes do not check
+it, and take a frame up to the next break.
 
-**5. LIN stress: the chip rejects all 58 responses.** `uart/lin/lin_generated/stress`, first at 0.200009 s: 4 data
-bytes take 82.8 bit times; the limit is 1.4 x 10 x (4 + 1) = 70 (LIN 2.2A, 2.3.2). All 58 take 1.55 to 1.66 times the
-nominal time. Headers are equal. The chip is right; sigrok does not check time, and the note next to the capture
-("no protocol violations") is wrong.
+## The capture is outside its standard, or too coarse
 
 **6. UART glitches: sigrok reads another byte.** A pulse of one sample (0.5 us) falls on the instant where sigrok
 samples. The file name gives the byte, and the chip reads it.

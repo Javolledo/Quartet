@@ -161,7 +161,7 @@ async def keyboard_limits(dut, inhibit, change, rise_ns, ppm):
         frames = chip.spawn(host.receive(timeout_ns=10e6))
         await bench.host("type", [0x5A])
         assert (await frames).data == 0x5A
-        for byte, reply in ((0x00, 0xFA), (0xFF, 0xFA), (0xEE, 0xEE), (0xFE, 0xEE)):
+        for byte, reply in ((0xF3, 0xFA), (0x00, 0xFA), (0xFF, 0xFA), (0xEE, 0xEE), (0xFE, 0xEE)):
             await delay(100_000)
             assert await host.send(byte)
             assert (await host.receive()).data == reply
@@ -198,7 +198,7 @@ async def fastest(dut):
 def sizes(role):
     """(program words, data words) of a role."""
     words = len(lib.add(Board(), role=role).words)
-    return words, 11 + lib.SIZE if role == "host" else 20 + 2 * lib.SIZE
+    return words, 11 + lib.SIZE if role == "host" else lib.KEYBOARD_WORDS + 2 * lib.SIZE
 
 
 def readme_text():
@@ -510,3 +510,125 @@ async def host_clock_shorted(dut):
         assert await bench.host("receive") == [lib.Code(None, False)]
         await bench.host("set_leds")
         assert [f.data for f in keyboard.received] == [0xED, 0x00]
+
+
+async def answers(host, byte, count=1):
+    """Sends one byte of the host and gives what the keyboard sends back."""
+    await delay(100_000)
+    assert await host.send(byte)
+    return [(await host.receive()).data for _ in range(count)]
+
+
+# Every command of the reference, as (what the host sends, what the keyboard answers)
+COMMANDS = [
+    (0xED, [0xFA]), (0x04, [0xFA]),                        # lights, and their value
+    (0xEE, [0xEE]),                                        # echo
+    (0xEF, [0xFE]),                                        # invalid
+    (0xF0, [0xFA]), (0x02, [0xFA]),                        # scan code set
+    (0xF1, [0xFE]),                                        # invalid
+    (0xF2, [0xFA, 0xAB, 0x83]),                            # identification, low byte first
+    (0xF3, [0xFA]), (0x2B, [0xFA]),                        # rate and delay
+    (0xF4, [0xFA]), (0xF5, [0xFA]), (0xF6, [0xFA]), (0xF7, [0xFA]), (0xF8, [0xFA]), (0xF9, [0xFA]), (0xFA, [0xFA]),
+    (0xFB, [0xFA]), (0x1C, [0xFA]), (0x32, [0xFA]),        # kind of some keys
+    (0xFC, [0xFA]), (0x1C, [0xFA]), (0xFD, [0xFA]), (0x32, [0xFA]),
+    (0xFF, [0xFA]),                                        # reset
+    (0x00, [0xFE]), (0x55, [0xFE]), (0xEC, [0xFE]),        # no command, and none waits for a value
+    (0xED, [0xFA]), (0xEF, [0xFE]), (0x01, [0xFA]),        # an invalid command between: the value is still taken
+    (0x01, [0xFE]),                                        # only one
+    (0xF3, [0xFA]), (0xFE, [0xFA]), (0x20, [0xFA]),        # the same for RESEND
+    (0xED, [0xFA]), (0xEE, [0xEE]), (0x01, [0xFE]),        # another command ends the wait for the value
+    (0xF2, [0xFA, 0xAB, 0x83]), (0xFE, [0x83]),            # RESEND repeats the last byte, not the whole answer
+]
+
+
+@cocotb.test(skip=model_only)
+async def keyboard_commands(dut):
+    async with Chip(dut, {DATA: 0, CLK: 1}) as chip:
+        bench = Bench(chip, role="keyboard")
+        host = bench.host_model()
+        await bench.load()
+        for number, (byte, reply) in enumerate(COMMANDS):
+            assert await answers(host, byte, len(reply)) == reply, (number, hex(byte))
+        await delay(200_000)
+        assert [c.data for c in await bench.host("commands")] == [byte for byte, _ in COMMANDS]
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def keyboard_output_buffer(dut):
+    """F0 and F4 to FD empty the codes that wait to be sent. ECHO and F3 do not."""
+    async with Chip(dut, {DATA: 0, CLK: 1}) as chip:
+        bench = Bench(chip, role="keyboard")
+        host = bench.host_model()
+        await bench.load()
+        hold = chip.wire(CLK, 2)
+        for byte, kept in ((0xF4, False), (0xEE, True), (0xF3, True), (0xF0, False), (0xF6, False), (0xFB, False)):
+            hold.drive(0)                                    # the codes wait while the host holds CLK
+            await delay(200_000)
+            await bench.host("type", [0x21, 0x22])
+            hold.release()
+            reply, = await answers_at_once(host, byte)
+            assert reply in (0xFA, 0xEE), hex(byte)
+            rest = []
+            try:
+                while True:
+                    rest.append((await host.receive(timeout_ns=5e6)).data)
+            except TimeoutError:
+                pass
+            assert rest == ([0x21, 0x22] if kept else []), (hex(byte), rest)
+        chip.report.clean()
+
+
+async def answers_at_once(host, byte):
+    """As answers(), with no wait in which the keyboard could send a queued code first."""
+    assert await host.send(byte)
+    return [(await host.receive()).data]
+
+
+@cocotb.test(skip=model_only)
+async def resend_after_resend(dut):
+    """A RESEND of the keyboard, for a bad frame, is not what a RESEND of the host repeats."""
+    async with Chip(dut, {DATA: 0, CLK: 1}) as chip:
+        bench = Bench(chip, role="keyboard", check=False)
+        host = bench.host_model()
+        await bench.load()
+        assert await answers(host, 0xEE) == [0xEE]
+        host.behaviour.parity_flip = 1
+        assert await answers(host, 0xF4) == [0xFE]
+        host.behaviour.parity_flip = 0
+        assert await answers(host, 0xFE) == [0xEE]
+        assert await answers(host, 0xFE) == [0xEE]
+
+
+class BadReply(device.Ps2Device):
+    """Spoils the parity of its answer to the second byte of the host."""
+
+    async def _send(self, byte):
+        self.behaviour.parity_flip = int(len(self.received) == 2 and not self.spoilt)
+        sent = await super()._send(byte)
+        self.spoilt = self.spoilt or sent and len(self.received) == 2
+        return sent
+
+
+class AsksAgain(device.Ps2Device):
+    """Answers RESEND to the second byte of the host."""
+
+    async def _send(self, byte):
+        if len(self.received) == 2:
+            byte = 0xFE
+        return await super()._send(byte)
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(fault=["bad frame", "resend"])
+async def led_retry(dut, fault):
+    """The answer to the value is bad: the host sends the command again, and then the value."""
+    async with Chip(dut, {DATA: 0, CLK: 1}) as chip:
+        bench = Bench(chip)
+        keyboard = (BadReply if fault == "bad frame" else AsksAgain)(chip.wire(DATA, 0), chip.wire(CLK, 0))
+        keyboard.spoilt = False
+        keyboard.idle()
+        chip.spawn(keyboard.run())
+        await bench.load()
+        await bench.host("set_leds", caps=True)
+        assert [f.data for f in keyboard.received] == [0xED, 0x04, 0xED, 0x04]

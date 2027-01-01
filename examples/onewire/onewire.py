@@ -192,7 +192,7 @@ class OneWire:
         pad = self.command((READ_SCRATCHPAD_18B20,), 9, rom=rom)
         if crc8(pad) or not any(pad):
             raise CrcError("scratchpad " + pad.hex())
-        raw = pad[0] | pad[1] << 8
+        raw = (pad[0] | pad[1] << 8) & -1 << (3 - (pad[4] >> 5 & 3))   # below the resolution the bits are undefined
         return (raw - 0x10000 if raw & 0x8000 else raw) / 16
 
     # -- DS2431 ----------------------------------------------------------------

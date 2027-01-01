@@ -1,7 +1,7 @@
 # PS/2
 
 Host of a keyboard (`role="host"`), or the keyboard. One thread, no line unit, no LUTs. Host: 116 program words, 75 data.
-Keyboard: 137 and 148.
+Keyboard: 167 and 179.
 
 Pins: `pins=(data, clk)`, two uio with pull-ups. Settings: `role`, `hz`, `threads`, `group`, `cluster`, `times`.
 
@@ -18,8 +18,8 @@ for code, ok in keyboard.receive(3):
     print(code, ok)
 ```
 
-Keyboard role: `Ps2Keyboard(link).type(codes)` and `.commands()`, the last 64 of which are kept. The thread itself
-answers ACK, RESEND and ECHO.
+Keyboard role: `Ps2Keyboard(link).type(codes)` and `.commands()`, the last 64. The thread answers every command and
+value; the computer types 0xAA 300 to 500 ms after 0xFF, and the set number after 0xF0 0x00.
 
 Measured: keyboard clocks 2.8 to 83 kHz (the host's 2 us filter), pull-ups rising in 1.5 us, chip ±100 ppm. A pulse
 inside a frame restarts it: `ok` is False, then the code comes again.

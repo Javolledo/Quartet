@@ -20,7 +20,8 @@ print(node.request(0x11, 4))
 Responder: `LinResponder(link)` with `publish(id, data)`, `subscribe(id, length)`, `received(id)`, ten identifiers.
 It takes the chip's clock and does not measure the sync field.
 
-A response may take 1.4 times its nominal time. Measured: a peer 4.5 % off passes; up to 400 kbit/s as commander, 150
-as responder (instruction time). No wake-up or sleep frames.
+A commander waits `slot` bit times for a response, 200 unless `request` says otherwise; a responder takes one up to
+the next break (LIN 2.2A, 2.3.2). Measured: a peer 4.5 % off passes; up to 400 kbit/s as commander, 200 as responder
+(instruction time). No wake-up or sleep frames.
 
 Standard: LIN 2.2A.

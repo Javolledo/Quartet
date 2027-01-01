@@ -429,3 +429,56 @@ async def readme(dut, kind):
         await chip.host(lambda link: exec(code, {"link": link, "print": printed.append}))
         assert printed == [25.0625 if kind == "Ds18b20" else b"8 bytes!"], printed
         chip.report.clean()
+
+
+class UndefinedBits(device.Ds18b20):
+    """Sends ones in the bits of the temperature that the data sheet leaves undefined below the resolution."""
+
+    async def send(self, data):
+        if len(data) == 9:
+            undefined = (1 << 3 - (data[4] >> 5 & 3)) - 1
+            data = bytes((data[0] | undefined,)) + data[1:8]
+            data += bytes((device.crc8(data),))
+        await super().send(data)
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(bits=[9, 10, 11, 12])
+async def resolution(dut, bits):
+    """DS18B20, Fig. 2: with less than 12 bits the low bits of the register are undefined."""
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench = Bench(chip)
+        thermometer = bench.device(UndefinedBits, celsius=-10.5, conversion_ns=5e5)
+        thermometer.settings = bytes((75, 70, (bits - 9) << 5 | 0x1F))
+        bench.add_device(thermometer)
+        await bench.load()
+        assert await bench.host("temperature") == -10.5
+        chip.report.clean()
+
+
+@cocotb.test(skip=model_only)
+async def overdrive_recovery(dut):
+    """DS2431, tREC: the bus is high for 2 us between two slots, with a fast chip clock and a slow pull-up."""
+    async with Chip(dut, {BUS: 0}, ppm=100) as chip:
+        bench = Bench(chip, rise_ns=500)
+        memory = bench.device(device.Ds2431)
+        bench.add_device(memory)
+        await bench.load()
+        await bench.host("overdrive")
+        highs = []
+
+        async def measure():
+            line = chip.wire(BUS)
+            await line.falling()                             # the reset pulse of the command
+            for _ in range(3):
+                await line.rising()                          # its end, and the presence pulse
+                await line.falling()
+            while True:
+                await line.wait_level(1)
+                since = get_sim_time("ps")
+                await line.falling()
+                highs.append(get_sim_time("ps") - since)
+        task = chip.spawn(measure())
+        await bench.host("read_memory", 0, 2)
+        task.cancel()
+        assert len(highs) > 40 and min(highs) >= 2_000_000, (len(highs), min(highs))
