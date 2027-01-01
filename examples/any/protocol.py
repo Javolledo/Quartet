@@ -91,6 +91,11 @@ def checker_gap(spec, frames=()):
     return need if need > wire.min_gap_bits(spec) else None
 
 
+def host_clock(hz):
+    """A host of 8 MHz, or slower next to a slow chip: at most a sixth of its clock."""
+    return min(8_000_000, hz / 6.5)
+
+
 def free(chip):
     """The devices of an earlier test let the wires go."""
     for name in (DATA, SECOND, SHOWN):
@@ -180,7 +185,7 @@ async def receives(dut, spec, sign):
     board = Board()
     receiver = rx.add(board, spec, pins=(DATA, SECOND), found=compiled(spec["id"]))
     spoiled(board, False)
-    async with Chip(dut, {DATA: 0, SECOND: 1}, hz=receiver.hz) as chip:
+    async with Chip(dut, {DATA: 0, SECOND: 1}, hz=receiver.hz, host_hz=host_clock(receiver.hz)) as chip:
         free(chip)
         clock = spec["clock"]
         device = Transmitter(spec, wires(chip, spec), Timebase(sign * clock["ppm"], clock["jitter_ns"], seed=spec["id"]))
@@ -245,7 +250,7 @@ async def sends(dut, spec, sign):
     board = Board()
     sender = tx.add(board, spec, pins=(DATA, SECOND), found=compiled(spec["id"]))
     spoiled(board, True, sender.units[-1], linecode.clocked(spec))
-    async with Chip(dut, {DATA: 0, SECOND: 1, SHOWN: 2}, hz=sender.hz) as chip:
+    async with Chip(dut, {DATA: 0, SECOND: 1, SHOWN: 2}, hz=sender.hz, host_hz=host_clock(sender.hz)) as chip:
         free(chip)
         listener = wires(chip, spec, None)
         sent = payloads(spec, rng)
@@ -310,7 +315,7 @@ async def streams(dut, spec, bytes_each):
     bit, gap = 1e9 / spec["rate_bps"], checker_gap(spec) or wire.min_gap_bits(spec)
     speaks, board = spec["conversation"]["mode"] == "only_speak", Board()
     made = (rx if speaks else tx).add(board, spec, pins=(DATA, SECOND), found=compiled(spec["id"]))
-    async with Chip(dut, {DATA: 0, SECOND: 1}, hz=made.hz) as chip:
+    async with Chip(dut, {DATA: 0, SECOND: 1}, hz=made.hz, host_hz=host_clock(made.hz)) as chip:
         free(chip)
         pins = wires(chip, spec, 0 if speaks else None)
         device = Transmitter(spec, pins, Timebase(spec["clock"]["ppm"], spec["clock"]["jitter_ns"], seed=spec["id"]))
@@ -382,7 +387,7 @@ async def answers(dut, spec, sign):
     table = four_answers(spec, rng)
     a = answer.add(board, spec, table, pins=(DATA, SECOND), found=compiled(spec["id"]))
     spoiled(board, True, a.units[-1], linecode.clocked(spec))
-    async with Chip(dut, {DATA: 0, SECOND: 1}, hz=a.hz) as chip:
+    async with Chip(dut, {DATA: 0, SECOND: 1}, hz=a.hz, host_hz=host_clock(a.hz)) as chip:
         free(chip)
         clock, listener, pins = spec["clock"], wires(chip, spec, None), wires(chip, spec)
         time = Timebase(sign * clock["ppm"], clock["jitter_ns"], seed=spec["id"])
@@ -489,7 +494,7 @@ async def by_hand(dut):
     sender = protocols.add(board, protocols.describe(**common, mode="only_listen"), thread=0)
     receiver = protocols.add(board, protocols.describe(**common, mode="only_speak"), thread=2)
     assert sender.hz == receiver.hz
-    async with Chip(dut, {DATA: 0, SECOND: 1}, hz=sender.hz) as chip:
+    async with Chip(dut, {DATA: 0, SECOND: 1}, hz=sender.hz, host_hz=host_clock(sender.hz)) as chip:
         free(chip)
         await chip.load(board, {on_chip.thread: protocols.program_of(on_chip) for on_chip in (sender, receiver)})
         out = await chip.host(lambda link: protocols.open_port(link, sender))

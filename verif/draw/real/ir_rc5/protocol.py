@@ -35,7 +35,7 @@ async def chip_sends(dut):
     """The two outputs, with and without carrier."""
     board = Board()
     add(board, hz=HZ)
-    chip = Chip(dut, PINS, hz=HZ)
+    chip = Chip(dut, PINS, hz=HZ, host_hz=HZ / 8)
     async with chip:
         await chip.load(board)
         ends = []
@@ -56,7 +56,7 @@ async def chip_sends(dut):
 async def listen(dut, carrier, ppm, spoil=None):
     board = Board()
     add(board, hz=HZ, active="high" if carrier else "low")
-    chip = Chip(dut, PINS, hz=HZ)
+    chip = Chip(dut, PINS, hz=HZ, host_hz=HZ / 8)
     if carrier:
         chip.pull("ui3", 0)
     async with chip:

@@ -23,7 +23,7 @@ sys.path[:0] = [str(ROOT / "verif" / "draw")]
 from draw import draw_protocols  # noqa: E402
 
 VERDICTS = ("speaks", "no fit", "fails", "our error", "not judged")
-LIMIT = 2400                        # seconds for one protocol: at 10 kbit/s the simulation is long
+LIMIT = 9000 if os.environ.get("CHIP") == "rtl" else 2400   # seconds for one protocol: at 10 kbit/s the simulation is long
 CASES = {"only_speak": 2, "only_listen": 2, "cmd_resp": 2}
 
 
