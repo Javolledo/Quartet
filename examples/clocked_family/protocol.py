@@ -1,0 +1,1348 @@
+"""The protocols of clocked_family, each one as the device and as the controller of its bus, with two busy neighbours.
+The other end of the wires is a model in this file; what judges the wires is sigrok_cases.py."""
+import os
+
+import cocotb
+from cocotb.triggers import First, Timer
+from cocotb.utils import get_sim_time
+
+from bench import Chip
+from common import Timebase, delay
+from quartet.asm import assemble
+from quartet.board import Board
+
+import clocked_family as fam
+import vectors
+
+RTL = os.getenv("CHIP") == "rtl"
+PPM = 100                               # of the chip; the other side is this much off in the other direction
+
+NOISE = """
+.pin P, uo4
+        ldi   r0, 0
+loop:   addi  r0, 1
+        andi  r0, 0x3F                  ; words of the memory, never a register: a read of RXD would clear its flag
+        lo    P
+        ld    r1, [r0]
+        hi    P
+        jmp   loop
+"""
+
+
+def noise(board, threads=(1, 3), group=1):
+    """Two neighbours that never rest. They only read the memory."""
+    for thread, pin in zip(threads, ("uo4", "uo5")):
+        board.thread(thread, assemble(NOISE, pins={"P": pin}), group=group)
+        board.pin(pin, group=group)
+
+
+def wires(*names):
+    return {name: number for number, name in enumerate(names)}
+
+
+def new_chip(dut, routes):
+    return Chip(dut, routes, ppm=PPM)
+
+
+def theirs(jitter_ns=2):
+    return Timebase(ppm=-PPM, jitter_ns=jitter_ns)
+
+
+UIO4 = ("uio0", "uio1", "uio2", "uio3", "uo4", "uo5")
+
+
+# ---------------------------------------------------------------- Microwire 93C46
+class MwMaster:
+    """A controller of a 93C46: SK low between the bits, DI moves while it is low, DO is read before each fall."""
+
+    def __init__(self, chip, half):
+        self.cs, self.sk, self.di = (chip.wire(name, 0) for name in ("uio0", "uio1", "uio2"))
+        self.do, self.half, self.time = chip.wire("uio3"), half, theirs()
+        for wire in (self.cs, self.sk, self.di):
+            wire.drive(0)
+
+    async def command(self, bits, count):
+        """`count` clocks with CS high: the bits of `bits` (a string), then zeros. Returns DO of each clock."""
+        got = []
+        self.cs.drive(1)
+        await self.time.wait(self.half)
+        for bit in (bits + "0" * count)[:count]:
+            self.di.drive(int(bit))
+            await self.time.wait(self.half)
+            self.sk.drive(1)
+            await self.time.wait(self.half)
+            got.append(self.do.read())
+            self.sk.drive(0)
+        await self.time.wait(self.half)
+        self.cs.drive(0)
+        self.di.drive(0)
+        await self.time.wait(2 * self.half)
+        return got
+
+    async def status(self):
+        """CS high with no clock: DO is low while the part programs, and high when it is over."""
+        self.cs.drive(1)
+        await self.time.wait(self.half)
+        assert self.do.read() == 0, "busy"
+        assert await self.do.wait_level(1, timeout_ns=2_000_000), "never ready"
+        await self.time.wait(self.half)
+        self.cs.drive(0)
+        await self.time.wait(2 * self.half)
+
+
+def word(bits):
+    return int("".join(map(str, bits)), 2)
+
+
+def mw_head(op, address):
+    return "1%s%s" % (format(op, "02b"), format(address, "06b"))
+
+
+async def run_eeprom(dut, half):
+    board = Board()
+    fam.Eeprom93C46.add(board, words=vectors.MW_WORDS, write_ms=0.25)
+    noise(board)
+    async with new_chip(dut, wires(*UIO4)) as chip:
+        chip.pull("uio3", rise_ns=20)
+        master = MwMaster(chip, half)
+        await chip.load(board)
+        await delay(3_000)
+        expected = list(vectors.MW_WORDS)
+
+        async def read(address, n=1):
+            got = await master.command(mw_head(2, address), 9 + 16 * n)
+            assert got[8] == 0, "the dummy bit"
+            values = [word(got[9 + 16 * i:25 + 16 * i]) for i in range(n)]
+            assert values == [expected[(address + i) % 64] for i in range(n)], (address, [hex(v) for v in values])
+
+        for address in vectors.MW_READS:
+            await read(address)
+        address, value = vectors.MW_WRITE
+        await master.command(mw_head(1, address) + format(value, "016b"), 25)     # not enabled: nothing happens
+        await delay(5_000)
+        await read(address)
+        await master.command("100110000", 9)                                       # EWEN
+        await master.command(mw_head(1, address) + format(value, "016b"), 25)
+        expected[address] = value
+        await master.status()
+        await read(address - 1, 3)                                                 # sequential
+        await master.command(mw_head(3, 7), 9)                                     # ERASE
+        expected[7] = 0xFFFF
+        await master.status()
+        await read(7)
+        await master.command("100010000" + format(vectors.MW_ALL, "016b"), 25)     # WRAL
+        expected = [vectors.MW_ALL] * 64
+        await master.status()
+        await read(63, 2)
+        await master.command("100100000", 9)                                       # ERAL
+        expected = [0xFFFF] * 64
+        await master.status()
+        await master.command("100000000", 9)                                       # EWDS
+        await master.command(mw_head(1, 3) + "0" * 16, 25)
+        await delay(5_000)
+        await read(3)
+        got = await chip.host(lambda link: (fam.Eeprom93C46(link).read(), fam.Eeprom93C46(link).cycles()))
+        assert got == (expected, 4), got[1]
+
+
+@cocotb.test()
+async def mw_eeprom(dut):
+    """The chip is a 93C46, SK at 1 MHz."""
+    await run_eeprom(dut, 500)
+
+
+@cocotb.test(skip=RTL)
+async def mw_eeprom_slow(dut):
+    """The same at 250 kHz."""
+    await run_eeprom(dut, 2_000)
+
+
+class MwModel:
+    """A 93C46 as its data sheet says it, 64 x 16."""
+
+    def __init__(self, cs, sk, di, do, words, busy_ns=20_000):
+        self.cs, self.sk, self.di, self.do = cs, sk, di, do
+        self.words, self.busy_ns, self.enabled = list(words), busy_ns, False
+        self.ready_at = 0
+
+    async def run(self):
+        self.do.release()
+        while True:
+            await self.cs.rising()
+            bits, out, pending = [], None, None
+            if self.ready_at:                           # the status, until a start bit
+                left = round(self.ready_at - get_sim_time("ns"))
+                self.do.drive(0 if left > 0 else 1)
+                if left > 0:
+                    await First(Timer(left, unit="ns"), self.cs.falling(), self.sk.rising())
+                    if self.cs.read():
+                        self.do.drive(1)
+            while self.cs.read():
+                await First(self.sk.rising(), self.cs.falling())
+                if not self.cs.read():
+                    break
+                if not bits and not self.di.read():
+                    continue                            # no start bit yet
+                if self.ready_at:
+                    self.ready_at = 0
+                    self.do.release()
+                bits.append(self.di.read())
+                await Timer(100, unit="ns")
+                if out is not None:
+                    self.do.drive(out.pop(0))
+                    if not out:
+                        address = (address + 1) % 64
+                        out = [int(b) for b in format(self.words[address], "016b")]
+                elif len(bits) == 9:
+                    op, address = word(bits[1:3]), word(bits[3:9])
+                    if op == 2:
+                        out = [int(b) for b in format(self.words[address], "016b")]
+                        self.do.drive(0)
+                if len(bits) >= 9:
+                    pending = word(bits[1:3]), word(bits[3:9]), bits[9:]
+            self.do.release()
+            if pending and pending[0] != 2:
+                self.execute(*pending)
+
+    def execute(self, op, address, data):
+        kind = address >> 4 if op == 0 else None
+        if kind == 3 or kind == 0:
+            self.enabled = kind == 3
+            return
+        if not self.enabled:
+            return
+        value = word(data) if len(data) == 16 else None
+        if op == 3:
+            self.words[address] = 0xFFFF
+        elif op == 1 and value is not None:
+            self.words[address] = value
+        elif kind == 2:
+            self.words = [0xFFFF] * 64
+        elif kind == 1 and value is not None:
+            self.words = [value] * 64
+        else:
+            return
+        self.ready_at = get_sim_time("ns") + self.busy_ns
+
+
+async def run_mw_controller(dut, hz):
+    board = Board()
+    fam.Eeprom93C46Controller.add(board, hz=hz)
+    noise(board)
+    async with new_chip(dut, wires(*UIO4)) as chip:
+        chip.pull("uio3", rise_ns=20)
+        model = MwModel(*(chip.wire(name) for name in ("uio0", "uio1", "uio2")), chip.wire("uio3", 0), vectors.MW_WORDS)
+        chip.spawn(model.run())
+        await chip.load(board)
+        await delay(3_000)
+
+        def work(link):
+            eeprom = fam.Eeprom93C46Controller(link)
+            got = [eeprom.read(address) for address in vectors.MW_READS]
+            eeprom.write_enable()
+            eeprom.write(*vectors.MW_WRITE)
+            got.append(eeprom.read(vectors.MW_WRITE[0]))
+            eeprom.erase(7)
+            got.append(eeprom.read(7))
+            eeprom.write_disable()
+            return got
+
+        got = await chip.host(work)
+        assert got == [vectors.MW_WORDS[a] for a in vectors.MW_READS] + [vectors.MW_WRITE[1], 0xFFFF], got
+        assert not model.enabled
+
+
+@cocotb.test()
+async def mw_controller(dut):
+    """The chip reads and writes a 93C46 at 500 kHz."""
+    await run_mw_controller(dut, 500_000)
+
+
+# ---------------------------------------------------------------- SLE4442
+SLE_WIRES = ("uio0", "uio1", "uio2", "uo4", "uo5")
+
+
+class SleMaster:
+    """A reader of the card: it moves RST and CLK, and I/O as an open drain."""
+
+    def __init__(self, chip, half=10_000):
+        self.rst, self.clk = chip.wire("uio0", 0), chip.wire("uio1", 0)
+        self.io, self.half, self.time = chip.wire("uio2", 0), half, theirs(100)
+        self.rst.drive(0)
+        self.clk.drive(0)
+        self.io.release()
+
+    def level(self, value):
+        self.io.open_drain(value)
+
+    async def wait(self):
+        await self.time.wait(self.half)
+
+    async def pulse(self):
+        """CLK high and low again. Returns I/O at the end of the high time."""
+        self.clk.drive(1)
+        await self.wait()
+        value = self.io.read()
+        self.clk.drive(0)
+        await self.wait()
+        return value
+
+    async def bytes(self, count):
+        out = []
+        for _ in range(count):
+            value = 0
+            for i in range(8):
+                value |= await self.pulse() << i
+            out.append(value)
+        return bytes(out)
+
+    async def reset(self):
+        self.rst.drive(1)
+        await self.wait()
+        await self.pulse()
+        self.rst.drive(0)
+        await self.wait()
+        return await self.bytes(4)
+
+    async def interrupt(self):
+        self.rst.drive(1)
+        await self.wait()
+        self.rst.drive(0)
+        await self.wait()
+
+    async def command(self, control, address, data):
+        self.clk.drive(1)
+        await self.wait()
+        self.level(0)                                   # START
+        await self.wait()
+        self.clk.drive(0)
+        word = control | address << 8 | data << 16
+        for i in range(24):
+            self.level(word >> i & 1)
+            await self.wait()
+            await self.pulse()
+        self.level(0)
+        await self.wait()
+        self.clk.drive(1)
+        await self.wait()
+        self.level(1)                                   # STOP
+        await self.wait()
+        self.clk.drive(0)
+        await self.wait()
+
+    async def processing(self):
+        """Clocks until the card lets go of I/O."""
+        for count in range(1, 400):
+            if await self.pulse():
+                return count
+        raise AssertionError("the card stays busy")
+
+
+async def sle_script(reader):
+    """The same session for the model of the reader and (in the same order) for the chip as the reader."""
+    code, (first, second) = vectors.SLE_CODE, vectors.SLE_UPDATE
+    assert await reader.reset() == vectors.SLE_MEMORY[:4]
+    await reader.command(0x30, 0x40, 0)
+    assert await reader.bytes(8) == vectors.SLE_MEMORY[0x40:0x48]
+    await reader.interrupt()
+    await reader.command(0x31, 0, 0)
+    assert await reader.bytes(4) == bytes([7, 0, 0, 0])
+    await reader.command(0x38, *first)                  # without the code: nothing is written
+    await reader.processing()
+    for control, address, data in ((0x39, 0, 6), (0x33, 1, code[0]), (0x33, 2, code[1]), (0x33, 3, code[2]),
+                                   (0x39, 0, 0xFF)):
+        await reader.command(control, address, data)
+        await reader.processing()
+    await reader.command(0x31, 0, 0)
+    assert await reader.bytes(4) == bytes([7]) + code
+    for address, value in (first, second):
+        await reader.command(0x38, address, value)
+        assert 120 <= await reader.processing() <= 130
+    await reader.command(0x30, 0x3F, 0)
+    assert await reader.bytes(4) == bytes([vectors.SLE_MEMORY[0x3F], first[1], second[1], vectors.SLE_MEMORY[0x42]])
+    await reader.interrupt()
+    await reader.command(0x3C, 5, vectors.SLE_MEMORY[5])
+    await reader.processing()
+    await reader.command(0x38, 5, 0)                    # protected now
+    await reader.processing()
+    await reader.command(0x34, 0, 0)
+    assert await reader.bytes(4) == bytes([0xDF, 0xFF, 0xFF, 0xFF])
+    await reader.command(0x30, 0xFC, 0)
+    assert await reader.bytes(4) == vectors.SLE_MEMORY[0xFC:]
+    await reader.command(0x30, 5, 0)
+    assert await reader.bytes(1) == vectors.SLE_MEMORY[5:6]
+    await reader.interrupt()
+
+
+async def sle_short(reader, busy):
+    """Reset, the code, one update and its reading: what the RTL runs."""
+    code, (address, value) = vectors.SLE_CODE, vectors.SLE_UPDATE[0]
+    assert await reader.reset() == vectors.SLE_MEMORY[:4]
+    for control, where, data in ((0x39, 0, 6), (0x33, 1, code[0]), (0x33, 2, code[1]), (0x33, 3, code[2]),
+                                 (0x39, 0, 0xFF), (0x38, address, value)):
+        await reader.command(control, where, data)
+        assert busy - 3 <= await reader.processing() <= busy + 7
+    await reader.command(0x30, address, 0)
+    assert await reader.bytes(1) == bytes([value])
+    await reader.interrupt()
+
+
+@cocotb.test()
+async def sle_card(dut):
+    """The chip is the card, CLK at 50 kHz. On the RTL, a short session at 200 kHz."""
+    busy = 20 if RTL else 123
+    board = Board()
+    fam.Sle4442.add(board, memory=vectors.SLE_MEMORY, code=vectors.SLE_CODE, busy=busy)
+    noise(board)
+    chip = new_chip(dut, wires(*SLE_WIRES))
+    chip.pull("uio0", level=0)                      # the resistors of a card holder
+    chip.pull("uio2", rise_ns=1_000)
+    async with chip:
+        master = SleMaster(chip)
+        await chip.load(board)
+        await delay(5_000)
+        if RTL:
+            master.half = 2_500
+            await sle_short(master, busy)
+        else:
+            await sle_script(master)
+        memory, protected = await chip.host(lambda link: (fam.Sle4442(link).read(), fam.Sle4442(link).protected()))
+        expected = bytearray(vectors.SLE_MEMORY)
+        for address, value in vectors.SLE_UPDATE[:1] if RTL else vectors.SLE_UPDATE:
+            expected[address] = value
+        assert memory == bytes(expected) and protected == ([] if RTL else [5])
+
+
+async def sle_model(rst, clk, io, memory, code, busy=123):
+    """A card SLE4442 as its data sheet says it."""
+    memory, security, protection = bytearray(memory), bytearray([7, *code]), 0xFFFFFFFF
+    matched, cleared = set(), False
+    io.release()
+    state = {"out": [], "busy": 0, "bits": None}
+
+    def put(bit):
+        io.open_drain(bit)
+
+    while True:
+        before = (rst.read(), clk.read(), io.read())
+        await First(rst.change(), clk.change(), io.change())
+        await Timer(100, unit="ns")
+        now = (rst.read(), clk.read(), io.read())
+        if now[0]:
+            if not before[0]:
+                state["reset"] = False
+            if now[1] and not before[1]:
+                state["reset"] = True
+            state.update(out=[], busy=0, bits=None)
+            io.release()
+        elif before[0]:
+            if state.get("reset"):
+                state["out"] = [memory[i // 8] >> i % 8 & 1 for i in range(32)]
+                put(state["out"].pop(0))
+                state["sending"] = True
+        elif before[1] and now[1] and before[2] and not now[2] and not state["out"] and not state["busy"]:
+            state["bits"] = []                          # START
+        elif before[1] and now[1] and not before[2] and now[2] and state["bits"] is not None:
+            bits = state["bits"]
+            state["command"] = [sum(b << i for i, b in enumerate(bits[j:j + 8])) for j in (0, 8, 16)]
+            state["bits"] = None
+        elif now[1] and not before[1] and state["bits"] is not None:
+            state["bits"].append(now[2])
+        elif before[1] and not now[1]:
+            if "command" in state:
+                control, address, data = state.pop("command")
+                verified = len(matched) == 3
+                if control == 0x30:
+                    state["out"] = [memory[i // 8] >> i % 8 & 1 for i in range(8 * address, 2048)]
+                elif control in (0x31, 0x34):
+                    shown = [security[0], *(security[1:] if verified else (0, 0, 0))]
+                    shown = shown if control == 0x31 else list(protection.to_bytes(4, "little"))
+                    state["out"] = [shown[i // 8] >> i % 8 & 1 for i in range(32)]
+                else:
+                    state["busy"] = busy + 1
+                    if control == 0x33 and cleared and security[address] == data:
+                        matched.add(address)
+                    elif control == 0x39 and address == 0:
+                        cleared |= not verified
+                        security[0] = data & 7 if verified else security[0] & data
+                    elif control == 0x38 and verified and (address >= 32 or protection >> address & 1):
+                        memory[address] = data
+                    elif control == 0x3C and verified and memory[address] == data:
+                        protection &= ~(1 << address)
+                if state["out"]:
+                    state["sending"] = True
+                    put(state["out"].pop(0))
+                elif state["busy"]:
+                    put(0)
+                    state["busy"] -= 1
+            elif state["out"]:
+                put(state["out"].pop(0))
+            elif state["busy"]:
+                state["busy"] -= 1
+                if not state["busy"]:
+                    io.release()
+            elif state.get("sending"):
+                io.release()
+                state["sending"] = False
+
+
+class ChipReader:
+    """The chip as the reader, with the methods of SleMaster."""
+
+    def __init__(self, chip):
+        self.chip, self.answer = chip, b""
+
+    async def _do(self, name, *args):
+        return await self.chip.host(lambda link: getattr(fam.Sle4442Reader(link), name)(*args))
+
+
+async def run_sle_reader(dut, hz):
+    board = Board()
+    fam.Sle4442Reader.add(board, hz=hz)
+    noise(board)
+    chip = new_chip(dut, wires(*SLE_WIRES))
+    chip.pull("uio0", level=0)
+    chip.pull("uio2", rise_ns=1_000)
+    async with chip:
+        chip.spawn(sle_model(chip.wire("uio0"), chip.wire("uio1"), chip.wire("uio2", 0), vectors.SLE_MEMORY,
+                             vectors.SLE_CODE, busy=20 if RTL else 123))
+        await chip.load(board)
+        await delay(5_000)
+        (first, second), code = vectors.SLE_UPDATE, vectors.SLE_CODE
+
+        def work(link):
+            card = fam.Sle4442Reader(link)
+            got = [card.reset(), card.read(0x40, 8), card.security()]
+            assert card.present(code)
+            clocks = [card.update(*first), card.update(*second)]
+            got += [card.read(0x3F, 4)]
+            card.protect(5, vectors.SLE_MEMORY[5])
+            got += [card.protection(), card.read(0xFC, 4)]
+            return got, clocks
+
+        def short(link):
+            card = fam.Sle4442Reader(link)
+            got = [card.reset()]
+            assert card.present(code)
+            clocks = card.update(*first)
+            return got + [card.read(first[0], 1)], clocks
+
+        if RTL:
+            got, clocks = await chip.host(short)
+            assert got == [vectors.SLE_MEMORY[:4], bytes([first[1]])] and 20 <= clocks <= 27, (got, clocks)
+            return
+        got, clocks = await chip.host(work)
+        memory = vectors.SLE_MEMORY
+        assert got == [memory[:4], memory[0x40:0x48], bytes([7, 0, 0, 0]),
+                       bytes([memory[0x3F], first[1], second[1], memory[0x42]]), bytes([0xDF, 0xFF, 0xFF, 0xFF]),
+                       memory[0xFC:]], got
+        assert all(120 <= n <= 130 for n in clocks), clocks
+
+
+@cocotb.test()
+async def sle_reader(dut):
+    """The chip reads and writes a card at 50 kHz; on the RTL, at 200 kHz and less of it."""
+    await run_sle_reader(dut, 200_000 if RTL else 50_000)
+
+
+# ---------------------------------------------------------------- TLC5620
+TLC_WIRES = ("uio0", "uio1", "uio2", "uio3", "uo4", "uo5")
+
+
+def tlc_state(writes):
+    state = [(False, 0)] * 4
+    for channel, value, double in writes:
+        state[channel] = (double, value)
+    return state
+
+
+async def run_dac(dut, half):
+    board = Board()
+    fam.Tlc5620.add(board)
+    noise(board)
+    async with new_chip(dut, wires(*TLC_WIRES)) as chip:
+        load, clock, data, ldac = (chip.wire(name, 0) for name in TLC_WIRES[:4])
+        load.drive(1)
+        clock.drive(0)
+        data.drive(0)
+        ldac.drive(1)
+        await chip.load(board)
+        time = theirs()
+        await delay(3_000)
+
+        async def send(channel, value, double, extra=0):
+            word = channel << 9 | double << 8 | value
+            for i in range(10 + extra, -1, -1):
+                await time.wait(70)                     # the hold time of the data sheet is 50 ns
+                data.drive(word >> i & 1)
+                await time.wait(half)
+                clock.drive(1)
+                await time.wait(half)
+                clock.drive(0)
+            await time.wait(half)
+            load.drive(0)
+            await time.wait(half)
+            load.drive(1)
+            await time.wait(2 * half)
+
+        for write in vectors.TLC_HIGH:
+            await send(*write)
+        await delay(2_000)
+        got = await chip.host(lambda link: (fam.Tlc5620(link).latched(), fam.Tlc5620(link).outputs()))
+        assert got == (tlc_state(vectors.TLC_HIGH), tlc_state([])), got
+        ldac.drive(0)
+        await time.wait(2 * half)
+        ldac.drive(1)
+        await delay(2_000)
+        assert await chip.host(lambda link: fam.Tlc5620(link).outputs()) == tlc_state(vectors.TLC_HIGH)
+        ldac.drive(0)
+        await time.wait(half)
+        for write in vectors.TLC_LOW:
+            await send(*write)
+        await delay(2_000)
+        got = await chip.host(lambda link: fam.Tlc5620(link).outputs())
+        assert got == tlc_state(vectors.TLC_HIGH + vectors.TLC_LOW), got
+
+
+@cocotb.test()
+async def tlc_dac(dut):
+    """The chip is the DAC, CLK at 1 MHz."""
+    await run_dac(dut, 500)
+
+
+async def tlc_model(clock, load, data, ldac, words):
+    """What the DAC sees: the last 11 bits before each fall of LOAD, and the level of LDAC then."""
+    bits = []
+    while True:
+        before = load.read()
+        await First(clock.falling(), load.falling())
+        if before and not load.read():
+            words.append((sum(bit << i for i, bit in enumerate(reversed(bits[-11:]))), ldac.read()))
+            bits = []
+        else:
+            bits.append(data.read())
+
+
+@cocotb.test()
+async def tlc_writer(dut):
+    """The chip writes a DAC at 1 MHz."""
+    board = Board()
+    fam.Tlc5620Writer.add(board)
+    noise(board)
+    chip = new_chip(dut, wires(*TLC_WIRES, "ui3"))
+    chip.pull("uio0", level=0)                          # LOAD rests low
+    async with chip:
+        words = []
+        await chip.load(board)
+        chip.spawn(tlc_model(*(chip.wire(name) for name in ("uio1", "uio0", "uio2", "uio3")), words))
+        await delay(3_000)
+
+        def work(link):
+            dac = fam.Tlc5620Writer(link)
+            for write in vectors.TLC_HIGH:
+                dac.write(*write)
+            dac.update()
+            dac.ldac(0)
+            for write in vectors.TLC_LOW:
+                dac.write(*write)
+            dac.ldac(1)
+
+        await chip.host(work)
+        await delay(3_000)
+        expected = [(c << 9 | d << 8 | v, 1) for c, v, d in vectors.TLC_HIGH]
+        expected += [(c << 9 | d << 8 | v, 0) for c, v, d in vectors.TLC_LOW]
+        assert words == expected, words
+
+
+# ---------------------------------------------------------------- ST7735
+ST_WIRES = ("uio0", "uio1", "uio2", "uio3", "uo4", "uo5")
+
+
+def st_picture():
+    x, y, width, _ = vectors.ST_WINDOW
+    return {(x + i % width, y + i // width): colour for i, colour in enumerate(vectors.ST_PIXELS)}
+
+
+async def run_display(dut, half):
+    board = Board()
+    fam.St7735Display.add(board)
+    noise(board, group=0)                   # the buffer takes the pages of the other threads
+    chip = new_chip(dut, wires(*ST_WIRES))
+    chip.pull("uio0", level=1)
+    async with chip:
+        cs, clock, data, dc = (chip.wire(name, 0) for name in ST_WIRES[:4])
+        cs.drive(1)
+        clock.drive(0)
+        await chip.load(board)
+        time = theirs(1)
+        await delay(3_000)
+        for command, payload in vectors.st_session():
+            cs.drive(0)
+            for number, byte in enumerate((command, *payload)):
+                await time.wait(10)                     # D/CX stays after the last bit of the byte before
+                dc.drive(1 if number else 0)
+                for i in range(7, -1, -1):
+                    data.drive(byte >> i & 1)
+                    await time.wait(half)
+                    clock.drive(1)
+                    await time.wait(half)
+                    clock.drive(0)
+            await time.wait(half)
+            cs.drive(1)
+            await time.wait(4 * half)
+        await delay(2_000)
+
+        def work(link):
+            display = fam.St7735Display(link)
+            return display.commands(), display.picture(), display.lost()
+
+        commands, picture, lost = await chip.host(work)
+        assert commands == vectors.st_session() and picture == st_picture() and not lost, commands
+
+
+@cocotb.test()
+async def st_display(dut):
+    """The chip is the display, SCL at 15 MHz, bytes without a gap."""
+    await run_display(dut, 33.34)
+
+
+async def st_model(cs, clock, data, dc, got):
+    """A display that only takes bytes: eight bits at the rises of SCL, D/CX with the last one."""
+    bits = []
+    while True:
+        await First(clock.rising(), cs.rising())
+        if cs.read():
+            bits = []
+            continue
+        bits.append(data.read())
+        if len(bits) == 8:
+            got.append((word(bits), dc.read()))
+            bits = []
+
+
+@cocotb.test()
+async def st_driver(dut):
+    """The chip drives a display at 15 MHz."""
+    board = Board()
+    fam.St7735Driver.add(board)
+    noise(board)
+    chip = new_chip(dut, wires(*ST_WIRES, "ui3"))
+    chip.pull("uio0", level=1)
+    async with chip:
+        got = []
+        await chip.load(board)
+        chip.spawn(st_model(*(chip.wire(name) for name in ST_WIRES[:4]), got))
+        await delay(3_000)
+
+        def work(link):
+            driver = fam.St7735Driver(link)
+            driver.start()
+            driver.window(*vectors.ST_WINDOW)
+            driver.pixels(vectors.ST_PIXELS)
+            driver.command(0x36, b"\xc0")
+
+        await chip.host(work)
+        await delay(3_000)
+        expected = [(byte, int(number > 0)) for command, payload in vectors.st_session()
+                    for number, byte in enumerate((command, *payload))]
+        assert got == expected, got
+
+
+# ---------------------------------------------------------------- TDM audio
+async def tdm_master(bclk, fsync, sdin, sdout, frames, half, width, got):
+    """The one that drives the clocks: data and frame sync change as BCLK falls, both ends sample as it rises. The
+    frame sync begins with the last bit of a frame and lasts `width` bits."""
+    time = theirs(1)
+    channels = len(frames[0])
+    bits = [frame[c] >> i & 1 for frame in frames for c in range(channels) for i in range(15, -1, -1)]
+    period = 16 * channels
+    received = []
+    for number, bit in enumerate([0] + bits):           # the first bit carries only the frame sync
+        sdin.drive(bit)
+        fsync.drive(int(number % period < width))
+        await time.wait(half)
+        bclk.drive(1)
+        received.append(sdout.read())
+        await time.wait(half)
+        bclk.drive(0)
+    for at in range(1, len(received) - 15, 16):
+        got.append(word(received[at:at + 16]))
+
+
+async def run_tdm_target(dut, channels, half, width):
+    sent, answers = vectors.tdm_frames(channels, vectors.TDM_RUN, 0x5A00), vectors.tdm_frames(channels, 6, 0x00C3)
+    board = Board()
+    fam.TdmTarget.add(board, channels=channels, frames=answers)
+    noise(board, group=0)                   # the rings take the page of thread 0 only
+    async with new_chip(dut, wires("ui3", "ui4", "ui5", "uio0", "uo4", "uo5")) as chip:
+        bclk, fsync, sdin = (chip.wire(name, 0) for name in ("ui3", "ui4", "ui5"))
+        bclk.drive(0)
+        fsync.drive(0)
+        sdin.drive(0)
+        await chip.load(board)
+        await delay(5_000)
+        got = []
+        await tdm_master(bclk, fsync, sdin, chip.wire("uio0"), sent, half, width, got)
+        flat = [value for frame in answers for value in frame]
+        expected = flat + [0] * (len(got) - len(flat))
+        assert got == expected, [hex(v) for v in got[:20]]
+
+        def work(link):
+            port = fam.TdmTarget(link, channels=channels)
+            return port.receive(), port.counts()
+
+        frames, counts = await chip.host(work)
+        assert frames == sent[:len(frames)] and len(frames) == vectors.TDM_RUN, (len(frames), counts)
+        assert counts[0] == 0 and counts[2] == 0, counts
+
+
+@cocotb.test()
+async def tdm_target(dut):
+    """The chip follows 8 channels at 48 kHz (BCLK 6.144 MHz), frame sync of one bit."""
+    await run_tdm_target(dut, 8, 81.38, 1)
+
+
+@cocotb.test(skip=RTL)
+async def tdm_target_4(dut):
+    """4 channels at 48 kHz, frame sync of half a frame."""
+    await run_tdm_target(dut, 4, 162.76, 32)
+
+
+async def tdm_slave(bclk, fsync, sdout, sdin, frames, got):
+    """The one that follows: a frame sync seen at a rise of BCLK, and the next bit is the first of channel 0."""
+    bits = [frame[c] >> i & 1 for frame in frames for c in range(len(frame)) for i in range(15, -1, -1)]
+    sdin.drive(0)
+    last, running, value, count = 0, False, 0, 0
+    while True:
+        await bclk.rising()
+        level = fsync.read()
+        if running:
+            value, count = value << 1 | sdout.read(), count + 1
+            if count == 16:
+                got.append(value)
+                value, count = 0, 0
+        if level and not last and not running:
+            running = True
+        last = level
+        if running:
+            await Timer(30, unit="ns")
+            sdin.drive(bits.pop(0) if bits else 0)
+
+
+async def run_tdm_controller(dut, channels):
+    sent, answers = vectors.tdm_frames(channels, 6, 0x00C3), vectors.tdm_frames(channels, vectors.TDM_RUN, 0x5A00)
+    board = Board()
+    fam.TdmController.add(board, channels=channels, frames=sent)
+    noise(board, group=0)
+    async with new_chip(dut, wires("uio0", "uio1", "uio2", "ui3", "uo4", "uo5")) as chip:
+        got = []
+        bclk, fsync, sdout = (chip.wire(name) for name in ("uio0", "uio1", "uio2"))
+        slave = chip.spawn(tdm_slave(bclk, fsync, sdout, chip.wire("ui3", 0), answers, got))
+        await chip.load(board)
+        rate = fam.tdm_divider(channels, 48_000)[3]
+        assert abs(rate / 48_000 - 1) < 0.002, rate
+        # Stop the thread near the end of frame 12: the line unit sends what it holds and the clocks stop, so that the
+        # wires of every run of this test hold the same words
+        await delay((vectors.TDM_RUN * channels - 3 * channels // 4) * 1e9 / rate / channels)
+        await chip.stop(0)
+        await delay(20_000)
+        flat = [value for frame in sent for value in frame]
+        assert len(got) == vectors.TDM_RUN * channels and got == flat + [0] * (len(got) - len(flat)), len(got)
+        frames = await chip.host(lambda link: fam.TdmController(link, channels=channels).receive())
+        assert len(frames) >= vectors.TDM_RUN - 2 and frames[:10] == answers[:10], (len(frames), frames[:2])
+
+
+@cocotb.test()
+async def tdm_controller(dut):
+    """The chip drives 8 channels at 48 kHz."""
+    await run_tdm_controller(dut, 8)
+
+
+@cocotb.test(skip=RTL)
+async def tdm_controller_4(dut):
+    """The chip drives 4 channels at 48 kHz."""
+    await run_tdm_controller(dut, 4)
+
+
+# ---------------------------------------------------------------- SDA2506
+SDA_WIRES = ("uio0", "uio1", "uio2", "uo4", "uo5")
+
+
+async def run_sda(dut, half):
+    board = Board()
+    fam.Sda2506.add(board, content=vectors.SDA_CONTENT)
+    noise(board)
+    chip = new_chip(dut, wires(*SDA_WIRES))
+    chip.pull("uio2", rise_ns=1_000)
+    chip.pull("uio0", level=0)
+    async with chip:
+        ce, clock, d = (chip.wire(name, 0) for name in SDA_WIRES[:3])
+        ce.drive(0)
+        clock.drive(0)
+        d.release()
+        await chip.load(board)
+        time = theirs(100)
+        await delay(5_000)
+
+        async def send(value, count):
+            ce.drive(1)
+            await time.wait(half)
+            for i in range(count):
+                d.open_drain(value >> i & 1)
+                await time.wait(half)
+                clock.drive(1)
+                await time.wait(half)
+                clock.drive(0)
+            await time.wait(half)
+
+        async def read(address):
+            await send(address, 8)
+            d.release()
+            ce.drive(0)
+            await time.wait(half)
+            value = 0
+            for i in range(8):
+                clock.drive(1)
+                await time.wait(half)
+                clock.drive(0)
+                await time.wait(half)
+                value |= d.read() << i
+            ce.drive(1)
+            await time.wait(half)
+            return value
+
+        async def change(address, value, erase):
+            await send(0x8000 | address << 8 | value, 16)
+            d.open_drain(1 if erase else 0)
+            await time.wait(half)
+            ce.drive(0)
+            await delay(20_000)                                 # the programming cycle
+            ce.drive(1)
+            d.release()
+            await time.wait(half)
+
+        memory = bytearray(vectors.SDA_CONTENT)
+        for address in vectors.SDA_READS:
+            assert await read(address) == memory[address]
+        for address, value in vectors.SDA_WRITES:
+            await change(address, value, False)
+            memory[address] = value
+            assert await read(address) == value
+        await change(vectors.SDA_ERASE, 0, True)
+        memory[vectors.SDA_ERASE] = 0xFF
+        assert await read(vectors.SDA_ERASE) == 0xFF
+        got = await chip.host(lambda link: (fam.Sda2506(link).read(), fam.Sda2506(link).changes()))
+        assert got == (bytes(memory), 3), got[1]
+
+
+@cocotb.test()
+async def sda_memory(dut):
+    """The chip is the SDA2506, CLK at 100 kHz; 250 kHz on the RTL."""
+    await run_sda(dut, 2_000 if RTL else 5_000)
+
+
+async def sda_model(ce, clock, d, memory):
+    """The same memory, for the chip as its controller."""
+    d.release()
+    bits = []
+    while True:
+        before = ce.read()
+        await First(clock.rising(), ce.change())
+        if ce.read() and before:
+            bits.append(d.read())
+        elif ce.read():
+            d.release()
+        else:
+            last = bits[-16:]
+            value = sum(bit << i for i, bit in enumerate(last)) << 16 - len(last)
+            address, bits = value >> 8 & 127, []
+            if value >> 15:
+                memory[address] = 0xFF if d.read() else value & 0xFF
+            else:
+                for i in range(8):
+                    await First(clock.falling(), ce.rising())
+                    if ce.read():
+                        break
+                    await Timer(200, unit="ns")
+                    d.open_drain(memory[address] >> i & 1)
+                await ce.rising()
+                d.release()
+
+
+@cocotb.test()
+async def sda_controller(dut):
+    """The chip reads and writes an SDA2506 at 20 kHz; 100 kHz on the RTL."""
+    board = Board()
+    fam.Sda2506Controller.add(board, hz=100_000 if RTL else 20_000)
+    noise(board)
+    chip = new_chip(dut, wires(*SDA_WIRES, "uo6"))
+    chip.pull("uio2", rise_ns=1_000)
+    chip.pull("uio0", level=0)
+    async with chip:
+        memory = bytearray(vectors.SDA_CONTENT)
+        chip.spawn(sda_model(chip.wire("uio0"), chip.wire("uio1"), chip.wire("uio2", 0), memory))
+        await chip.load(board)
+        await delay(5_000)
+
+        def work(link):
+            eeprom = fam.Sda2506Controller(link)
+            got = [eeprom.read(address) for address in vectors.SDA_READS]
+            for address, value in vectors.SDA_WRITES:
+                eeprom.write(address, value)
+                got.append(eeprom.read(address))
+            eeprom.erase(vectors.SDA_ERASE)
+            got.append(eeprom.read(vectors.SDA_ERASE))
+            return got
+
+        got = await chip.host(work)
+        expected = [vectors.SDA_CONTENT[a] for a in vectors.SDA_READS] + [v for _, v in vectors.SDA_WRITES] + [0xFF]
+        assert got == expected, got
+
+
+# ---------------------------------------------------------------- AC'97
+AC97_HALF = 40.69                               # ns: BIT_CLK at 12.288 MHz
+
+
+async def ac97_codec(bit_clk, sync, sdata_out, sdata_in, frames, got):
+    """A codec: it drives the clock, moves its data at each rise and reads at each fall. A frame begins one bit after
+    SYNC is first seen high."""
+    time = theirs(0)
+    bits = [[(tag << 240 | sum(slot << 220 - 20 * i for i, slot in enumerate(slots))) >> 255 - n & 1
+             for n in range(256)] for tag, slots in frames]
+    current, n, last, value = None, 0, 0, 0
+    sdata_in.drive(0)
+    bit_clk.drive(0)
+    while True:
+        await time.wait(AC97_HALF)
+        bit_clk.drive(1)
+        sdata_in.drive(current[n] if current else 0)
+        await time.wait(AC97_HALF)
+        level, bit = sync.read(), sdata_out.read()
+        bit_clk.drive(0)
+        if current:
+            value = value << 1 | bit
+            n += 1
+            if n == 256:
+                got.append((value >> 240, [value >> 220 - 20 * i & 0xFFFFF for i in range(11)]))
+                current = None
+        if level and not last:
+            current, n, value = bits.pop(0) if bits else [0] * 256, 0, 0
+        last = level
+
+
+async def margins(clock, wire, worst):
+    """worst[0]: the shortest time from a change of the wire to the next fall of the clock, worst[1]: from the last
+    fall to a change, in ns."""
+    fell = changed = None
+
+    async def falls():
+        nonlocal fell, changed
+        while True:
+            await clock.falling()
+            fell = get_sim_time("ns")
+            if changed is not None:
+                worst[0] = min(worst[0], fell - changed)
+                changed = None
+
+    task = cocotb.start_soon(falls())
+    try:
+        while True:
+            await wire.change()
+            changed = get_sim_time("ns")
+            if fell is not None:
+                worst[1] = min(worst[1], changed - fell)
+    finally:
+        task.cancel()
+
+
+@cocotb.test()
+async def ac97_controller(dut):
+    """The chip follows a BIT_CLK of 12.288 MHz: 3 frames out, then frames of zeros until the receive ring is
+    full; what the codec sends is read back."""
+    board = Board()
+    fam.Ac97Controller.add(board, frames=vectors.AC97_OUT)
+    noise(board, group=0)
+    chip = new_chip(dut, wires("ui3", "ui4", "uio0", "uio1", "uo4", "uo5"))
+    chip.pull("uio1", level=0)
+    async with chip:
+        bit_clk, sdata_in = chip.wire("ui3", 0), chip.wire("ui4", 0)
+        sdata_out, sync = chip.wire("uio0"), chip.wire("uio1")
+        bit_clk.drive(0)
+        sdata_in.drive(0)
+        await chip.load(board)
+        got, worst = [], [1e9, 1e9]
+        chip.spawn(ac97_codec(bit_clk, sync, sdata_out, sdata_in, vectors.AC97_IN, got))
+        chip.spawn(margins(bit_clk, sdata_out, worst))
+        chip.spawn(margins(bit_clk, sync, worst))
+        rises = []
+
+        async def frame_syncs():
+            while True:
+                await sync.rising()
+                rises.append(get_sim_time("ns"))
+
+        chip.spawn(frame_syncs())
+        await delay(218_000)                    # in the eleventh frame; all after the third are empty
+        await chip.stop(0)
+        await delay(40_000)
+        empty = (0, [0] * 11)
+        full = [(tag, slots + [0] * (11 - len(slots))) for tag, slots in vectors.AC97_OUT]
+        periods = [b - a for a, b in zip(rises, rises[1:])]
+        cocotb.log.info("frames of %s bits", sorted({round(t / AC97_HALF / 2) for t in periods}))
+        assert all(abs(t - 512 * AC97_HALF) < 40 for t in periods), periods
+        assert len(periods) >= 10 and got == full + [empty] * (len(got) - 3) and len(got) >= 11, (len(got), got[:3])
+        cocotb.log.info("SDATA_OUT and SYNC: %.1f ns before a fall, %.1f ns after it", *worst)
+        def work(link):
+            port = fam.Ac97Controller(link)
+            return port.receive(), port.counts()
+
+        frames, counts = await chip.host(work)
+        assert counts[0] >= 1 and len(frames) == 8, (len(frames), counts)        # the ring holds 8; the rest is counted
+        answers = [(tag, slots + [0] * (11 - len(slots))) for tag, slots in vectors.AC97_IN]
+        assert frames[:3] == answers[:3], frames[:3]
+
+
+# ---------------------------------------------------------------- Maple bus
+MAPLE_HALF = 250                                # ns: 2 Mbit/s
+
+
+def checked(frame):
+    value = 0
+    for byte in frame:
+        value ^= byte
+    return bytes(frame) + bytes([value])
+
+
+class MapleEnd:
+    """The other end: open drain on two wires."""
+
+    def __init__(self, chip):
+        self.a, self.b = chip.wire("uio0", 0), chip.wire("uio1", 0)
+        self.time = theirs()
+        self.a.release()
+        self.b.release()
+
+    async def level(self, a, b):
+        self.a.open_drain(a)
+        self.b.open_drain(b)
+        await self.time.wait(MAPLE_HALF)
+
+    async def send(self, frame):
+        await self.level(0, 1)
+        for _ in range(4):
+            await self.level(0, 0)
+            await self.level(0, 1)
+        await self.level(1, 1)
+        bits = [byte >> i & 1 for byte in checked(frame) for i in range(7, -1, -1)]
+        for number, bit in enumerate(bits):
+            if number & 1:
+                await self.level(bit, 1)
+                await self.level(bit, 0)
+            else:
+                await self.level(1, bit)
+                await self.level(0, bit)
+        for a in (1, 0, 1, 0, 1):
+            await self.level(a, 0)
+        await self.level(1, 1)
+
+    async def receive(self):
+        a, b = self.a, self.b
+        while True:
+            await a.falling()
+            if not b.read():
+                continue
+            falls = 0
+            while True:
+                before = b.read()
+                await First(a.rising(), b.change())
+                if a.read():
+                    break
+                falls += before and not b.read()
+            if falls == 4:
+                break
+        bits = []
+        while True:
+            await a.falling()
+            bits.append(b.read())
+            was_a, was_b = a.read(), b.read()
+            while True:
+                await First(a.change(), b.change())
+                now_a, now_b = a.read(), b.read()
+                if was_b and not now_b:
+                    bits.append(now_a)
+                    break
+                if was_a and not now_a:                  # SDCKA fell twice: the end
+                    count = (len(bits) - 1) // 8
+                    data = bytes(sum(bit << 7 - i for i, bit in enumerate(bits[8 * n:8 * n + 8]))
+                                 for n in range(count))
+                    assert len(bits) == 8 * count + 1
+                    return data
+                was_a, was_b = now_a, now_b
+
+
+def maple_chip(dut):
+    chip = new_chip(dut, wires("uio0", "uio1", "uo4", "uo5"))
+    for pin in ("uio0", "uio1"):
+        chip.pull(pin, rise_ns=100)
+    return chip
+
+
+@cocotb.test()
+async def maple_peripheral(dut):
+    """The chip is a controller of a Dreamcast: it answers the requests for its address."""
+    board = Board()
+    fam.Maple.add(board, address=0x20)
+    noise(board)
+    async with maple_chip(dut) as chip:
+        other = MapleEnd(chip)
+        await chip.load(board)
+        await chip.host(lambda link: fam.Maple(link).answer(vectors.MAPLE_ANSWER))
+        reply = chip.spawn(other.receive())
+        await other.send(vectors.MAPLE_REQUEST)
+        await delay(100)
+        reply.cancel()                              # what it has seen so far is our own request
+        reply = chip.spawn(other.receive())
+        assert await reply == checked(vectors.MAPLE_ANSWER)
+        got = await chip.host(lambda link: (fam.Maple(link).received(), fam.Maple(link).counts()))
+        assert got == (vectors.MAPLE_REQUEST, (1, 0)), got
+
+
+@cocotb.test()
+async def maple_host(dut):
+    """The chip is the host: a request, the answer of the peripheral, and the longest frame."""
+    board = Board()
+    fam.Maple.add(board)
+    noise(board)
+    async with maple_chip(dut) as chip:
+        other = MapleEnd(chip)
+        await chip.load(board)
+        await delay(2_000)
+        seen = []
+
+        async def peripheral():
+            for answer in (vectors.MAPLE_ANSWER, vectors.MAPLE_LONG):
+                seen.append(await other.receive())
+                await delay(5_000)
+                await other.send(answer)
+
+        task = chip.spawn(peripheral())
+        for answer in (vectors.MAPLE_ANSWER, vectors.MAPLE_LONG):
+            await chip.host(lambda link: fam.Maple(link).send(vectors.MAPLE_REQUEST))
+            await delay(600_000 if len(answer) > 100 else 120_000)
+            got = await chip.host(lambda link: fam.Maple(link).received())
+            assert got == answer, got
+        await task
+        assert seen == [checked(vectors.MAPLE_REQUEST)] * 2, seen
+
+
+# ---------------------------------------------------------------- FlexRay
+async def flexray_model(wire, frame, bit, spoil=None):
+    """The frame on the bus of another node: 5 bits low, the frame start, each byte after its 1 0, then 0 1."""
+    time = theirs()
+    bits = [0] * 5 + [1]
+    for number, byte in enumerate(frame):
+        if number == spoil:
+            byte ^= 0x10
+        bits += [1, 0] + [byte >> i & 1 for i in range(7, -1, -1)]
+    for value in bits + [0, 1]:
+        wire.drive(value)
+        await time.wait(bit)
+
+
+async def run_flexray(dut, bitrate):
+    board = Board()
+    fam.FlexRay.add(board, bitrate=bitrate)
+    noise(board)
+    async with new_chip(dut, wires("uio0", "ui3", "uo4", "uo5")) as chip:
+        rx = chip.wire("ui3", 0)
+        rx.drive(1)
+        await chip.load(board)
+        await delay(3_000)
+        bit = 1e9 / bitrate
+        await chip.host(lambda link: fam.FlexRay(link).send(fam.flexray_frame(*[vectors.FLEXRAY_OUT[i] for i in
+                                                                               (0, 2, 1)])))
+        await delay(40 * bit)
+        frame_id, cycle, payload = vectors.FLEXRAY_IN
+        frame = fam.flexray_frame(frame_id, payload, cycle)
+
+        def state(link):
+            port = fam.FlexRay(link)
+            return port.received(), port.counts()
+
+        await flexray_model(rx, frame, bit)
+        await delay(40 * bit)
+        assert await chip.host(state) == (vectors.FLEXRAY_IN, (1, 0))
+        await flexray_model(rx, frame, bit, spoil=9)         # a wrong byte: the CRC does not match
+        await delay(40 * bit)
+        assert await chip.host(state) == (None, (1, 1))
+
+
+@cocotb.test()
+async def flexray_10m(dut):
+    """One frame out and one in at 10 Mbit/s: 6 clocks of the chip for a bit."""
+    await run_flexray(dut, 10_000_000)
+
+
+@cocotb.test(skip=RTL)
+async def flexray_slower(dut):
+    """The same at 2.5 Mbit/s."""
+    await run_flexray(dut, 2_500_000)
+
+
+# ---------------------------------------------------------------- AUD
+AUD_WIRES = ("uio0", "uio1", "uio2", "uio3", "uio4", "uio5", "uo4", "uo5")
+
+
+@cocotb.test()
+async def aud_source(dut):
+    """The chip sends the trace of seven branches."""
+    board = Board()
+    fam.AudSource.add(board, addresses=vectors.AUD_ADDRESSES)
+    noise(board)
+    async with new_chip(dut, wires(*AUD_WIRES)) as chip:
+        await chip.load(board)
+        await delay(60_000)
+        got = await chip.host(lambda link: link.read_word(0, 1))
+        assert got == len(vectors.AUD_ADDRESSES), got
+
+
+async def aud_model(data, clock, sync, addresses, half):
+    time, last = theirs(), 0
+
+    async def cycle(command, value):
+        clock.drive(0)
+        sync.drive(command)
+        for i, wire in enumerate(data):
+            wire.drive(value >> i & 1)
+        await time.wait(half)
+        clock.drive(1)
+        await time.wait(half)
+
+    await cycle(1, 3)
+    for address in addresses:
+        changed = address ^ last
+        size = 8 if changed >> 16 else 4 if changed >> 8 else 2 if changed >> 4 else 1
+        await cycle(1, {1: 8, 2: 9, 4: 10, 8: 11}[size])
+        for i in range(size):
+            await cycle(0, address >> 4 * i & 15)
+        last = address
+        await cycle(1, 3)
+        await cycle(1, 3)
+
+
+@cocotb.test()
+async def aud_probe(dut):
+    """The chip reads the trace of seven branches, CK at 500 kHz."""
+    board = Board()
+    fam.AudProbe.add(board)
+    noise(board)
+    async with new_chip(dut, wires(*AUD_WIRES)) as chip:
+        pins = [chip.wire(name, 0) for name in AUD_WIRES[:6]]
+        for wire in pins:
+            wire.drive(0)
+        await chip.load(board)
+        await delay(5_000)
+        await aud_model(pins[:4], pins[4], pins[5], vectors.AUD_ADDRESSES, 1_000)
+        await delay(5_000)
+        got = await chip.host(lambda link: fam.AudProbe(link).addresses())
+        assert got == vectors.AUD_ADDRESSES, [hex(a) for a in got]
