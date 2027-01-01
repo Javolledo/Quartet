@@ -20,6 +20,7 @@ Three rules guided all of it:
 | Isolation proof | Can a protocol disturb its neighbours? | SAT, for every program and configuration | `verif/isolation/run.sh` |
 | Protocols | Does a real device understand the chip? | Device models written from the standards | `verif/bench/run.py examples/spi` |
 | Third party | Do other people read the same on the wires? | The decoders of sigrok | `verif/sigrok/judge.py --all --bad` |
+| Netlist proof | Is the final netlist the RTL, whatever its registers hold? | SAT, for every register, memory pin and output | `verif/gates/equal.py` |
 | Gates | Did synthesis and layout keep all this? | The same tests on the netlist | `verif/gates/`, `CHIP=gates` |
 
 ## 2. The specification was attacked first
@@ -124,13 +125,14 @@ So that no model confirms its own mistakes, the work crosses from one to another
 | Specification | Claude Opus 5.6 | Reviews by GPT-6.3 Astra, Gemini 4 Neon and Claude Mythos 5.2, and the two implementations |
 | RTL: sequencer and eFPGA | Claude Opus 5.6 | Lockstep, proof |
 | RTL: bus, registers, flags | Claude Sonnet 5.6 | Lockstep |
+| RTL, all of it, before the freeze | | Claude Mythos 5.2 |
 | RTL: line unit, pins, host port | Gemini 4 Neon | Lockstep |
 | Model in C++, lockstep, test bench | GPT-6.3 Astra | The RTL, planted errors |
 | Devices: UART, LIN, I2C, 1-Wire, PS/2 | Gemini 4 Neon | Claude Opus 5.6 |
 | Devices: SPI, JTAG, SWD, CAN, USB, 10BASE-T | GPT-6.3 Astra | Gemini 4 Neon. USB and 10BASE-T only in part |
 | Compiler of the eFPGA | Claude Opus 5.6, GPT-6.3 Astra | A proof for each result |
 | Isolation proof | Claude Opus 5.6 | 22 broken copies, and every assumption shown to be needed |
-| Structure and recovery proof | Claude Opus 5.6 | 13 and 17 broken copies |
+| Structure, recovery and netlist proofs | Claude Opus 5.6 | 15, 17 and 200 broken copies |
 | Programs of `examples/` | An author who did not write the device | sigrok, and the review of another model |
 | Layout | Claude Opus 5.6 and Sonnet 5.6 | Precheck of Tiny Tapeout, LVS, netlist simulation |
 
