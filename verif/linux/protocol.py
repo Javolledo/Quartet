@@ -431,12 +431,15 @@ async def eth10_linux(dut):
 
         def linux_worker():
             try:
-                arp_cmd = (["arping", "-f", "-I", iface.name, "-w", "15", "10.77.0.1"] if RTL
-                           else ["arping", "-c", "2", "-I", iface.name, "-w", "15", "10.77.0.1"])
-                arp_res = subprocess.run(arp_cmd, capture_output=True, text=True, check=False)
-                outputs["arping"] = arp_res.stdout.strip()
-                if arp_res.returncode != 0 or "02:00:00:00:00:01" not in arp_res.stdout.lower():
-                    raise AssertionError(f"arping failed ({arp_res.returncode}): {arp_res.stdout} {arp_res.stderr}")
+                # -f ends with the first answer. With a count, arping ends one second after the last question, by the clock
+                # on the wall, and a slow computer has not simulated the answer yet.
+                outputs["arping"] = ""
+                for _ in range(1 if RTL or BAD else 2):
+                    arp_res = subprocess.run(["arping", "-f", "-I", iface.name, "-w", "15", "10.77.0.1"],
+                                             capture_output=True, text=True, check=False)
+                    outputs["arping"] += arp_res.stdout.strip() + "\n"
+                    if arp_res.returncode != 0 or "02:00:00:00:00:01" not in arp_res.stdout.lower():
+                        raise AssertionError(f"arping failed ({arp_res.returncode}): {arp_res.stdout} {arp_res.stderr}")
 
                 if LONG:
                     outputs["ping"] = _many_pings(port.longest - 46)
