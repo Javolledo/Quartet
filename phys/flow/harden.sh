@@ -127,6 +127,12 @@ echo "$pre" > precheck_status.txt
 # Configuration latches: the STA of the flow does not time them
 if ls runs/wokwi/*-openroad-rcx/nom/*.spef > /dev/null 2>&1; then
   "$FLOW/latch_check.sh" "$RUN" > latch.txt 2>&1 || status=1
+  # Wires 15 % better and worse: information, so a violation there is not a failure
+  "$FLOW/wires.sh" "$RUN" > wires.txt 2>&1 || status=1
+fi
+# The power stripes over the memories, on the shapes of the GDS: LVS cannot see them
+if ls runs/wokwi/final/gds/*.gds > /dev/null 2>&1; then
+  python "$FLOW/stripes.py" "$RUN" > stripes.txt 2>&1 || status=1
 fi
 python "$FLOW/summary.py" "$RUN" --json "$RUN/summary.json" | tee "$RUN/summary.txt"
 exit $status

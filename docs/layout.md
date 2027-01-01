@@ -15,31 +15,31 @@ Real positions. Grey is the time base, white is empty. The pins of the tile are 
 | Clock tree, antenna diodes | 16,100 | | | 5.1 |
 | **Total**, in a core of 1,208,200 µm² | **900,600** | **3,112** | **2,902** | **22.3** |
 
-Synthesis mixes the blocks, so a gate counts for the block that it drives. The power is an estimate: typical corner, 200 µs of the [six protocols](../examples/board) with a busy host, simulated on the netlist without delays, so without glitches or pads.
-Two thirds (15 mW) are the clock: its tree and the clock pins of the flip-flops.
+A gate counts for the block that it drives. The power is an estimate for 1.20 V and 25 °C: 200 µs of the [six protocols](../examples/board) with a busy host, without glitches or pads. Two thirds (15 mW) are the clock.
 
 | Corner, wires extracted from the layout | Setup slack | Hold slack | Worst through a latch, setup / hold |
 |---|---|---|---|
-| Slow, 1.08 V, 125 °C | 0.98 ns | 0.81 ns | 2.93 / 0.47 ns |
-| Typical, 1.20 V, 25 °C | 6.70 ns | 0.41 ns | 7.95 / 0.19 ns |
-| Fast, 1.32 V, -40 °C | 9.95 ns | 0.18 ns | 10.90 / 0.04 ns |
+| Slow, 1.08 V, 125 °C | 0.98 ns | 0.81 ns | 1.56 / 0.47 ns |
+| Typical, 1.20 V, 25 °C | 6.70 ns | 0.41 ns | 7.11 / 0.19 ns |
+| Fast, 1.32 V, -40 °C | 9.95 ns | 0.18 ns | 10.33 / 0.04 ns |
 
-The period is 16.6 ns. 5 % of derate and 0.25 ns of clock uncertainty are already taken off.
+The period is 16.6 ns; 5 % of derate and 0.25 ns of clock uncertainty are already taken off. The PDK only has nominal wires. With 15 % more resistance and capacitance the slow corner has no margin left
+(0.005 ns), the typical one has 6.0 ns, and three memory outputs have a load of 0.067 pF, over their limit of 0.064.
 
 ## What was hard
 
-- **Configuration in latches.** Flip-flops would take 116,000 µm² more, and the chip is 75 % full. But the gate of these latches is data, not a clock, and the timing analysis of the flow skips the paths through them.
-  [Our script](../phys/flow/latch_paths.tcl) times them. Some were 0.13 ns too long, and their registers went back to flip-flops.
-- **The inputs of the memories** need an edge of 0.38 to 0.60 ns, and a normal cell accepts 2.5. The repair of the flow left weak cells 300 µm away. [A step of ours](../odb_sram_buf.py) puts a strong buffer
-  next to each of the 116 pins: from 39 violations to none.
-- **The order of the memories.** In the bottom corners, pins up towards the logic, data memories inside. All four on one side was worse. No cell or signal goes between or over them: with that space open, routing did
-  not finish. Their x is 3.36 + n × 11.24 µm, to meet the power stripes.
+- **Configuration in latches.** Flip-flops would take 116,000 µm² more, and the chip is 75 % full. But the flow does not time the paths through them.
+  [Our script](../phys/flow/latch_paths.tcl) does, for all 2,902. Their hold rests on data that keeps still one clock after the gate: see [the proof](../verif/recovery) and
+  [the check of the structure](../verif/structure.py).
+- **The inputs of the memories** need an edge of 0.38 to 0.60 ns, and the repair of the flow left weak cells 300 µm away. [A step of ours](../odb_sram_buf.py) puts a strong buffer next to each of the 116 pins.
+- **The order of the memories.** In the bottom corners, pins towards the logic, data memories inside. All four on one side was worse. With cells or signals between or over them, routing did not finish.
 - **Wires are slower than the technology file says:** it has half of the real capacitance. The tools saw +0.9 ns where the layout had -4.5. `LAYERS_RC` has the measured value.
 
 ## Waived
 
-94 overlaps, all of one kind: power stripes on Metal4 over the memories. The abstract view (LEF) of a memory calls that metal an obstacle, but the stripes run on its own power columns. On the real shapes, the KLayout DRC
-has no error and the LVS finds no short. Magic DRC is off, as in the Tiny Tapeout example with memories.
+94 overlaps, all of one kind: power stripes on Metal4 over the memories. Their abstract view (LEF) calls that metal an obstacle, and LVS takes a memory as a black box, so it cannot see a short there.
+[Our check](../phys/flow/stripes.py) uses the real shapes: the 84 stripes touch only columns of their own net, and inside the memory no supply is joined to the ground. It must also find a planted error, a stripe moved by one column.
+KLayout DRC is clean. Magic DRC is off, as in the Tiny Tapeout example with memories.
 
 ## Repeat it
 
@@ -52,4 +52,4 @@ python3 phys/flow/blocks.py phys/runs/chip         # area by block
 phys/tools/venv-tt/bin/python phys/flow/picture.py phys/runs/chip docs/layout.png
 ```
 
-It gives the same chip: in a clean clone, with another path and another number of threads, the netlist, DEF and OAS were equal byte for byte, and the GDS except its dates.
+A clean clone gave the same netlist, DEF and OAS, byte for byte, and the same GDS except its dates.

@@ -10,6 +10,8 @@ RUN=$(readlink -f "${1:?run folder}")
 W=$RUN/runs/wokwi
 T=$(dirname "$FLOW")/tools
 env=(PERIOD="${2:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["CLOCK_PERIOD"])' "$W/resolved.json")}" HOLD_CLOCKS="${HOLD_CLOCKS:-1}")
+nl=$(ls "$W"/final/nl/*.nl.v "$W"/*-openroad-*/*.nl.v 2>/dev/null | sort -V | tail -n 1)
+env+=(LATCHES="$(grep -cE '^ *sg13cmos5l_dl[hl][a-z]*_[0-9]+ ' "$nl" || true)")
 spef=$(ls "$W"/*-openroad-rcx/nom/*.spef 2>/dev/null | tail -n 1 || true)
 if [ -n "$spef" ]; then
   odb=$(ls "$W"/*-openroad-fillinsertion/*.odb | tail -n 1); env+=(SPEF="$spef")
@@ -31,6 +33,6 @@ or openroad -exit -no_splash "$FLOW/latch_check.tcl" || status=1
 if [ -n "$spef" ] && [ -n "$sdc" ]; then
   wait $! || status=1
   sed -n '/^latch paths/,$p' "$RUN/latch_paths.log"
-  grep -q "^LATCH PATHS\|no latches" "$RUN/latch_paths.log" || { grep -i error "$RUN/latch_paths.log"; status=1; }
+  grep -q "^LATCH PATHS PASSED\|no latches" "$RUN/latch_paths.log" || { grep -i error "$RUN/latch_paths.log"; status=1; }
 fi
 exit $status

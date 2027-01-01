@@ -193,6 +193,10 @@ out["ir_drop"] = ir or NOT_RUN
 # ---- configuration latches (latch_check.sh) -----------------------------------------
 out["latches"] = re.findall(r"^(LATCH .*|latch paths: .*|  (?:slow|typ|fast) +(?:setup|hold) .*below 0 .*)$", text(f"{RUN}/latch.txt"), re.M)
 
+# ---- wires.sh and stripes.py --------------------------------------------------------
+out["wires_15_pct"] = text(f"{RUN}/wires.txt").splitlines()
+out["stripes"] = text(f"{RUN}/stripes.txt").splitlines()
+
 # ---- time and memory ----------------------------------------------------------------
 stamps = dict((l.split()[0], int(l.split()[1])) for l in text(f"{RUN}/times.txt").splitlines() if l.strip())
 out["steps"] = steps
@@ -232,12 +236,16 @@ if out["latches"]:
     print("\n".join("  " + line.strip() for line in out["latches"]))
 else:
     print(f"  {NOT_RUN}: latch_check.sh")
+print("timing with the resistance and the capacitance of all wires x 0.85 and x 1.15, ns (information)")
+print("\n".join(out["wires_15_pct"]) or f"  {NOT_RUN}: wires.sh")
 print("checks")
 for k, v in checks.items():
     print(f"  {k:32}{v['result']!s:>9}  {v['note']}")
 print(f"  {'Tiny Tapeout precheck':32}{out['precheck']['result']:>9}")
 for k, v in pre.items():
     print(f"    {k:40} {v['result']}  ({v['time_s']:.0f} s)")
+print("power stripes over the memories, on the shapes of the GDS")
+print("\n".join(out["stripes"]) or f"  {NOT_RUN}: stripes.py")
 w = out["wires"]
 print(f"wires: {num(w['length_um'])} um, {num(w['vias'])} vias; routing DRC by iteration {w['drc_by_iteration']}")
 for k, v in congestion.items():

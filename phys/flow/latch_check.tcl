@@ -35,8 +35,10 @@ if {[info exists ::env(SPEF)]} {
   puts "wires: ESTIMATED from the placement"
 }
 
-set latches [get_cells -filter "ref_name=~sg13cmos5l_dl*rq* || ref_name=~sg13cmos5l_dlh*" *]
-puts "latches: [llength $latches]"
+set latches {}
+foreach inst [[ord::get_db_block] getInsts] { if {[regexp {_dl[hl]} [[$inst getMaster] getName]]} { lappend latches [get_cells [$inst getName]] } }
+puts "latches: [llength $latches], the netlist has $::env(LATCHES)"
+if {[llength $latches] != $::env(LATCHES)} { puts "LATCH CHECK FAILED"; exit 1 }
 if {![llength $latches]} { puts "LATCH CHECK: nothing to check, this design has no latches"; exit 0 }
 
 # --- 1. each gate: one flip-flop, and only buffers or inverters behind it (traced in the database)

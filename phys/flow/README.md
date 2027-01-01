@@ -5,12 +5,12 @@ Tiny Tapeout 8x4 tile on IHP SG13CMOS5L with SRAM macros. No Docker, no root.
 ## Run
 
 ```bash
-phys/flow/setup.sh                                  # once: 12 GB in phys/tools
+phys/flow/setup.sh                                  # once: 12 GB
 phys/flow/harden.sh . my-run                        # the chip: flow, precheck, summary in phys/runs/my-run
 OVERLAY=phys/flow/one_cluster phys/flow/harden.sh . one   # the chip with one cluster
 phys/flow/harden.sh phys/flow/trial2 other-run      # a trial load
-python3 phys/flow/summary.py phys/runs/my-run       # also while it runs
-phys/flow/latch_check.sh phys/runs/my-run           # configuration latches, which STA does not time
+python3 phys/flow/summary.py phys/runs/my-run       # also earlier
+phys/flow/latch_check.sh phys/runs/my-run           # the latches
 phys/flow/gate_files.sh phys/runs/my-run            # netlists and SDF; PUBLISH=1 sends them to branch layout
 ```
 
@@ -58,5 +58,6 @@ inputs, and no cells or signals between or over the memories.
 
 - Magic DRC and KLayout XOR are off. The precheck runs the KLayout DRC, without the antenna deck.
 - Illegal overlaps are waived: stripes over that LEF obstruction. `summary.py` must list no other kind.
-- Only in the trials: Yosys driver conflicts, from loop variables shared by several `always`.
-- LVS sees the SRAMs as black boxes.
+- Only in the trials: Yosys driver conflicts, from shared loop variables.
+- LVS sees the SRAMs as black boxes; `stripes.py` checks the stripes over them.
+- `wires.sh`: wires ±15 %, for information.
