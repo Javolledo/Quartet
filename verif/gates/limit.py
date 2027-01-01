@@ -26,8 +26,8 @@ def analysis_limit(layout, netlist):
         slack = re.search(rf"{gate.CORNERS['slow'][1]}\s+(-?[\d.]+)", text)
         if clock and slack:
             return float(clock[1]) - float(slack[1]), "the analysis of the layout run"
-    found = paths.analyse(netlist, paths.Delays(layout.sdf("slow"), 2), 16.6)
-    return 16.6 - min(s for s, _ in found.values()), "paths.py"
+    found = paths.every_set(netlist, paths.Delays(layout.sdf("slow"), 2), 16.6)
+    return 16.6 - min(paths.worst_of(f) for f in found.values()), "paths.py"
 
 
 def main():
