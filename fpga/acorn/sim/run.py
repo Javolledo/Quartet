@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 ACORN = HERE.parent
 ROOT = ACORN.parents[1]
 BUILD = Path(os.getenv("SIM_BUILD", ROOT / "fpga/build/sim")).resolve()
-SOURCES = ("acorn_pkg", "clock_gen", "jtag_sample", "jtag_spi", "jtag_regs", "wire_matrix", "pin_meter", "top")
+SOURCES = ("acorn_pkg", "clock_gen", "jtag_sample", "jtag_spi", "jtag_regs", "wire_matrix", "pin_meter", "flash_guard", "top")
 
 
 def main():
@@ -25,9 +25,9 @@ def main():
     runner = get_runner("icarus")
     runner.build(sources=sources, hdl_toplevel="tb", build_dir=BUILD, timescale=("1ns", "1ps"), always=True)
     path = [HERE, ACORN, ROOT / "sw", ROOT / "verif", ROOT / "verif/devices", ROOT / "examples/uart", ROOT / "examples/i2c",
-            ROOT / "sw/demo_board"]
+            ROOT / "examples/spi", ACORN / "pi", ROOT / "sw/demo_board"]
     sys.path[:0] = map(str, path)                    # the runner builds PYTHONPATH from this
-    results = runner.test(hdl_toplevel="tb", test_module="test_top", build_dir=BUILD, test_dir=BUILD,
+    results = runner.test(hdl_toplevel="tb", test_module=["test_top", "test_flash"], build_dir=BUILD, test_dir=BUILD,
                           testcase=sys.argv[1:] or None,
                           extra_env={"PYTHONDONTWRITEBYTECODE": "1"})
     tests, failed = get_results(results)

@@ -34,6 +34,7 @@ class Result:
         folder = Path(tempfile.mkdtemp(dir=OUT))
         self.log = run.common.Log(folder, quiet=True)
         rig = run.common.Rig(self.pi, self.log, small)
+        rig.reference = self.pi.reference
         bitstream = self.pi.bitstream(folder)
         self.before = self.pi.initial()
         with contextlib.redirect_stdout(io.StringIO()):
@@ -74,8 +75,10 @@ def clean(bad):
     print("       time on the fake, from guesses: %s" % " ".join("%s %s," % item for item in seconds.items()))
 
 
-def faults(bad):
+def faults(bad, tests):
     for name, (test, text) in fake.FAULTS.items():
+        if tests and test not in tests:
+            continue
         if test is None:
             result = Result(list(run.TESTS), faults=[name])
             problems = [] if result.refused and not result.pi.changes else ["it started"]
@@ -92,8 +95,8 @@ def faults(bad):
         print("       %s" % (first and first[:150]))
 
 
-def sweep(bad, stride):
-    for name in run.TESTS:
+def sweep(bad, stride, tests):
+    for name in tests or run.TESTS:
         names = [name]                  # alone, as if the first three had passed
         total = Result(names, alone=True, small=True).pi.changes
         for error in (fake.Injected, KeyboardInterrupt):
@@ -115,6 +118,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sweep", type=int, metavar="STRIDE", help="inject after every STRIDE-th change")
     parser.add_argument("--only", choices=("clean", "faults", "sweep"))
+    parser.add_argument("--tests", nargs="+", default=[], choices=list(run.TESTS), help="only the faults and the sweep of these tests")
     args = parser.parse_args()
     table = words.TABLE                             # there in the archive of pack.py
     if not table.is_file():
@@ -127,9 +131,9 @@ def main():
     if args.only in (None, "clean"):
         clean(bad)
     if args.only in (None, "faults"):
-        faults(bad)
+        faults(bad, args.tests)
     if args.sweep and args.only in (None, "sweep"):
-        sweep(bad, args.sweep)
+        sweep(bad, args.sweep, args.tests)
     print("logs: %s" % OUT)
     print("FAILED: %d" % len(bad) if bad else "all passed")
     return 1 if bad else 0

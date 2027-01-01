@@ -47,10 +47,11 @@ PINS = tuple("uio%d" % n for n in range(8)) + tuple("ui%d" % n for n in range(3,
 
 # Register of USER2, as acorn_pkg.sv lays it out
 REG_W, MAGIC = 168, 0xAC07
-C_HOLD, C_SEL, C_ON, C_OD, C_LEVEL, C_DRIVE, C_PULLDN, C_METER = 0, 1, 21, 25, 29, 42, 50, 58
+C_HOLD, C_SEL, C_ON, C_OD, C_LEVEL, C_DRIVE, C_PULLDN, C_METER, C_FLASH = 0, 1, 21, 25, 29, 42, 50, 58, 61
 STATUS = {"magic": (0, 16), "run": (16, 1), "uio": (17, 8), "uio_oe": (25, 8), "uo": (33, 8), "wires": (41, 4),
           "edges": (45, 16), "stamp": (61, 32),
-          "control": (93, 61), "clk_div": (154, 8)}
+          "control": (93, 61), "clk_div": (154, 8), "flash_on": (162, 1), "flash_ready": (163, 1),
+          "flash_closed": (164, 1), "flash_started": (165, 1), "flash_here": (166, 1)}
 
 
 def spi_to_scan(data):
@@ -91,7 +92,8 @@ class Card:
 
     def _set(self, at, width, value):
         if self.control is None:                # what another program left stays
-            self.control = self.status()["control"]
+            status = self.status()
+            self.control = status["control"] | status["flash_on"] << C_FLASH
         self.control = self.control & ~((1 << width) - 1 << at) | value << at
         self.scan(USER2, self.control | 1 << REG_W - 1, REG_W)
 
@@ -115,6 +117,16 @@ class Card:
             self._set(C_SEL + 5 * n, 5, PINS.index(pin))
         self._set(C_OD + n, 1, int(open_drain))
         self._set(C_ON + n, 1, int(pin is not None))
+
+    def flash(self, on):
+        """Gives the configuration flash of the card to the chip: uio4 is CS, uio5 SCK, uio6 MOSI and ui7 MISO, in SPI
+        mode 0. flash_guard.sv lets only orders 9F, 05 and 03 through. After another one it is closed until the next
+        load, and `flash_closed` of status() is 1."""
+        if on and not self.status()["flash_here"]:
+            raise RuntimeError("this bitstream has no way to the flash")
+        self._set(C_FLASH, 1, int(on))
+        if on and not self.status()["flash_ready"]:     # the spare clocks take 2 us, less than a scan
+            raise RuntimeError("the guard of the flash does not start")
 
 
 class Pins:

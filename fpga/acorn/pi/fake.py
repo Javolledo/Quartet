@@ -5,6 +5,7 @@ What it is good for: the order of the steps, the putting back after an error in 
 on purpose (FAULTS) makes its test fail. It says nothing about the real drivers, the timing or the wires."""
 import fnmatch
 import hashlib
+import random
 import struct
 import signal
 import threading
@@ -42,9 +43,17 @@ FAULTS = {
     "swap-disturbs": ("T8a", "one read of the memory fails"),
     "old-sensor": ("T8b", "the old address still answers"),
     "slow-jtag": ("T8b", "JTAG falls to 60 kHz after its rate was measured"),
+    "card-flash-id": ("T9", "the flash of the card gives another identity"),
+    "card-flash-on": ("T9", "the flash answers with the pads released"),
+    "card-flash-bit": ("T10", "one bit of one block is wrong"),
+    "card-flash-easy": ("T10", "the early sample reads right data"),
+    "card-flash-far": ("T11", "one bit of the image after the blocks is wrong"),
+    "guard-open": ("T12", "the guard lets order 35 through"),
+    "guard-forgets": ("T12", "the guard opens again when the pads go off and on"),
     "somebody": (None, "another openocd runs: nothing starts"),
     "no-tool": (None, "openFPGALoader is not installed: nothing starts"),
 }
+CARD_FLASH = random.Random(9000).randbytes(0x400000 + 2_281_320)    # what the flash of the card holds here
 FUNCTIONS = {14: "TXD0", 15: "RXD0"}
 # As read on a free board of welland on 1 January 2027.
 CONSOLE_DRIVER = "/sys/bus/amba/drivers/uart-pl011"        # the console's UART is there: nobody touches it
@@ -90,7 +99,7 @@ class FakePi:
     TTY = "/dev/ttyAMA0"
     kernel = "6.12.119+rpt-rpi-v8"
 
-    def __init__(self, faults=(), stop_at=0, stop_with=Injected):
+    def __init__(self, faults=(), stop_at=None, stop_with=Injected):
         """stop_at: the n-th change of the state of the Pi raises stop_with, after the change."""
         unknown = set(faults) - set(FAULTS)
         if unknown:
@@ -107,6 +116,7 @@ class FakePi:
         self.swapped = False                                # the infrared receiver has been loaded once
         self.rtc = None                                     # (seconds set, clock of the Pi then)
         self.counted = {}
+        self.reference = CARD_FLASH
         self.chip = FakeChip(self)
         if "already-loaded" in faults:
             self.chip.loaded = True
@@ -152,7 +162,7 @@ class FakePi:
         path.write_bytes(b"fake bitstream\n")
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         planned = "0" * 64 if self.fault("wrong-file") else digest
-        t0_load.planned_digest = lambda: planned
+        t0_load.planned_digests = lambda: [planned]
         return path
 
     # -- time ---------------------------------------------------------------

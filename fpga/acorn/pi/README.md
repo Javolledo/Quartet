@@ -17,6 +17,9 @@ Afterwards: Reset on the board page.
 
 The pack brings `words.json`, the eFPGA words: the Pi has no Yosys and no python-sat.
 
+T9 to T12 use the flash of the card and run only if they are named, with the bitstream that has a way to it and with
+what another tool has read from it. The commands are in [`../PLAN.md`](../PLAN.md), "The run".
+
 ## Time
 
 Guesses, from the waits in the scripts and an assumed JTAG speed. T0 2 min, T1 1, T2 10 s, T3 30 s, T4 2.5 min,
@@ -29,6 +32,8 @@ One difference with the plan: `openFPGALoader --device` names the GPIO chip, ins
 | Command | Shows |
 |---|---|
 | `.venv/bin/python -B fpga/acorn/pi/dry.py` | all tests pass on a fake Pi, and each fault of `fake.FAULTS` fails its test |
+| `... dry.py --only faults --tests T9 T10` | the same for some tests |
+| `python3 fpga/acorn/proof/guard.py` | the guard of the flash lets only reads through |
 | `... dry.py --sweep 1` | after an error or a Ctrl-C at every change, the Pi is as before |
 | `python3 fpga/acorn/pi/linux_check.py` (Linux) | the parts of `rpi.py` that need no hardware |
 | `OPENOCD=1 .venv/bin/python -B fpga/acorn/sim/run.py test_cli` | `acorn.py id` and `selftest host`, `acorn.link()` and 1,024 words, with a real OpenOCD on the simulation of `top.sv` |

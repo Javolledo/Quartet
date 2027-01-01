@@ -14,6 +14,40 @@ module IOBUF (inout wire IO, input wire I, input wire T, output wire O);
    assign O  = IO;
 endmodule
 
+module OBUFT (output wire O, input wire I, input wire T);
+   assign O = T ? 1'bz : I;
+endmodule
+
+module IBUF (input wire I, output wire O);
+   assign O = I;
+endmodule
+
+// The start of the FPGA and CCLK. After the configuration the first `lost` rising edges of USRCCLKO do not come out:
+// three, as UG470 says and as the makers of the board saw (spi_flash.py of fpgas.online-test-designs). CCLK comes
+// out 6 ns later, the longest time of data sheet DS181 for speed grade -3.
+module STARTUPE2 #(
+   parameter PROG_USR = "FALSE"
+) (
+   input  wire CLK, GSR, GTS, KEYCLEARB, PACK, USRCCLKO, USRCCLKTS, USRDONEO, USRDONETS,
+   output wire CFGCLK, CFGMCLK, PREQ,
+   output reg  EOS
+);
+   integer lost = 3;
+   integer gone = 0;
+   reg     passes = 1'b0;
+   wire    cclk;
+   assign #6 cclk = USRCCLKTS ? 1'bz : (USRCCLKO && passes);
+   initial begin
+      EOS = 1'b0;
+      #700 EOS = 1'b1;
+   end
+   always @(negedge USRCCLKO) if (EOS && !USRCCLKTS) begin
+      if (gone < lost) gone = gone + 1;
+      passes = gone >= lost;
+   end
+   always @(*) if (GSR || GTS || !KEYCLEARB || PACK) $fatal(1, "STARTUPE2: an input that resets, releases or clears");
+endmodule
+
 module MMCME2_BASE #(
    parameter real    CLKIN1_PERIOD    = 0.0,
    parameter real    CLKFBOUT_MULT_F  = 5.0,
