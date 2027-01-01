@@ -33,3 +33,16 @@ python3 verif/draw/draw.py "$SEED" 20
 ## Redraws and exclusions
 
 Redrawn only when physically impossible or non-constant-CLK: shortest level <75 ns (4.5 clocks at 60 MHz, including CLK half-periods); `pdm` on clocked wires (variable CLK period); `illegal_symbol` on 1-chip NRZ/NRZI; `end_of_signal` on unclocked unbounded-idle codes; or reply deadline shorter than the end-of-signal gap.
+
+## Real protocols that we did not choose
+
+`named.py SEED` draws eight real protocols out of 35. The list is made with a rule, before the draw:
+
+- It starts with the 67 decoders of [sigrok](https://sigrok.org) that read wires directly, not the output of another decoder.
+- Out, because the chip already speaks them or an example is being written: `can i2c i2s jtag onewire_link ps2 spdif spi swd uart usb_signalling am230x ir_nec`.
+- Out, because they are tools, encodings or displays without a protocol: `counter graycode guess_bitrate jitter miller morse numbers_and_state ook parallel pwm seven_segment signature stepper_motor timing`, and
+  `ir_irmp`, which is a collection of the other infrared ones.
+- Out, because no program can change it: `lfast` (up to 320 Mbit/s) and `lpc` (a clock of 33 MHz) are too fast for 60 MHz, and `ieee488` and `mcs48` need more than eight wires in both directions.
+
+What counts as a success is fixed too: the decoder of sigrok reads exactly the bytes that were sent, and the chip reads what a device written by another author sends. Who writes the program has not worked on the chip. A protocol that does not fit, or
+fits only in part, stays in the table with the reason. Four of the list have a line code in `sw/fabric` since the study of the eFPGA, and the table says which: `dali rgb_led_ws281x tdm_audio usb_power_delivery`.
