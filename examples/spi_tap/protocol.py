@@ -294,6 +294,51 @@ async def test_fast_read(dut):
         w.chip.report.clean()
 
 
+async def log_of(w, commands):
+    """Commands one after another, as close as the chip allows. The data has to be right, and then the log and the error flags."""
+    for opcode, address, count in commands:
+        if address is None:
+            w.controller.idle = 1500 + w.random.random() * CLOCK
+            await w.controller.transfer([opcode] + [0] * count)
+        else:
+            assert await w.read(address, count, opcode) == w.seen(address, count), (hex(opcode), hex(address), count)
+    await delay(1000)
+    entries, lost = await w.chip.host(lambda _: w.host.log())
+    assert [e[1:] for e in entries] == commands and not lost, (entries, commands)
+    await w.chip.host(lambda _: w.host.check())
+
+
+@cocotb.test(skip=RTL)
+async def test_log_lengths(dut):
+    """Every length, for opcodes with an address and without one. Bit 3 of an opcode is not enough to tell a fast read."""
+    async with wired(dut, period=FAST) as w:
+        commands = [(opcode, None, count) for opcode in (0x9F, 0xAB, 0x5A, 0x4B, 0x05, 0x35) for count in (*range(1, 9), 31, 32, 36, 37, 40)]
+        commands += [(opcode, None, 0) for opcode in (0x04, 0x66, 0x99)]
+        commands += [(opcode, 0, count) for opcode in (3, 0x0B) for count in range(1, 67)]
+        w.random.shuffle(commands)
+        for n in range(0, len(commands), 5):
+            await log_of(w, commands[n:n + 5])
+        w.chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+async def test_boundaries(dut):
+    """Reads that begin at, before and after the places where a counter of the program wraps, with any phase between the clocks.
+
+    The slowest turns of the loop meet there. Three tables: none, new bytes at the place, and ranges at the same line of every 2 MB."""
+    places = (0, 0x200, 0x10000, 0x200000)         # 0 is also the end of the flash
+    tables = [[], [(p + o, bytes([0x5A ^ o, 0xC3])) for p in (0, 0x200000) for o in (0, 3, 32)],
+              [(high << 21 | o, b"\x77") for high in range(4) for o in (0, 64)]]
+    for n, table in enumerate(tables):
+        async with wired(dut, period=FAST, pages=4, table=table, seed=n) as w:
+            commands = [(opcode, (place + offset) % (1 << 23), w.random.choice((1, 2, 3, 4, 5, 30, 31, 32, 33, 34, 37, 64, 66)))
+                        for opcode in (3, 0x0B) for place in places for offset in (-33, -32, -31, -2, -1, 0, 0, 0, 1, 2)]
+            w.random.shuffle(commands)
+            for k in range(0, len(commands), 5):
+                await log_of(w, commands[k:k + 5])
+            w.chip.report.clean()
+
+
 @cocotb.test(skip=RTL)
 async def test_new_table(dut):
     """The host changes the table again and again while the controller reads: every read is of one table, the old one or the new one."""

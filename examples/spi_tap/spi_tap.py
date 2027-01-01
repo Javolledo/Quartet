@@ -126,8 +126,8 @@ def build(patches, trigger, empty, nothing, taken=(), size=1 << 23):
         line = (line - 1) % lines
 
     heads = sorted(line for line in recorded if (line - 1) % lines not in recorded)
-    if len(heads) > 31:
-        raise TableFull("at most 31 separate places: the program looks at one per byte, and it has one line to find the next")
+    if len(heads) > 30:
+        raise TableFull("at most 30 separate places: the program looks at one per byte, and it has one line to find the next")
     runs = table.place(lambda a: {4 * n + i: (ALL, w) for n, line in enumerate(heads) for i, w in enumerate(
         (line & ALL, lists[(line + 1) % lines], line >> 16, a + 4 * ((n + 1) % len(heads))))}, 4 * len(heads))
 
@@ -285,17 +285,16 @@ class Tap:
         if received < 8:
             return Command(time, opcode, None, received // 2 - 1)
         start = (head >> 4 & 7) << 21 | line << 5
-        length = 0
+        dummy = opcode & 8 != 0                 # the program takes it as a fast read: the first byte is not in the length
         if kind & 0x8000:
+            length, dummy = 0, 0                # the command ended with the address, or what is in its place
             address = start + (offset & 31)
         else:
-            address = start + ((offset + (opcode & 8 != 0)) & 0xFFFF)
+            address = start + ((offset + dummy) & 0xFFFF)
             length = ((kind << 21 | end_line << 5) + 33 - end_left - address) % self.size
-            if length >= self.size - LINE:      # a fast read of a whole line that ended before its first byte
-                length = 0
         if opcode in WITH_ADDRESS:
             return Command(time, opcode, address, length)
-        return Command(time, opcode, None, length + 3 + (opcode & 8 != 0))
+        return Command(time, opcode, None, length + 3 + dummy)
 
     def check(self):
         """Raises an error if the chip found one: `late` is a delay that was too short, the others a clock that is too fast."""

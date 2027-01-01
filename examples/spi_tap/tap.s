@@ -40,6 +40,7 @@
 .equ LOG_NEXT, 8            ; address of the next entry: the host writes the ring
 
 .equ EV_SELECT, 8           ; LU.EV1 in the mask of waite: the select rose
+.equ RECEIVED, 2            ; LU.RXF
 .equ OPCODE_FAST, 4         ; the bit of [OPCODE] that tells 0Bh from 03h
 .equ TWO_BYTES, 0x1F        ; TXC: 16 bits, two bytes interleaved
 .equ ONE_BYTE, 8            ; TXC: F and 8 bits
@@ -131,15 +132,16 @@ even:   st    r0, LU.TXC            ; D0 did not fit in the word of two bytes. T
         ld    r3, [r1+1]
         st    r3, [FIRST]
         add   r4, r0
-        bn    before
-begun:  st    r4, [r2+LOG_OFFSET]
-        not   r4, r4
+        st    r4, [r2+LOG_OFFSET]
+        not   r0, r4                ; 0 only for the dummy byte before a whole line
+        mov   r4, r0
         addi  r4, 33                ; words left in this record, with the one just sent. The last one is of the next line
         addi  r1, 2
         ld    r2, [BUSY]
         ld    r2, [r2+RUNS]
 
 ; One turn per byte. r1 word sent, r6 line, r4 words left, r5 continues here after the line, r2 run to look at.
+; r0 = 0: the next time that 32 words are left is not a change of line.
 loop:   waite LU.RXF | LU.EV1, get  ; D5
         ld    r3, LU.RXD
         tsti  r7, EV_SELECT
@@ -160,14 +162,14 @@ sent:   ld    r3, LU.RXD
         bz    line
 look:   tsti  r7, EV_SELECT
         bnz   half
-        ld    r3, [r2]              ; does a run start after this line? One look per byte: at most 31 runs
+        ld    r3, [r2]              ; does a run start after this line? One look per byte: at most 30 runs
         cmp   r3, r6
         bz    maybe
         ld    r2, [r2+3]
         jmp   loop
 maybe:  ld    r3, [HIGH]
-        ld    r0, [r2+2]
-        cmp   r3, r0
+        ld    r7, [r2+2]
+        cmp   r3, r7
         bnz   other
         ld    r5, [r2+1]
 other:  ld    r2, [r2+3]
@@ -179,13 +181,21 @@ tell:   waite LU.RXF | LU.EV1, get
         st    r3, LU.TXD
         jmp   sent
 
-line:   addi  r6, 1
+line:   or    r0, r0
+        bz    first_line
+        addi  r6, 1
         bnz   look
         ld    r0, [HIGH]
         addi  r0, 1
         ld    r3, [HIGH_MASK]
         and   r0, r3
         st    r0, [HIGH]
+        ldi   r0, 1
+        tsti  r7, EV_SELECT
+        bnz   half
+        jmp   loop                  ; without the look at a run: this turn is long enough
+first_line:
+        ldi   r0, 1
         jmp   look
 
 ; Fast read. The dummy byte takes the place of the first one, so the read seems to start one byte before, with nothing to change.
@@ -200,14 +210,6 @@ fast:   waite LU.RXF | LU.EV1, get
         addi  r4, -1
         ld    r1, [r0+BYTES]
         jmp   first
-
-before: or    r6, r6                ; that byte is of the line before: the loop will count the change of line
-        bnz   back
-        ld    r3, [HIGH]
-        addi  r3, -1
-        st    r3, [HIGH]
-back:   addi  r6, -1
-        jmp   begun
 
 ; The end of a command, in each place where it can come.
 cut:    ldi   r4, 7
@@ -226,7 +228,9 @@ cut_first:
         st    r4, [r2+LOG_OFFSET]
         not   r4, r4
         addi  r4, 33
-half:   addi  r4, 1                 ; the word sent was for a byte that did not come
+half:   tsti  r7, RECEIVED          ; the select rose after D1: with the word of D1 (this thread came late) the byte did come
+        bnz   done
+        addi  r4, 1                 ; the word sent was for a byte that did not come
 done:   ld    r2, [LOG]
         st    r6, [r2+LOG_END_LINE]
         st    r4, [r2+LOG_END_LEFT]

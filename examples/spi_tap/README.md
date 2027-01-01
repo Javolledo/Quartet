@@ -19,6 +19,6 @@ commands, lost = tap.log()
 tap.check()
 ```
 
-**Resources**: 2 threads, 1 line unit, 16 LUTs, 263 program words, 512–1024 data words.
+**Resources**: 2 threads, 1 line unit, 16 LUTs, 265 program words, 512–1024 data words.
 **Limits**: modes 0, 3; `03h`, `0Bh`. MISO +33–50 ns: 8.8 MHz with an empty table, 4.2 MHz with changes. Select high 1.5 µs. First byte: `delay` over eight bits. Log: last six.
 **Part**: W25Q64JV.
