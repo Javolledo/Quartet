@@ -123,7 +123,7 @@ jobs:
   protocols:
     name: Protocols
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:                                       # part of parts
@@ -131,13 +131,15 @@ jobs:
           - {chip: model, part: 0, parts: 3}
           - {chip: model, part: 1, parts: 3}
           - {chip: model, part: 2, parts: 3}
-          - {chip: rtl, part: 0, parts: 6}
-          - {chip: rtl, part: 1, parts: 6}
-          - {chip: rtl, part: 2, parts: 6}
-          - {chip: rtl, part: 3, parts: 6}
-          - {chip: rtl, part: 4, parts: 6}
-          - {chip: rtl, part: 5, parts: 6}
-          - {chip: rtl, part: selftest, parts: 6}   # 40 minutes alone
+          - {chip: rtl, part: 0, parts: 8}
+          - {chip: rtl, part: 1, parts: 8}
+          - {chip: rtl, part: 2, parts: 8}
+          - {chip: rtl, part: 3, parts: 8}
+          - {chip: rtl, part: 4, parts: 8}
+          - {chip: rtl, part: 5, parts: 8}
+          - {chip: rtl, part: 6, parts: 8}
+          - {chip: rtl, part: 7, parts: 8}
+          - {chip: rtl, part: selftest, parts: 8}   # 40 minutes alone
     steps:
       - uses: actions/checkout@v7
       - uses: YosysHQ/setup-oss-cad-suite@v4

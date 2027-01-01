@@ -114,8 +114,6 @@ def add_qi_phone(board, pin="uio0", **where):
 
 
 class QiPhone(pf.Sender):
-    level = 0                           # where the line rests: bi-phase does not care
-
     def send(self, header, message, preamble=12):
         """One packet, with its checksum. header: the type, which also says how long the message is."""
         if len(message) != qi_size(header):
@@ -125,14 +123,13 @@ class QiPhone(pf.Sender):
         packet = bytes((header, *message))
         bits = "1" * preamble + "".join("0%s%d1" % (pf._lsb(byte, 8), 1 - bin(byte).count("1") % 2)
                                         for byte in packet + bytes((_xor(packet),)))
-        halves = ""
+        halves, level = "", 0
         for bit in bits:                                    # a change before each bit, and one inside a 1
-            first = self.level ^ 1
-            self.level = first ^ int(bit)
-            halves += "%d%d" % (first, self.level)
-        self.level ^= 1                                     # the edge that ends the last bit
+            first = level ^ 1
+            level = first ^ int(bit)
+            halves += "%d%d" % (first, level)
         self.wait()
-        self.prepare(halves + str(self.level), gap=2_000)
+        self.prepare(halves + "0", gap=2_000)               # the modulator off: an edge only if the bytes are odd
         self.start()
 
 
@@ -154,8 +151,14 @@ class QiCharger(pf.Receiver):
         # header: before the preamble the demodulator gives anything
         start = next((i for i in range(QI_PREAMBLE, len(halves) - 1)
                       if halves[i - QI_PREAMBLE:i + 1] in "01" * QI_PREAMBLE and halves[i] == halves[i + 1]), None)
-        if start is None or (len(halves) - start) % 22:
+        if start is None:
             return None
+        # the packet ends at the edge in the middle of the last stop bit (Qi 1.3, 2.4.5). The half behind it can go on
+        # into the rest, and then it is not here, or last up to two halves before the modulator is switched off
+        count, behind = divmod(len(halves) - start + 1, 22)
+        if behind > 2:
+            return None
+        halves = (halves + str(int(halves[-1]) ^ 1))[:start + 22 * count]
         bits = ""
         for at in range(start, len(halves), 2):
             if halves[at] == halves[at - 1]:
@@ -174,6 +177,7 @@ class QiCharger(pf.Receiver):
 
 # -- SAE J1850 VPW, 10.4 kbit/s --------------------------------------------------------------------------------------
 J1850_SHORT, J1850_LONG, J1850_SOF, J1850_IFS, J1850_MARGIN = 64, 128, 200, 300, 16         # us
+J1850_LONGEST = 12                      # bytes of a frame, with the CRC (SAE J1850, 9.2.2)
 J1850Port = namedtuple("J1850Port", "cluster thread ear hz")
 
 
@@ -214,7 +218,7 @@ class J1850:
         """frame: header and data, up to 11 bytes; the CRC is added. Returns when it has left, with the number of times
         that another node won the bus before."""
         frame = bytes(frame)
-        if not 1 <= len(frame) <= 11:
+        if not 1 <= len(frame) < J1850_LONGEST:
             raise ValueError("a frame has 1 to 11 bytes before its CRC")
         bits = "".join(pf._msb(byte, 8) for byte in frame + bytes((j1850_crc(frame),)))
         lost = self.out._get(1)
@@ -229,7 +233,8 @@ class J1850:
         found = []
         for bits in self.ear.messages():
             data = bytes(int(bits[i:i + 8], 2) for i in range(2, len(bits) - 7, 8))
-            if bits[:2] != "11" or len(bits) % 8 != 2 or len(data) < 2 or j1850_crc(data[:-1]) != data[-1]:
+            whole = bits[:2] == "11" and len(bits) % 8 == 2 and 2 <= len(data) <= J1850_LONGEST
+            if not whole or j1850_crc(data[:-1]) != data[-1]:
                 self.bad += 1
             else:
                 found.append(data[:-1])
@@ -264,7 +269,7 @@ class T55xxWriter(pf.Sender):
 
     def _command(self, bits):
         self.wait()
-        self.prepare(bits, head=[(1, 2 * TC), (0, T55_START_GAP * TC)], tail=[(1, 100 * TC)], gap=5_000)
+        self.prepare(bits, head=[(1, 2 * TC), (0, T55_START_GAP * TC)], tail=[(1, 100 * TC)], gap=5_500)
         self.start()
 
 
@@ -274,8 +279,8 @@ def add_t55xx_tag(board, coil="uio1", *, thread=0, cluster=0, group=0, hz=HZ):
     board.line_unit(unit, group=group, cluster=cluster, fabric=HERE / "envelope.v", ctrl=0x80, div=round(hz / 1e6),
                     psel=isa.READ_PINS.index(coil) | 0xFFF0)
     late = 11                           # us that the envelope falls after the field
-    high = [(16 * TC + late / 2, 32 * TC + late, "0"), (48 * TC + late / 2, 64 * TC + late, "1")]
-    low = [(8 * TC - late, 50 * TC, "")]
+    high = [(15 * TC, 34 * TC + late, "0"), (47 * TC, 66 * TC + late, "1")]
+    low = [(7 * TC - late, 52 * TC, "")]                    # the ends of the times and the field 2 % off
     return pf.add_length_receiver(board, "LU.LINE3", low, high, 70 * TC + late, idle=1, thread=thread,
                                   cluster=cluster, group=group, hz=hz)
 
@@ -303,19 +308,20 @@ class T55xxTag(pf.Receiver):
 # -- SWIM (STM8, UM0470), low speed ----------------------------------------------------------------------------------
 SwimPort = namedtuple("SwimPort", "cluster thread hz")
 SWIM_SRST, SWIM_ROTF, SWIM_WOTF = 0, 1, 2
+SWIM_TRIES = 20_000                     # frames repeated in one order, 0.8 s: a device can be busy for milliseconds
 
 
 class SwimError(Exception):
     pass
 
 
-def _add_swim(board, pin, role, thread, cluster, group, hz):
+def _add_swim(board, pin, name, thread, cluster, group, hz):
     clocks = pf._clocks
     low0, low1, bit = clocks(2.0, hz), clocks(0.2, hz), clocks(2.75, hz)
-    words = [role, low0, low1, bit - low0, bit - low1, clocks(1.0, hz), clocks(2.2, hz), clocks(400, hz),
-             clocks(40, hz), clocks(500, hz), clocks(16, hz), clocks(8, hz)]
-    data = {**{i: 0 for i in range(6)}, **dict(enumerate(words, 6))}
-    board.thread(thread, _program("swim.s", SWIM=pin), data=data, group=group, cluster=cluster)
+    words = [low0, low1, bit - low0, bit - low1, clocks(1.0, hz), clocks(2.2, hz), clocks(400, hz),
+             clocks(40, hz), clocks(500, hz), clocks(16, hz), clocks(6.95, hz), SWIM_TRIES]
+    data = {**{i: 0 for i in range(6)}, **dict(enumerate(words, 7))}
+    board.thread(thread, _program(name, SWIM=pin), data=data, group=group, cluster=cluster)
     board.pin(pin, enable="opendrain", idle="z", shared=True, group=group, cluster=cluster)
     return SwimPort(cluster, thread, hz)
 
@@ -324,12 +330,12 @@ def add_swim(board, pin="uio0", *, thread=0, cluster=0, group=0, hz=HZ):
     """The programmer. pin: the SWIM wire of the STM8, with a pull-up."""
     if hz < HZ:
         raise ValueError("a bit of 0.2 us needs the clock of 60 MHz")
-    return _add_swim(board, pin, 0, thread, cluster, group, hz)
+    return _add_swim(board, pin, "swim.s", thread, cluster, group, hz)
 
 
 def add_swim_device(board, pin="uio0", *, thread=1, cluster=0, group=0, hz=HZ):
     """The chip as a device with 128 bytes of memory."""
-    return _add_swim(board, pin, 1, thread, cluster, group, hz)
+    return _add_swim(board, pin, "swim_device.s", thread, cluster, group, hz)
 
 
 def _swim_frame(value, bits):
@@ -346,7 +352,7 @@ class Swim(pf._Page):
             raise SwimError("the thread does not end: is it running?")
         status = self._get(1)
         if status:
-            raise SwimError(["", "not acknowledged", "no answer"][status])
+            raise SwimError(["", "not acknowledged", "no answer", "parity"][status])
 
     def enter(self):
         """The activation and the entry sequence. Returns the length of the synchronization frame in us."""
@@ -377,10 +383,7 @@ class Swim(pf._Page):
         if not 1 <= count <= 128:
             raise ValueError("1 to 128 bytes at a time")
         self._go(0, self._command(SWIM_ROTF, count, address), reads=count)
-        words = self.link.read(self.port.cluster, self.page + 64, count)
-        if any(bin(word & 0x1FF).count("1") % 2 or not word & 0x200 for word in words):
-            raise SwimError("parity")
-        return bytes(word >> 1 & 0xFF for word in words)
+        return bytes(word >> 1 & 0xFF for word in self.link.read(self.port.cluster, self.page + 64, count))
 
 
 class SwimDevice(pf._Page):
@@ -393,11 +396,26 @@ class SwimDevice(pf._Page):
 
 # -- SDQ of TI batteries (bq2022A, bq26100) --------------------------------------------------------------------------
 def add_sdq_host(board, pin="uio0", **where):
-    """The times of SDQ at this speed are those of 1-Wire: examples/onewire as it is. The class is its OneWire."""
+    """The times of SDQ at this speed are those of 1-Wire: the program is examples/onewire as it is."""
     return onewire.add(board, pins=(pin,), **where)
 
 
-SdqHost = onewire.OneWire               # read_memory(address, count): Skip ROM, Read Memory, address, bytes
+class SdqHost(onewire.OneWire):
+    def read_memory(self, address, count, rom=None, tries=3):
+        """Read Memory (F0h). Unlike a 1-Wire memory, the device sends a CRC of command and address before the data, and
+        one of the data behind the last byte of its memory. A wrong one: everything again, from the reset on."""
+        end = address + count
+        if not 0 <= address < end <= SDQ_BYTES:
+            raise ValueError("the memory has %d bytes" % SDQ_BYTES)
+        command = bytes((onewire.READ_MEMORY, address, 0))
+        for _ in range(tries):
+            got = self.command(command, 1 + count + (end == SDQ_BYTES), rom=rom)
+            if not onewire.crc8(command + got[:1]) and (end < SDQ_BYTES or not onewire.crc8(got[1:])):
+                return got[1:1 + count]
+        raise onewire.CrcError("read memory: " + got.hex())
+
+
+SDQ_BYTES = 128
 SdqPort = namedtuple("SdqPort", "cluster thread hz")
 
 
@@ -434,18 +452,19 @@ def add_garage_remote(board, pin="uio0", *, unit_us=RC_UNIT, **where):
 class GarageRemote(pf.Sender):
     def press(self, address, buttons, times=4):
         """EV1527: an address of 20 bits and 4 buttons."""
-        self._frame(pf._lsb(address, 20) + pf._lsb(buttons, 4), times)
+        self._frame(pf._lsb(address, 20) + pf._lsb(buttons, 4), times, "head")
 
     def press_pt2262(self, code, times=4):
         """PT2262: 12 pins, each "0", "1" or "F" (left open)."""
         if len(code) != 12 or not set(code) <= set(TRITS):
             raise ValueError('12 of "0", "1", "F"')
-        self._frame("".join(TRITS[pin] for pin in code), times)
+        self._frame("".join(TRITS[pin] for pin in code), times, "tail")
 
-    def _frame(self, bits, times):
+    def _frame(self, bits, times, place):
+        """The synchronization comes before the code of an EV1527 and behind that of a PT2262."""
         unit, = self.settings
         self.wait()
-        self.prepare(bits, tail=[(1, unit), (0, 31 * unit)], repeat=times)
+        self.prepare(bits, repeat=times, **{place: [(1, unit), (0, 31 * unit)]})
         self.start()
 
 
@@ -457,14 +476,22 @@ def add_garage_receiver(board, pin="uio1", *, unit_us=RC_UNIT, **where):
 
 
 class GarageReceiver(pf.Receiver):
+    synchronized = False                # the message before ended with the pulse of a synchronization
+
     def read(self):
         """Every code that has arrived whole. trits is None if it is not one of a PT2262. A remote repeats its code:
         open the door only when two in a row are equal."""
-        return self._keep([self._code(bits) for bits in self.messages()])
+        found = []
+        for mark, bits in self.slots():
+            before, self.synchronized = self.synchronized, not mark and len(bits) in (1, 25) and bits[-1] == "0"
+            if mark or bits != "0":                         # only that pulse: the preamble of an EV1527
+                found.append(None if mark else self._code(bits, before))
+        return self._keep(found)
 
     @staticmethod
-    def _code(bits):
-        if len(bits) != 25 or bits[24] != "0":              # the 25th is the pulse of the synchronization
+    def _code(bits, synchronized):
+        # with the pulse behind the code, or whole behind one: the last frame of an EV1527 has nothing after it
+        if not (len(bits) == 25 and bits[24] == "0" or len(bits) == 24 and synchronized):
             return None
         pairs = {pair: trit for trit, pair in TRITS.items()}
         trits = [pairs.get(bits[i:i + 2]) for i in range(0, 24, 2)]
@@ -473,13 +500,14 @@ class GarageReceiver(pf.Receiver):
 
 
 # -- PJDL v5, the data link of PJON ----------------------------------------------------------------------------------
-PJDL_MODES = {1: (44, 110), 2: (40, 92), 4: (26, 65)}      # us of a data bit and of a pad
+# us of a data bit and of a pad, and how much shorter and longer the pad, and the nine bits behind it, can be
+PJDL_MODES = {1: (44, 110, 5, 17), 2: (40, 92, 4, 16), 4: (26, 65, 3, 10)}
 PjdlPort = namedtuple("PjdlPort", "cluster thread hz")
 
 
 def add_pjdl_sender(board, pin="uio0", *, mode=1, **where):
     """The table sends a unit of time high or low: the longest one that a data bit and a pad are whole numbers of."""
-    bit, pad = PJDL_MODES[mode]
+    bit, pad, *_ = PJDL_MODES[mode]
     unit = math.gcd(bit, pad)
     steps = [[(level, unit / 2)] * 2 for level in (0, 1)]
     return pf.add_sender(board, pin, *steps, idle=0, **where), unit, bit // unit, pad // unit
@@ -497,8 +525,10 @@ class PjdlSender(pf.Sender):
 
 
 def add_pjdl_receiver(board, pin="uio1", *, mode=1, thread=0, cluster=0, group=0, hz=HZ):
-    bit, pad = PJDL_MODES[mode]
-    times = [pf._clocks(us, hz) for us in (0.75 * pad, bit / 2, bit, 200, pad + 0.7 * bit, 11 * bit)]
+    bit, pad, less, more = PJDL_MODES[mode]
+    # behind a 1 the pad is measured from where the last bit should end: both errors add up. 10: that of a busy bit
+    times = [pf._clocks(us, hz) for us in (pad - 2 * less - 2, bit / 2, bit, 200, pad + 2 * more + 2, 11 * bit,
+                                           more + bit / 4 + 10)]
     board.thread(thread, _program("pjdl_in.s", LINE=pin), data={0: 0, 1: 0, 2: 0, **dict(enumerate(times, 3))},
                  group=group, cluster=cluster)
     return PjdlPort(cluster, thread, hz)

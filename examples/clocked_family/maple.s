@@ -97,6 +97,11 @@ byte:   waite LU.TXE
         addi  r1, -1
         bnz   byte
         waite LU.TXE
+        ldi   r0, 0x70                  ; 1 bit on both: a pulse of SDCKB with SDCKA high, which is no bit
+        st    r0, LU.TXC
+        ldi   r0, 1
+        st    r0, LU.TXD
+        waite LU.TXE
         ldi   r0, 0x34                  ; 5 bits on SDCKA, SDCKB low: A falls twice
         st    r0, LU.TXC
         ldi   r0, 0x15

@@ -29,7 +29,7 @@ Results of 2027-01-01.
 | AM2302, AM2301, DHT11 | 30 | 24 | 24 | 0 | 6 without an answer |
 | EM4100 | 16 | 16 | 15 | 1 | |
 | T55xx; again as EM4305, equal | 2 | 2 | 1 | 1 | |
-| WS2812, SK6812 | 8 | 8 | 5 | 3 | |
+| WS2812, SK6812 | 8 | 8 | 6 | 2 | |
 | SIRC, RC-5, RC-6 | 9 | 9 | 8 | 1 | |
 | Calipers, Wiegand, PT2262 | 18 | 18 | 18 | 0 | |
 | CEC, DSI, J1850 VPW, Maple | 8 | 8 | 8 | 0 | |

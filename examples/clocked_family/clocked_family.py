@@ -1,7 +1,8 @@
 """Protocols with data and a clock, second part. For each one a class for the chip as the device and one for the chip
 as the controller of the bus: add(board, ...) puts it on the chip, an object of it is the code of the host computer.
 
-The controllers of Microwire, TLC5620, ST7735 and SDA2506 are examples/spi with other settings."""
+The controllers of Microwire, TLC5620, ST7735 and SDA2506 are examples/spi with other settings, the last one with an
+eFPGA of its own."""
 import importlib.util
 from pathlib import Path
 
@@ -34,6 +35,13 @@ def _pin_write(link, name, level, *, group=0, cluster=0):
     """The host moves a pin that no program moves: a write of its word of the pin matrix."""
     word = group | cluster << isa.PIN_CLUSTER_SHIFT | isa.PIN_ENABLE | (isa.PIN_LEVEL if level else 0)
     link.write(isa.CHIP, isa.CHIP_PIN0 + isa.DRIVE_PINS.index(name), word)
+
+
+def _wait(link, cluster, clocks):
+    """Until so many clocks of the chip have passed, under 71 s at 60 MHz."""
+    start = link.time(cluster)
+    while (link.time(cluster) - start) & 0xFFFFFFFF < clocks:
+        pass
 
 
 # ---------------------------------------------------------------- Microwire EEPROM 93C46
@@ -377,8 +385,9 @@ class St7735Display:
 class St7735Driver:
     """The chip drives a display: examples/spi, mode 0, 8 bits, and D/CX as a pin that the host moves."""
 
-    def __init__(self, link, *, cluster=0, thread=0, group=0, pins=None):
-        self.link, self.cluster, self.group = link, cluster, group
+    def __init__(self, link, *, cluster=0, thread=0, group=0, pins=None, hz=60_000_000):
+        """hz: the clock of the chip, for the wait of start()."""
+        self.link, self.cluster, self.group, self.hz = link, cluster, group, hz
         self.dc = {**ST_PINS, **(pins or {})}["dc"]
         self._spi = spi.Spi(link, cluster=cluster, thread=thread, mode=0, width=8)
 
@@ -401,8 +410,9 @@ class St7735Driver:
             self._spi.transfer(list(data))
 
     def start(self):
-        """Out of sleep, 16 bits for each pixel, and on. Wait 120 ms after it on a real panel."""
+        """Out of sleep, 16 bits for each pixel, and on. The panel takes no command for 120 ms after SLPOUT."""
         self.command(SLPOUT)
+        _wait(self.link, self.cluster, 0.12 * self.hz)
         self.command(COLMOD, b"\x05")
         self.command(DISPON)
 
@@ -562,24 +572,32 @@ class Sda2506:
 
 
 class Sda2506Controller:
-    """The chip reads and writes an SDA2506: examples/spi with the lowest bit first, D as an open drain for both
-    directions, and CE as a pin that the host moves."""
+    """The chip reads and writes an SDA2506: examples/spi with sda.v as its eFPGA and the lowest bit first, D as an open
+    drain for both directions, and CE as a pin that the host moves."""
 
-    def __init__(self, link, *, cluster=0, thread=0, group=0, pins=None, wait=None):
-        """wait: called while the memory programs, 10 to 20 ms on a real one."""
+    def __init__(self, link, *, cluster=0, thread=0, group=0, pins=None, program_ms=20, hz=60_000_000):
+        """program_ms: how long CE stays low for a write or an erase; the data sheet says 10 to 20 ms. hz: the clock of
+        the chip."""
         self.link, self.cluster, self.group, self.unit = link, cluster, group, thread // 2
         self.pin = {**SDA_PINS, **(pins or {})}
-        self.wait = wait or (lambda: None)
+        self.programming = program_ms * hz / 1000
         self._command = spi.Spi(link, cluster=cluster, thread=thread, mode=0, width=16, lsb=True)
         self._short = spi.Spi(link, cluster=cluster, thread=thread, mode=0, width=8, lsb=True)
-        self._answer = spi.Spi(link, cluster=cluster, thread=thread, mode=1, width=8, lsb=True)
 
     @staticmethod
     def add(board, *, cluster=0, thread=0, group=0, pins=None, hz=20_000):
+        """hz: of CLK, 100 kHz at most, so that D stays 2.5 us after each fall of CLK, and 8.4 kHz at least, so that CLK
+        is not high for more than 60 us."""
+        if not 8_400 <= hz <= 100_000:
+            raise ValueError("CLK from 8.4 to 100 kHz")
         pins, unit = {**SDA_PINS, **(pins or {})}, thread // 2
-        program = spi.add(board, cluster=cluster, threads=thread, group=group, width=16, lsb=True,
-                          div=round(60e6 / hz), pins={"cs": "uo6", "sck": pins["clk"], "mosi": pins["d"],
-                                                      "miso": pins["d"]})
+        half = round(30e6 / hz)
+        program = spi.add(board, cluster=cluster, threads=thread, group=group, width=16, lsb=True, div=half,
+                          pins={"cs": "uo6", "sck": pins["clk"], "mosi": pins["d"], "miso": pins["d"]})
+        board.drop_line_unit(unit, cluster)
+        ctrl = isa.CTRL_TXEN | isa.CTRL_RXEN | isa.CTRL_FABEN | 15 << isa.CTRL_RXNB_SHIFT
+        board.line_unit(unit, group=group, cluster=cluster, ctrl=ctrl, txc=15, div=half, mid=half // 2,
+                        psel=_psel(pins["d"]), fabric=str(HERE / "sda.v"))
         board.drop_pin(pins["d"])
         board.pin(pins["d"], group=group, cluster=cluster, line=(unit, 1), enable="opendrain")
         board.pin(pins["ce"], group=group, cluster=cluster, idle=1)
@@ -601,7 +619,7 @@ class Sda2506Controller:
         self._ce(1)
         self._short.transfer([address & 127])
         self._ce(0)
-        value = self._answer.transfer([0xFF])[0]
+        value = self._short.transfer([0xFF])[0]
         self._ce(1)                 # back to idle, which also frees D
         return value
 
@@ -611,7 +629,7 @@ class Sda2506Controller:
         self._data(1 if erase else 0)
         self._ce(0)
         self._short._run_chunk([0], spi._ctrl_word(1, True), spi._txc_word(1, 0), 1, 0)     # the start pulse: one clock
-        self.wait()
+        _wait(self.link, self.cluster, self.programming)
         self._ce(1)                 # this ends the cycle
         self._data(None)
 
@@ -628,13 +646,17 @@ AC97_PINS = {"bit_clk": "ui3", "sdata_in": "ui4", "sdata_out": "uio0", "sync": "
 
 def ac97_words(frame):
     """The 16 words of the ring for a frame (tag, [slot 1, ..., slot 11]) of a 16-bit tag and 20-bit slots. The first
-    word is a 0 that carries SYNC; slot 12 is not sent."""
+    word is a 0 that carries SYNC; slot 12 is not sent. A slot that the tag does not declare valid goes out as zeros
+    (revision 2.3, 4.3). The slots 1 and 2 are also valid when the tag names a secondary codec (4.2.2)."""
     tag, slots = frame
     if len(slots) > 11:
         raise ValueError("slots 1 to 11")
+    valid = 0
+    if tag >> 15 & 1:
+        valid = tag | (3 << 13 if tag & 3 else 0)
     value = tag
-    for slot in list(slots) + [0] * (12 - len(slots)):
-        value = value << 20 | slot & 0xFFFFF
+    for n, slot in enumerate(list(slots) + [0] * (12 - len(slots)), 1):
+        value = value << 20 | (slot & 0xFFFFF if valid >> 15 - n & 1 else 0)
     return [0] + [value >> 16 * (15 - i) & 0xFFFF for i in range(15)]
 
 
@@ -757,7 +779,7 @@ class Maple:
 
 # ---------------------------------------------------------------- FlexRay
 FLEXRAY_PINS = {"txd": "uio0", "rxd": "ui3"}
-FLEXRAY_TX, FLEXRAY_RX, FLEXRAY_MAX = 136, 16, 112
+FLEXRAY_STEP, FLEXRAY_TURN, FLEXRAY_RX, FLEXRAY_TX, FLEXRAY_MAX = 8, 24, 40, 160, 112
 
 
 def _crc(value, bits, poly, size, start):
@@ -782,9 +804,22 @@ def flexray_frame(frame_id, payload, cycle=0, *, sync=0, startup=0, preamble=0, 
     return body + _crc(int.from_bytes(body, "big"), 8 * len(body), 0x5D6DCB, 24, start).to_bytes(3, "big")
 
 
+def _turned(value, bits=8):
+    """The bits in the opposite order."""
+    return sum((value >> i & 1) << bits - 1 - i for i in range(bits))
+
+
+def _header_steps(value, count, poly=_turned(0x385, 11)):
+    """count zeros into the CRC of the header, kept with its highest bit in bit 0."""
+    for _ in range(count):
+        value = value >> 1 ^ (poly if value & 1 else 0)
+    return value
+
+
 class FlexRay:
     """One channel of a FlexRay node, only the coding and the frame: no cycle and no clock synchronization. The host
-    makes the CRCs of what is sent; the line unit checks the CRC of what comes. One thread and one line unit."""
+    makes the CRCs of what is sent; the thread and the line unit check both of what comes. One thread and one line
+    unit."""
 
     def __init__(self, link, *, cluster=0, thread=0):
         self.link, self.cluster, self.page = link, cluster, isa.data_address(thread)
@@ -794,24 +829,30 @@ class FlexRay:
         """bitrate: 10, 5 or 2.5 Mbit/s."""
         pins, unit = {**FLEXRAY_PINS, **(pins or {})}, thread // 2
         bit = round(60e6 / bitrate)
-        ctrl = isa.CTRL_TXEN | isa.CTRL_RXEN | isa.CTRL_MSB | isa.CTRL_FABEN | 7 << isa.CTRL_RXNB_SHIFT
+        ctrl = isa.CTRL_TXEN | isa.CTRL_RXEN | isa.CTRL_FABEN | 9 << isa.CTRL_RXNB_SHIFT
         seed = 0xFEDCBA if channel == "A" else 0xABCDEF
+        start = next(v for v in range(2048) if _header_steps(v, 3) == _turned(0x01A, 11))
+        data = {0: 0, 1: 0, 2: 0, 3: 0, 4: ctrl, 5: start}
+        # The thread turns the CRC by four bits, and the top of each word takes away what comes round
+        data.update({FLEXRAY_STEP + i: _header_steps(i, 4) | i << 12 for i in range(16)})
+        data.update({FLEXRAY_TURN + i: _turned(i) for i in range(16)})
         program = assemble_file(HERE / "flexray.s")
-        board.thread(thread, program, data={0: 0, 1: 0, 2: 0, 3: 0, 6: ctrl}, group=group, cluster=cluster)
-        board.line_unit(unit, group=group, cluster=cluster, ctrl=ctrl, txc=5, div=bit, mid=bit // 2 - 1,
+        board.thread(thread, program, data=data, group=group, cluster=cluster)
+        board.line_unit(unit, group=group, cluster=cluster, ctrl=ctrl, txc=5, div=bit, mid=bit // 2,
                         psel=_psel(pins["rxd"]), poly=0x5D6DCB00, seed=seed << 8, fabric=str(HERE / "flexray.v"))
         board.pin(pins["txd"], group=group, cluster=cluster, line=(unit, 0), enable="always", idle=1)
         return program
 
     def send(self, frame):
         """frame: the bytes that flexray_frame() gives."""
-        self.link.write(self.cluster, self.page + FLEXRAY_TX, [0x200 | byte for byte in frame])
-        self.link.write(self.cluster, self.page, len(frame))
+        data = [_turned(byte) for byte in frame]
+        self.link.write(self.cluster, self.page + FLEXRAY_TX, [a | b << 8 for a, b in zip(data[::2], data[1::2])])
+        self.link.write(self.cluster, self.page, len(data) // 2)
         while self.link.read_word(self.cluster, self.page):
             pass
 
     def counts(self):
-        """(good frames, frames with a wrong CRC, length or end: one that is broken inside can count more than once)"""
+        """(good frames, frames with a wrong CRC, length or end, or a byte without its start)"""
         return tuple(self.link.read(self.cluster, self.page + 2, 2))
 
     def received(self):
@@ -819,7 +860,7 @@ class FlexRay:
         count = self.link.read_word(self.cluster, self.page + 1)
         if not count:
             return None
-        data = bytes(word & 0xFF for word in self.link.read(self.cluster, self.page + FLEXRAY_RX, count))
+        data = bytes(_turned(word & 0xFF) for word in self.link.read(self.cluster, self.page + FLEXRAY_RX, count))
         return (data[0] & 7) << 8 | data[1], data[4] & 63, data[5:-3]
 
 
@@ -829,7 +870,7 @@ AUD_PINS = ("uio0", "uio1", "uio2", "uio3", "uio4", "uio5")     # D0 to D3, CK, 
 
 class AudSource:
     """The chip sends the branch trace of an AUD port (Renesas, Hitachi): destination addresses, in the nibbles that
-    changed. CK of 2.5 MHz inside an address. One thread."""
+    changed. CK of 1.9 MHz inside an address. One thread."""
     RING = 64
 
     def __init__(self, link, *, cluster=0, thread=0):

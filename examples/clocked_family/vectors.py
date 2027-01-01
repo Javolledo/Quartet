@@ -37,10 +37,14 @@ SDA_WRITES = [(3, 0xA5), (0x40, 0x0F)]
 SDA_ERASE = 0x55
 
 # AC'97: (tag, slots 1 to 11). A write of the master volume, a read of the vendor id and a stereo sample, with the
-# other slots filled so that a gap or a slip of one bit is seen; the codec answers with the register and its samples.
+# other slots filled so that a gap or a slip of one bit is seen, and a write of a register of the secondary codec 1. The
+# tag does not declare the last slot of the third frame nor the third one of the fourth: they go out as zeros. The codec
+# answers with the register and its samples.
 AC97_OUT = [(0xFFF0, [0x02 << 12, 0x0808 << 4] + [0x91230 + 0x1111 * i for i in range(9)]),
             (0xDFF0, [1 << 19 | 0x7C << 12, 0] + [0xA5A50 ^ 0x2222 * i for i in range(9)]),
-            (0x9800, [0, 0, 0x1234 << 4, 0xEDCB << 4, 0, 0, 0, 0, 0, 0, 0xFFFFF])]
+            (0x9800, [0, 0, 0x1234 << 4, 0xEDCB << 4, 0, 0, 0, 0, 0, 0, 0xFFFFF]),
+            (0x8001, [0x18 << 12, 0x0A0A << 4, 0xFFFFF])]
+AC97_WIRE = AC97_OUT[:2] + [(0x9800, [0, 0, 0x1234 << 4, 0xEDCB << 4]), (0x8001, [0x18 << 12, 0x0A0A << 4])]
 AC97_IN = [(0x9800, [0, 0, 0x5A5A << 4, 0x0F0F << 4]),
            (0xF800, [0x7C << 12, 0x414C << 4, 0x8001 << 4, 0x7FFE << 4]),
            (0x9E00, [0, 0, 0xA5A5 << 4, 0xC3C3 << 4, 0x13579, 0x2468A]),

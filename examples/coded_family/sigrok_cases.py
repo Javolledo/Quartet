@@ -67,22 +67,22 @@ SWIM_START = ["enter sequence", "synchronization frame", "system reset",
               "synchronization frame", "synchronization frame"]      # the programmer's low, and the answer
 
 
-def sdq_events(reads):
+def sdq_events(reads, refused=()):
     events = []
-    for address, count in reads:
-        data = [0xCC, 0xF0, address, 0, *s.SDQ_MEMORY[address:address + count]]
+    for data in [*([0xCC, 0xF0, address, 0, *s.sdq_answer(address, count)] for address, count in reads),
+                 *([*command, 0xFF, 0xFF] for command in refused)]:
         events += ["Break", "Break", *("Byte: 0x%02x" % byte for byte in data)]      # reset, presence
     return events
 
 
 def ev1527_events():
-    events = []
-    for address, buttons in s.EV1527:
-        bits = s.ev1527_bits(address, buttons)
-        code = "Address 0x%X %X %X" % (address & 0xFF, address >> 8 & 0xFF, address >> 16)
+    """The decoder wants a code from the first edge on, and a real EV1527 begins with the synchronization. So it reads
+    the first frame one place late, and has the synchronization of each next one as the end of the one before."""
+    def frame(bits):
         keys = ", ".join("K%d = %s" % (i, bit) for i, bit in enumerate(bits[20:]))
-        events += 2 * [bits[0], code, *bits[1:21], keys, *bits[21:], "Sync"]
-    return events
+        return [*bits[:21], keys, *bits[21:], "Sync"]
+    first, last = (s.ev1527_bits(*key) for key in s.EV1527)
+    return [*frame("U" + first[:23]), *frame(first), *frame(last), *last[:23]]          # no edge after the last bit
 
 
 def pjdl(mode):
@@ -110,11 +110,11 @@ CASES = {entry.name: entry for entry in [
          "enterseq:cmd:bytes:address:data-write:data-read:nack", SWIM_START + ["nack"], 60, 0.5, 0.5),
     case("sdq_host", "sdq_host", {"sdq": 0}, 100, "sdq:sdq=sdq:bitrate=14000", "byte:break", sdq_events(s.SDQ_READS),
          20, 5, 20),
-    case("sdq_battery", "sdq_battery", {"sdq": 0}, 100, "sdq:sdq=sdq:bitrate=10500", "byte:break",
-         sdq_events(s.SDQ_READS), 20, 5, 20),
+    case("sdq_battery", "sdq_battery", {"sdq": 0}, 100, "sdq:sdq=sdq:bitrate=10000", "byte:break",
+         sdq_events(s.SDQ_READS, s.SDQ_REFUSED), 20, 5, 20),
     case("garage_ev1527", "garage_remote/code=ev1527", {"data": 4, "rest": 3}, 1_000,
-         "rc_encode:data=data:linecoding=xx1527", "bit-0:bit-1:bit-sync:code-word-addr:code-word-data",
-         ev1527_events(), 10, 100, 100),
+         "rc_encode:data=data:linecoding=xx1527",
+         "bit-0:bit-1:bit-U:bit-sync:code-word-data", ev1527_events(), 60, 100, 100),
     case("garage_pt2262", "garage_remote/code=pt2262", {"data": 4, "rest": 3}, 1_000,
          "rc_encode:data=data:linecoding=SC52x2/HX22x2", "bit-0:bit-1:bit-f:bit-U:bit-sync",
          [*s.PT2262.replace("F", "f"), "Sync"] * 2, 10, 100, 100),

@@ -1,6 +1,7 @@
-; Receives PJDL frames. Three synchronization pads start a frame, and each byte has its own pad: a long high, a low bit,
-; and eight bits, least significant first, sampled at their middle from the fall of the pad. Bytes go to a ring, one in
-; each word, and END after the last one of a frame.
+; Receives PJDL frames. Three synchronization pads start a frame, the first one behind a preamble if there is one, and
+; each byte has its own pad: a long high, a low bit, and eight bits, least significant first, sampled at their middle
+; from the fall of the pad. A short high behind a byte is the sender that keeps the bus busy for a response: the frame
+; is over. Bytes go to a ring, one in each word, and END after the last one of a frame.
 .pin   LINE, uio1
 .equ HEAD, 0            ; thread: words put in the ring
 .equ TAIL, 1            ; host: words taken from it
@@ -11,6 +12,7 @@
 .equ QUIET, 6           ; low for so long: the frame has ended
 .equ PADMAX, 7          ; a longer high is no pad
 .equ GAP, 8             ; low that no frame has inside: a byte of zeros is nine bits low
+.equ BUSY, 9            ; the longest high that keeps the bus busy, with what the last bit may be late
 .equ RING, 128          ; 128 words
 .equ END, 0x100         ; high byte 1: after the last byte of a frame
 
@@ -28,16 +30,16 @@ next:   now r0                  ; the end of the last bit: a pad may go on from 
         waitp LINE, 1, to
         bz over
         now r0
-high:   waitp LINE, 0
+high:   ld r6, [PADMAX]
+        sync r6
+        waitp LINE, 0, to
+        bz long
         now r3
         sub r3, r0
         ld r6, [PADMIN]
         cmp r3, r6
         bn short
-        ld r6, [PADMAX]
-        cmp r6, r3
-        bn broken
-        ld r6, [HALF]
+fell:   ld r6, [HALF]
         sync r6
         ld r6, [BIT]
         waitt r6
@@ -53,15 +55,24 @@ bit:    waitt r6
         djnz r1, bit
         swap r7, r7
         andi r7, 0xFF
+        ld r6, [HALF]
+        sync r6                 ; before put, which would make it late
         call put
+        jmp end
 ends:   ld r6, [HALF]
         sync r6
-        waitt r6
+end:    waitt r6
         jmp next
 
-short:  cmpi r2, 3              ; not a pad: noise before a frame means nothing, later the frame is over
-        bz frame
-        jmp next
+long:   cmpi r2, 3
+        bnz broken
+        waitp LINE, 0           ; a preamble, which goes on into the first pad
+        jmp fell
+short:  or r2, r2
+        bnz frame               ; noise before a frame means nothing
+        ld r6, [BUSY]
+        cmp r3, r6
+        bnn broken
 over:   cmpi r2, 0
         bnz frame               ; not even the start was whole
         ldi r7, 0

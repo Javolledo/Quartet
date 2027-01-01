@@ -60,7 +60,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [1-Wire](examples/onewire) | Controller, standard and overdrive | 72 kbit/s | 1, 1, 7 |
 | [PS/2](examples/ps2) | Computer or keyboard | 83 kHz | 1, 0, 0 |
 | [LIN](examples/lin) | Commander or responder | 20 kbit/s, tried up to 400 as commander and 200 as responder | 1, 0, 0 |
-| [SIRC, RC-6, WS2812, HDMI CEC, Wiegand, EM4100, calipers, AM2302](examples/pulse_family) | Protocols where the length of a pulse is the bit. Seven are two programs with a table, CEC has its own | From 360 us to 2.4 ms for each bit, LEDs at 769 kbit/s | 1 or 2, 0, 0 |
+| [SIRC, RC-6, WS2812, HDMI CEC, Wiegand, EM4100, calipers, AM2302](examples/pulse_family) | Protocols where the length of a pulse is the bit. Seven are two programs with a table, CEC has its own | From 360 us to 2.4 ms for each bit, LEDs at 769 kbit/s | 1 or 2, 0, 0. LED lamps 1, 1, 8 |
 | [DSI lamps, Qi, SAE J1850 VPW, T55xx, SWIM, SDQ, EV1527 and PT2262, PJDL](examples/coded_family) | Codes on one wire, both ends of each. DSI at its 1200 bit/s, but sigrok reads it only at 600 | 1200 bit/s to SWIM at low speed, 364 kbit/s | 1 or 2, 1 or 0, 7 |
 | [CAN](examples/can) | Controller, standard and extended frames, with arbitration, acknowledge, error counters and bus-off | 21 kbit/s to 1 Mbit/s | 1, 1, 16 |
 | [10BASE-T](examples/eth10) | Ethernet port, with link pulses and CRC | 10 Mbit/s. Short frames without a pause: 90 % of the line received, 69 % sent | 1, 1, 15 |

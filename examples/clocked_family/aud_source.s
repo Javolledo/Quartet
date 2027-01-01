@@ -1,7 +1,8 @@
 ; The branch trace of an AUD port, as the microcontroller sends it: for each address of the ring a command with SYNC
 ; high that says how many nibbles follow (1, 2, 4 or 8: those that changed since the address before), and the nibbles
-; with SYNC low, the lowest first. With nothing to send, idle cycles (3 with SYNC high). The probe reads at each rise of
-; CK. A nibble takes 6 instructions, 7 with the one that changes word: 2.5 MHz of CK inside an address. One thread.
+; with SYNC low, the lowest first. With nothing to send, idle cycles (3 with SYNC high). The wires move after the rise
+; of CK, so a probe can read them at the fall or at the next rise. A nibble takes 8 instructions: 1.9 MHz of CK inside
+; an address. One thread.
 .pin D0, uio0
 .pin D1, uio1
 .pin D2, uio2
@@ -25,9 +26,11 @@ loop:   ld    r0, [HEAD]
         cmp   r0, r1
         bnz   send
         ldi   r6, 3
-        out   D0, x4, clk=CK
-        hi    SYNC
         hi    CK
+        out   D0, x4
+        hi    SYNC
+        nop
+        lo    CK
         jmp   loop
 send:   mov   r2, r1
         andi  r2, 31
@@ -56,14 +59,19 @@ send:   mov   r2, r1
         bnn   go
         ldi   r6, 8
         ldi   r1, 1
-go:     out   D0, x4, clk=CK
+go:     hi    CK
+        out   D0, x4
         hi    SYNC
-        hi    CK
         mov   r6, r3
-nibble: out   D0, x4, clk=CK
+        lo    CK
+        nop
+        nop
+        nop
+nibble: hi    CK
+        out   D0, x4
         lo    SYNC
-        hi    CK
         cmpi  r1, 5
+        lo    CK
         bnz   next
         mov   r6, r4                    ; the high word
 next:   djnz  r1, nibble

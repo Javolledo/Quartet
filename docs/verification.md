@@ -109,7 +109,11 @@ All of them are corrected, and the SPI sensor became fast enough for nine more r
 
 The second round came with the protocols of 1 January, which had passed our tests and sigrok: 171 recordings more, and 135 equal. Eight programs were wrong, of an AM2301 sensor, EM4100 tags, PDI, Qi, SWIM, FlexRay, an SD card in SPI mode and an SDA2506 memory. In several of them the device model and the program agreed
 on something that real devices do in another way: the sensor sends 24 bits that its data sheet does not have, a programmer enters SWIM at another speed, a host sends no CRC because nobody asked for it. Agents that had not written those programs corrected them, each with a test that fails on the old one.
-Today it is 514 of 544. In the other 30 the recording breaks its standard or is too coarse, cannot be replayed as it is, or comes from a device that had its own reasons to refuse. [Each one is explained](../verif/captures/differences.md).
+Today it is 515 of 544. In the other 29 the recording breaks its standard or is too coarse, cannot be replayed as it is, or comes from a device that had its own reasons to refuse. [Each one is explained](../verif/captures/differences.md).
+
+**A second reader of the standard.** For the four families of protocols of 1 January the same author had written the program and the device at the other end, so a wrong reading of a standard was in both, and the tests passed. Another model then read the documents and wrote 67 short tests from them. 34 failed.
+An SD card acknowledged a write and lost it if the host raised the select at once, a CEC device went on sending after another one had won the bus, and a charger refused half of the packets that a phone may send. The authors of the corrections read the rest of each document too and found more, such as a smart card that let anybody try its code without end.
+Five of the 67 still fail: four ask an SDQ battery for its data without the CRC that comes first, and the fifth wants the first bit of an AD7920 in 22 ns, where the chip needs 33 to 50. Since then the device is written from the standard by another model than the program.
 
 **A real board.** The same RTL, with both clusters, runs in an FPGA next to a Raspberry Pi 5, on two of the public boards of [fpgas.online](https://fpgas.online). The clock there is 30 MHz, because an FPGA is slower than the chip.
 [The plan](../fpga/acorn/PLAN.md) with the condition and the planted error of each test was public before the run it applies to, and [the output of every run](../fpga/acorn/results) is next to it, also of the two that failed.
@@ -146,7 +150,7 @@ a fault, eight are planted between it and the chip, such as two crossed address 
 ## 7. What is not checked
 
 - No silicon. On the FPGA the clock is 30 MHz and not 60, the host comes through JTAG and not through the pins of Tiny Tapeout, and only four wires leave the board.
-- On those four wires a real computer uses the devices that our programs imitate. The opposite, a controller of ours with a real part at the other end, has only been tried with models. Real parts have habits that no data sheet mentions.
+- On those four wires a real computer uses the devices that our programs imitate. The opposite, a controller of ours with a real part at the other end, has been tried with one part, the flash memory. Real parts have habits that no data sheet mentions.
 - The free simulators ignore the timing checks of the cells. A netlist that passes in Icarus can still have a setup violation of 0.8 ns: we tried.
 - Static timing analysis covers the inside of the chip. The multiplexer and the pads of Tiny Tapeout add a delay that nobody has measured yet in this process. We [computed it](layout.md#outside-the-tile), and the limits of the examples count with the slow corner.
 

@@ -116,9 +116,9 @@ also misses a STOP after SCL was held for 2.3 s, and counts one acknowledge a cl
 from 0.142 s. A "write" to `0x52` where 1031 of 1538 bytes are not acknowledged and the controller goes on is not I2C
 (3.1.6: STOP or repeated START). The transfers of the EEPROM at `0x50` are equal.
 
-**21. `led/ws2812b_neopixel24/ws2812b_neopixel24_4mhz_verylong`: 60 of 300 pictures lack a lamp.** At 4 MHz, 246 bits of 1.25 us were
-recorded with 1.0 us (first at 0.019098 s), and the chip loses one where a word ends. The same strip at 6 and 24 MHz is
-equal.
+**21. Corrected: `led/ws2812b_neopixel24/ws2812b_neopixel24_4mhz_verylong`, 60 of 300 pictures lacked a lamp.** At 4 MHz, 246 bits of
+1.25 us were recorded with 1.0 us (first at 0.019098 s), and the thread lost one where a word ends. Now the line unit takes the bits
+(`examples/pulse_family/led.v`).
 
 **22. `led/ws281x/ws281x_4ch_5mhz` and its snippet: sigrok is wrong.** A 1 was recorded with 0.6 us, and sigrok wants
 0.625. The chip reads full colours (`ffff00`), sigrok `7efb00`.

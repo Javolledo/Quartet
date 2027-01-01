@@ -229,14 +229,14 @@ AC97_PINS = {"bit_clk": 0, "sdata_in": 1, "sdata_out": 2, "sync": 3}
 
 
 def ac97():
-    """Each slot of the eleven frames in the capture, out and in: the three of vectors.py, then zeros; the codec has
+    """Each slot of the eleven frames in the capture, out and in: the four of vectors.py, then zeros; the codec has
     four of its own."""
     def slots(frames, n):
         tag, values = frames[n] if n < len(frames) else (0, [])
         return ["%04x" % tag] + ["%05x" % value for value in values] + ["00000"] * (12 - len(values))
 
     return [value for n in range(11)
-            for pair in zip(slots(vectors.AC97_OUT, n), slots(vectors.AC97_IN, n)) for value in pair]
+            for pair in zip(slots(vectors.AC97_WIRE, n), slots(vectors.AC97_IN, n)) for value in pair]
 
 
 case("ac97_controller", "ac97_controller", AC97_PINS,

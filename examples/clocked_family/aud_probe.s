@@ -1,6 +1,6 @@
-; The other end of an AUD port: SYNC and the four data wires at each rise of CK, into a ring of the page as
+; The other end of an AUD port: SYNC and the four data wires at each fall of CK, into a ring of the page as
 ; SYNC << 7 | nibble << 3. Of a run of idle cycles only the first is kept. The host puts the addresses together. CK of
-; 500 kHz at most. One thread.
+; 500 kHz at most. The port moves the wires 0 to 40 ns after the rise (SH7055 manual, figure 26.25). One thread.
 .pin D0, uio0
 .pin CK, uio4
 .pin SYNC, uio5
@@ -13,8 +13,8 @@
         ldi   r4, RING
         mov   r2, r4
         own   r2, r2
-loop:   waitp CK, 0
-        waitp CK, 1
+loop:   waitp CK, 1
+        waitp CK, 0
         in    D0, x4
         in    SYNC
         swap  r0, r7

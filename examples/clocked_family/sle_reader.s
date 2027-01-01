@@ -17,6 +17,8 @@
 idle:   waite MAIL0
         ld    r3, [HALF]
         ld    r0, [OP]
+        mov   r1, r3
+        shr   r1, r1                    ; a quarter: I/O moves in the middle of the low time of CLK
         sync  r3
         cmpi  r0, 1
         bz    atr
@@ -35,8 +37,9 @@ idle:   waite MAIL0
         ld    r6, [DATA]
         ldi   r4, 8
         call  put
+        waitt r1
         lo    IO
-        waitt r3
+        waitt r1
         hi    CLK
         waitt r3
         hi    IO
@@ -95,8 +98,9 @@ finish: ld    r0, [DONE]
         jmp   idle
 
 ; r4 bits of r6, the lowest first, each with a pulse of CLK
-put:    out   IO
-        waitt r3
+put:    waitt r1
+        out   IO
+        waitt r1
         hi    CLK
         waitt r3
         lo    CLK

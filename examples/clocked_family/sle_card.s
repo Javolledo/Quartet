@@ -3,7 +3,8 @@
 ;
 ; Main memory: 256 bytes in words 64 to 191 of the page, the byte with the even address low. Protection memory: words
 ; 0 and 1, a 0 protects the byte of the same number. Security memory: the error counter and the three bytes of
-; the code. The code is compared byte by byte after one bit of the counter was cleared.
+; the code. To open the card, a write has to clear a bit of the counter, and the three bytes have to be compared in
+; order right after it. Anything else, or a wrong byte, and it has to start with another bit of the counter.
 .pin RST, uio0
 .pin CLK, uio1
 .pin IO, uio2
@@ -11,7 +12,7 @@
 .equ PROT, 0
 .equ EC, 2
 .equ PSC1, 3            ; PSC1, PSC2, PSC3 in 3 to 5
-.equ PASSED, 6          ; bits 0 to 2: that byte of the code was right; bit 3: a bit of EC was cleared
+.equ STEP, 6            ; 0, or the byte of the code that has to come now (1 to 3); 4: open until the power goes
 .equ BUSY, 7            ; clocks of the internal processing
 .equ OUT, 8             ; two words: the security memory as it is read
 .equ MEM, 64            ; main memory
@@ -41,7 +42,12 @@ second: call  rise
         in    IO
         djnz  r4, second
         call  rise
-        waitp IO, 1
+stop:   tstp  RST, 1
+        bnz   reset
+        tstp  CLK, 1
+        bz    main                      ; no STOP: one clock too many
+        tstp  IO, 1
+        bz    stop
         call  fall                      ; what the card does begins here
 
         swap  r0, r7                    ; the data byte
@@ -49,19 +55,22 @@ second: call  rise
         swap  r2, r3                    ; the address
         andi  r2, 0xFF
         andi  r3, 0xFF
-        cmpi  r3, 0x30
+        ld    r1, [STEP]
+        cmpi  r3, 0x33
+        bz    compare
+        cmpi  r3, 0x39
+        bz    wsec
+        cmpi  r1, 4
+        bz    opened
+        ldi   r1, 0
+        st    r1, [STEP]
+opened: cmpi  r3, 0x30
         bz    rmain
         cmpi  r3, 0x31
         bz    rsec
         cmpi  r3, 0x34
         bz    rprot
-        cmpi  r3, 0x33
-        bz    compare
-        cmpi  r3, 0x39
-        bz    wsec
-        ld    r1, [PASSED]
-        andi  r1, 7
-        cmpi  r1, 7
+        cmpi  r1, 4
         bnz   busy                      ; not verified: processing, and nothing changes
         cmpi  r3, 0x38
         bz    wmain
@@ -79,9 +88,7 @@ rprot:  li    r2, 2 * PROT
         ldi   r4, 4
         jmp   send
 rsec:   ld    r0, [EC]
-        ld    r3, [PASSED]
-        andi  r3, 7
-        cmpi  r3, 7
+        cmpi  r1, 4
         bnz   hidden
         ld    r1, [PSC1]
         swap  r1, r1
@@ -132,44 +139,35 @@ bit:    out   IO
         jmp   main
 
 ; ------------------------------------------------------------------ what is written
+; r1 = STEP, r2 = address, r0 = data
 compare:
-        ld    r1, [PASSED]
-        tsti  r1, 8
+        cmpi  r1, 4
+        bz    busy                      ; open already
+        cmpi  r1, 0
         bz    busy                      ; no bit of the counter was cleared
-        cmpi  r2, 1
-        bz    byte1
-        cmpi  r2, 2
-        bz    byte2
-        cmpi  r2, 3
-        bnz   busy
-        ld    r3, [PSC1+2]
-        ldi   r4, 4
-        jmp   check
-byte1:  ld    r3, [PSC1]
-        ldi   r4, 1
-        jmp   check
-byte2:  ld    r3, [PSC1+1]
-        ldi   r4, 2
-check:  cmp   r3, r0
-        bnz   busy
-        or    r1, r4
-        st    r1, [PASSED]
+        cmp   r1, r2
+        bnz   failed
+        own   r2, r2
+        ld    r4, [r2+EC]
+        cmp   r4, r0
+        bnz   failed
+        addi  r1, 1
+        jmp   step
+failed: ldi   r1, 0
+step:   st    r1, [STEP]
         jmp   busy
 
-wsec:   ld    r1, [PASSED]
-        andi  r1, 7
-        cmpi  r1, 7
+wsec:   cmpi  r1, 4
         bz    open
         cmpi  r2, 0
-        bnz   busy
-        ld    r1, [EC]                  ; not verified: bits of the counter can only be cleared
-        and   r0, r1
+        bnz   failed
+        ld    r4, [EC]                  ; not verified: bits of the counter can only be cleared
+        and   r0, r4
         st    r0, [EC]
-        ld    r1, [PASSED]
-        ldi   r2, 8
-        or    r1, r2
-        st    r1, [PASSED]
-        jmp   busy
+        cmp   r0, r4
+        bz    failed                    ; and none was
+        ldi   r1, 1
+        jmp   step
 open:   cmpi  r2, 0
         bnz   code
         andi  r0, 7
