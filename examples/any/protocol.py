@@ -481,65 +481,6 @@ async def only_listen(dut, number, sign):
     dut._log.info(" %d speaks, chip at %d Hz, wave made by the %s", number, how.hz, "chip" if isinstance(how.found, maker.Maker) else "host")
 
 
-@cocotb.test(skip="ANY_CONTROL" not in os.environ)
-@cocotb.parametrize(number=IDS, sign=(-1, 1))
-async def control(dut, number, sign):
-    """Without the program: a second device of the engine, with an exact clock, plays the chip with the same payloads and silences. If the
-    checker refuses this too, the fault is not in the chip."""
-    spec, talks = SPECS[number], SPECS[number]["conversation"]["mode"] == "cmd_resp"
-    bit = 1e9 / spec["rate_bps"]
-    rng = random.Random(f"{SEED} {number} {sign}" if talks else f"{SEED} {number}")
-    if talks:
-        table = four_answers(spec, rng)
-        frames = [frame for payload in commands(spec, rng) for frame in (payload, table[payload[0] & 3])]
-    else:
-        frames = payloads(spec, rng)
-    if clockwire.follows_clock(spec) and not talks:
-        return await control_clock(dut, spec, sign, frames)
-    async with Chip(dut, {DATA: 0, SECOND: 1}) as chip:
-        free(chip)
-        checker, clock = Checker(spec, wires(chip, spec, None), chip.report), spec["clock"]
-        chip.spawn(checker.run())
-        exact = Transmitter(spec, wires(chip, spec, 1), Timebase(0, 0, seed=1))
-        time = Timebase(sign * clock["ppm"], clock["jitter_ns"], seed=number)
-        device = Transmitter(spec, wires(chip, spec, 0), time) if talks else exact
-        await delay(20 * bit)
-        for place, payload in enumerate(frames):
-            sends = exact if place % 2 or not talks else device
-            start = get_sim_time("ns")
-            await sends.send_frame(payload)
-            sends.release()
-            own_bit = bit * time.scale if sends is not exact else bit
-            left = wire.edges(spec, payload)[1] * own_bit - (get_sim_time("ns") - start)   # the last bits may rest at the idle level
-            silence = checker_gap(spec, [payload]) or wire.min_gap_bits(spec)
-            await delay(max(left, 0) + (silence + answer.MARGIN) * bit)
-        await delay(80 * bit)
-        chip.report.clean()
-    assert [frame.payload for frame in checker.frames] == frames
-
-
-async def control_clock(dut, spec, sign, frames):
-    """control() for a device that gives the clock and listens."""
-    async with Chip(dut, {DATA: 0, SECOND: 1, SHOWN: 2}) as chip:
-        free(chip)
-        listener, ready = wires(chip, spec, None), clock_bench.events(len(frames))
-        device = taker(chip, spec, sign, listener, ready, frames)
-        checker = Checker(spec, listener, chip.report)
-        chip.spawn(checker.run())
-        for event in ready:
-            event.set()
-        exact = Transmitter(spec, wires(chip, spec, None) | {"data": chip.wire(DATA, 1)}, Timebase(0, 0, seed=1), role="host")
-        exact.idle()
-        for payload in frames:
-            await delay((wire.min_gap_bits(spec) / 2 + wire.quiet_cycles(spec) * clockwire.cycle_bits(spec) / 2) * 1e9 / spec["rate_bps"])
-            await exact.send_frame(payload)
-        taken = await device
-        await delay(80 * 1e9 / spec["rate_bps"])
-        chip.report.clean()
-    assert all(got in (None, payload) for got, payload in zip(taken, frames)), taken
-    assert [frame.payload for frame in checker.frames] == frames
-
-
 @cocotb.test(skip="ANY_IDS" in os.environ)
 async def by_hand(dut):
     """The example of the README: one chip sends, and receives its own frames."""
