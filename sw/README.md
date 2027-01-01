@@ -116,4 +116,6 @@ dictionary.
 
 - Registers and memory start unknown: set what you read.
 - Finish with `jmp` or `ret`.
+- Halting a thread leaves its line unit and data as they are. Programs begin with `LU.CTRL` and their ring pointers.
+- Rings: check room for a whole frame, move the pointer after its last word.
 - Run-time errors (`late lost deny illegal`): four bits per thread in `ERR`.

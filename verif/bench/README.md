@@ -62,6 +62,8 @@ async def send_zero(dut):
 - To compare the edges of two runs, measure them from the first edge. A period of the chip is 16.667 ns, so the edges of an outside
   clock are the same in both runs only if its period is a multiple of 50 ns, three periods of the chip, and the load takes the same time.
   Otherwise one clock of difference (16.7 ns) is normal. What the chip times alone has to be equal.
+- In a device model move every edge over all places the standard allows, not only the typical one. Test each rule of a checker once
+  with an error on purpose: a rule that nothing has ever broken may not work.
 - Map physical names to wires 0–18. Reuse a number to connect two pins. Omitted pins get private
   wires. Use `chip.wire("ui3", 0)` for a device driver (0–3), omit the number for a listener.
   Call `chip.pull("uio1", rise_ns=20)` before entering the context. Timeouts use ns.

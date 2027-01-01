@@ -1,7 +1,6 @@
 # A line code from Verilog to pins
 
-The [52 study functions](fabric/) were proved equivalent to their Verilog but never
-tested on wires. See [device examples](../examples/) for protocols that talk to a device.
+The [52 study functions](fabric/) are proved, but were never on wires. The [examples](../examples/) were.
 
 Work in this directory with Python 3.11 or later. Install the optional compiler once.
 
@@ -13,7 +12,7 @@ The compiler prefers native Yosys (tested with 0.64). Otherwise it uses the pinn
 WebAssembly build. Use matching tool versions for reproducible words. The assembler
 and raw board configurations need neither package.
 
-Save this mode 0 transmitter as `spi.v`. Line 0 carries the clock and line 1 carries data.
+Save this mode 0 transmitter as `spi.v`. Line 0 is the clock, line 1 the data.
 
 ```verilog
 module fabric(input tx_act, tx_bit, tx_half, output [1:0] line);
@@ -55,7 +54,7 @@ file instead, replace `fabric="spi.v"` with `cfg=[int(w,16) for w in open("spi.b
 Declare only the [section 9](../docs/spec.md) ports you use. Short vectors start at
 bit zero. Unused outputs are zero. Input `pin_q[1:0]` gives the previous samples
 of pins 1 and 0. Use `always @(posedge clk or negedge rst_n)` and reset each register
-to a constant. Use the pin matrix for tristate.
+to a constant. Use the pin matrix for tristate. For zero hold, register the data and detect the clock edge one sample later ([I2S](../examples/i2s/i2s.v)).
 
 Simple zero-reset increments of two to four bits can use the counter, including
 enable and wrap at a constant. Other arithmetic uses LUTs. For saturation or
