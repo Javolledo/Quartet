@@ -39,11 +39,11 @@
 .equ BITS5, 20
 .equ BITS8, 21
 .equ BITS11, 22
+.equ BITS10, 27             ; from the program's last look at a dominant bit to half a bit after the 11th recessive one
 .equ P_TEC, 23              ; addresses
 .equ P_REC, 24
 .equ P_LIST, 25
 .equ P_GOOD, 26
-.equ P_DAMAGED, 27
 .equ P_DELIMITER, 28
 .equ MINUS_1, 29
 .equ BITS7, 30              ; clocks
@@ -51,6 +51,8 @@
 ; LIST, 29 words from here on, and then
 .equ BODY, 62               ; words of LIST from the DLC to the CRC delimiter
 .equ KIND, 29               ; from LIST to K_RECEIVER, and from its second pair to 0x8000 + the words of the arbitration
+
+.equ GOOD_WORDS, 5          ; of the list at P_GOOD
 
 ; A slot of the ring: identifier, more identifier, control, 8 bytes, address of the next slot
 .equ NEXT_SLOT, 11
@@ -71,22 +73,27 @@
 .equ PASSIVE, 0x80          ; tag: the first bit of a flag is recessive
 
         ld    r4, [GROUPS]
-join:   ld    r1, [MINUS_1]         ; a flag that nobody sees: for what it does to the line unit
-        call  flag
-        teste LU.EV0 | LU.EV1       ; here and not after the 11 bits, where EV0 can be the start bit of somebody
-        ld    r0, [BITS11]
+join:   st    r3, LU.TXC            ; no tag of a frame that a stop has cut
+        ld    r1, [C_OFF]
+        ld    r2, [C_LISTEN]
+; On a full bus there are exactly 11 recessive bits between two frames, and the next one can already be for us. So the deadline is
+; between the 11th one and the sample point of a start bit, and the loop is short enough for that.
+busy:   ld    r0, [BITS10]
+free:   st    r1, LU.CTRL           ; the search for a start bit begins again
+        st    r2, LU.CTRL
         sync  r0
-quiet:  ld    r0, LU.STAT
-        tsti  r0, S_DOMINANT
-        bnz   join
+        teste LU.TXE | LU.EV0 | LU.EV1      ; not after the 11 bits, where EV0 can be that start bit
+quiet:  ld    isr, LU.STAT
+        tsti  isr, S_DOMINANT
+        bnz   busy
         bndue quiet
-        djnz  r4, join
+        ld    r0, [BITS11]
+        djnz  r4, free
         call  count                 ; adds 0. But if the thread was stopped in a frame, that one is forgotten
 
 ; The deadline is after the second bit of the intermission. A dominant level before is an overload flag.
 gap:    st    r3, LU.TXC            ; the tags while nothing is sent
-        ld    r0, LU.RXD            ; nobody has read it if the thread was stopped, or after an acknowledge
-        teste LU.RXF | LU.TXE       ; they can be from before bus-off
+        ld    r0, LU.RXD            ; nobody has read it if the thread was stopped, or after an acknowledge. Clears RXF too
         ld    r2, [P_LIST]
         ld    r0, [REQUEST]
         waite LU.EV1, to
@@ -95,10 +102,12 @@ gap:    st    r3, LU.TXC            ; the tags while nothing is sent
         bz    look
         ld    r0, [BITS8]           ; error passive: leave 8 bits to the others
         sync  r0
-        waite LU.EV0, to
+; Nobody has sent anything yet, and neither do we. In this loop the deadline is always due
+calm:   waite LU.EV0, to
         bnz   others
+        jal   r1, settle
+        ld    r0, [REQUEST]
 ; From the deadline to the shifter within the bit, so a frame that waits starts right after the intermission
-idle:   ld    r0, [REQUEST]
 look:   djnz  r0, calm
 ; The start bit follows the next sample point. If somebody else was first, the first TXE finds it.
         jal   r0, pump
@@ -156,15 +165,14 @@ crc:    st    isr, LU.CTRL
         ld    isr, LU.CRCH          ; before CTRL, which clears it
         st    r1, LU.CTRL
         addi  isr, 0
-        bnz   damaged
         ld    r2, [P_GOOD]
+        bz    answer
+        addi  r2, GOOD_WORDS        ; the list of a damaged one: the error comes after the acknowledge delimiter
+        addi  osr, 1
 answer: st    osr, LU.TXD           ; its lowest bit, without tags: 0 is our acknowledge, and with a 1 somebody else may give it
         st    r4, LU.TXC            ; for the delimiter
         call  started
         jmp   finish
-damaged: ld   r2, [P_DAMAGED]       ; the error comes after the acknowledge delimiter
-        addi  osr, 1
-        jmp   answer
 
 ; The two dominant bits after the arbitration have started, and nobody took the last bit from us. So the bus is ours.
 won:    ld    r0, [C_SEND]
@@ -231,12 +239,6 @@ lost:   ldi   osr, K_RECEIVER       ; the eFPGA went silent in the bit that we l
         jmp   word
 got:    ld    r0, LU.RXD
         ret
-
-; Nobody has sent anything yet, and neither do we
-calm:   jal   r1, settle
-        teste LU.EV0
-        bz    idle
-        jmp   others
 
 ; Next pair of a list: size and tags, data
 pump:   ld    isr, [r2]
@@ -354,14 +356,15 @@ state:  ld    r0, [TEC]
         swap  r3, r0
         andi  r3, 255
         bnz   join
-        cmpi  r0, 128
-        bnn   passive
-        ld    r0, [REC]
-        cmpi  r0, 128
-        bn    active
+        ld    isr, [REC]
+        cmpi  isr, 128
+        bn    low
         ldi   r3, 128               ; more says nothing, and a good frame has to take it to 127
         st    r3, [REC]
-passive: ldi  r3, 255
+low:    or    r0, r3
+        cmpi  r0, 128
+        bn    active
+        ldi   r3, 255
 active: st    r3, [FLAG]
         andi  r3, PASSIVE
         ret

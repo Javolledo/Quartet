@@ -875,6 +875,84 @@ async def joins(dut, rate, part):
 
 
 @cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 800_000, 500_000, 50_000), ppm=(-6250, 0, 6250))
+async def joins_a_full_bus(dut, rate, ppm):
+    """Between two frames there are only the 11 recessive bits that the standard asks for. The chip takes the frame that starts right
+    after the second group, whatever it saw first."""
+    async with Rig(dut, nodes=2, rate=rate, node_ppm=(ppm, ppm, 0)) as rig:
+        node, other = rig.nodes
+        rig.chip.spawn(other.receive())
+        frames = [Frame(0x100 + i, bytes((i,))) for i in range(4)]
+        for at in range(1, 40, 2 if rate > 50_000 else 13):          # the write of RUN takes some bits
+
+            async def traffic():
+                for frame in frames:
+                    assert await node.attempt(frame) == "sent", (at, node.errors)
+
+            await rig.chip.write(0, isa.sys_address("RUN"), 0)
+            theirs = rig.chip.spawn(traffic())
+            await delay((at + at / 39) * rig.bit)               # in any phase of a bit
+            await rig.chip.write(0, isa.sys_address("RUN"), 1)
+            await rig.chip.write(0, ERR2, 0xFFFF)
+            await theirs
+            await delay(4 * rig.bit)
+            await rig.expect(*frames[2:])
+            assert (await rig.host("status"))[:4] == ("active", 0, 0, 0), (at, await rig.host("status"))
+            await rig.idle(30)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 500_000))
+async def recovery_on_a_full_bus(dut, rate):
+    """128 groups, one between each two frames: the chip takes the frame after the last group. A later stop and start needs only 2."""
+    async with Rig(dut, nodes=2, rate=rate) as rig:
+        node, other = rig.nodes
+        rig.chip.spawn(other.receive())
+        frames = [Frame(i, b"") for i in range(131)]
+
+        async def traffic():
+            for frame in frames:
+                assert await node.attempt(frame) == "sent", node.errors
+
+        theirs = rig.chip.spawn(traffic())
+        await rig.host("recover")
+        await theirs
+        await delay(4 * rig.bit)
+        await rig.expect(*frames[128:])
+        await restart(rig)
+        await delay(26 * rig.bit)
+        assert await node.attempt(SAMPLES[0]) == "sent"
+        await delay(4 * rig.bit)
+        await rig.expect(SAMPLES[0])
+        rig.chip.report.clean()
+
+
+@cocotb.test(**MODEL_ONLY)
+async def receive_counter(dut):
+    """A good frame takes the receive counter to 127 at most, also when the transmit counter is above it."""
+    async with Rig(dut) as rig:
+        node, saboteur = rig.nodes[0], rig.chip.wire(rig.pins[0], 3)
+        await rig.give(SAMPLES[0])
+        for _ in range(60):
+            await delay(50 * rig.bit)
+        await rig.host("cancel")
+        await delay(200 * rig.bit)
+        await rig.chip.write(0, isa.data_address(0) + can.REC, 120)
+        saboteur.drive(0)                                       # a flag of somebody, much too long
+        await delay(40 * rig.bit)
+        saboteur.release()
+        await rig.idle(30)
+        status = await rig.host("status")
+        assert status.transmit_errors >= 128 and status.receive_errors >= 128, status
+        for left in (127, 126):
+            assert await node.attempt(SAMPLES[0]) == "sent"
+            await delay(20 * rig.bit)
+            assert (await rig.host("status")).receive_errors == left, await rig.host("status")
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
 async def unread_frames(dut):
     """With the ring full the frames are acknowledged but dropped, and the host can see how many."""
     async with Rig(dut) as rig:

@@ -36,7 +36,9 @@
 .equ MANCHESTER, 0x0F
 .equ RAW_WORDS, 6           ; at the end of the list: end of the frame and most of the gap
 .equ PULSE, 1               ; one positive bit of a raw word
-.equ LINK_LIFE, 92          ; 100 ms. The standard asks for 50 to 150
+; In units of 2^16 clocks, 1.09 ms. The standard asks for 50 to 150 ms, and for 2 to 7 ms
+.equ LINK_LIFE, 92          ; without a sign of the other end there is no link, and two pulses are not in a row
+.equ PULSE_MIN, 4           ; less than this between two pulses is noise
 .equ SHORTEST, 64           ; bytes of a frame
 
 .equ F_TXE, 1
@@ -48,6 +50,9 @@
         ldi   r3, 0
         ldi   r4, 0
         st    r3, [LINK]
+        nowh  r0
+        addi  r0, 0 - LINK_LIFE
+        st    r0, [HEARD]
         ld    osr, [PULSES]
         ld    r0, [C_IDLE]          ; the last run can have ended in the middle of a frame
         st    r0, LU.CTRL
@@ -68,6 +73,12 @@ on:     addi  r3, 0
         sub   r0, isr
         cmpi  r0, LINK_LIFE
         bn    heard
+        jal   r5, loop
+        teste LU.EV0
+        bnz   end
+        nowh  r0
+        addi  r0, 0 - LINK_LIFE     ; keeps the age there: with 16 bits it would look new again after 71 s
+        st    r0, [HEARD]
         ldi   r0, 0
         st    r0, [LINK]
 heard:  jal   r5, loop
@@ -128,9 +139,21 @@ arm:    jal   r5, loop
         st    r0, LU.CRCL           ; the seed. Not earlier, because C_ON can change HUNT
         jmp   rest
 
-pulse:  nowh  r0
-        st    r0, [HEARD]
+; The second pulse in a row makes the link
+pulse:  jal   r5, loop
+        nowh  r0
+        ld    isr, [HEARD]
+        sub   r0, isr
+        addi  r0, 0 - PULSE_MIN
+        cmpi  r0, LINK_LIFE - PULSE_MIN
+        bnn   noise
         st    r5, [LINK]            ; anything but 0
+since:  nowh  r0
+        st    r0, [HEARD]
+        jmp   rest
+noise:  ld    r0, [LINK]            ; does not keep a link alive. Without one, this pulse can be the first good one
+        addi  r0, 0
+        bz    since
         jmp   rest
 
 ; From here to `check` every instruction counts. The last whole word may have come just now, so r1 and r4 are in use until `loop` has
@@ -180,7 +203,6 @@ check:
         add   r1, r1                ; from words to bytes
         nowh  r0
         st    r0, [HEARD]
-        st    r5, [LINK]
         tsti  r4, S_BYTE
         bz    whole
         addi  r1, 1
@@ -196,13 +218,13 @@ whole:  jal   r5, loop
         jal   r5, loop
         ld    r0, [r4+FULL]
         st    r1, [r0]
+        st    r5, [LINK]
         ld    r4, [r4+NEXT]
         st    r4, [HEAD]
         jmp   told
 bad:    jal   r5, loop
         nowh  r0
         st    r0, [HEARD]
-        st    r5, [LINK]
         ld    r0, [DAMAGED]
         addi  r0, 1
         st    r0, [DAMAGED]

@@ -16,7 +16,7 @@ HERE = Path(__file__).parent
 BIT = 6                                         # clocks: eth10.v counts them
 HZ = 10_000_000 * BIT
 LOOK = 26 * 4                                   # clocks between two looks at a request to send, when nothing happens
-PULSES = 11 * HZ // 1000 // LOOK                # 11 ms. With frames coming in it takes up to twice as long. The standard asks for 8 to 24
+PULSES = 11 * HZ // 1000 // LOOK                # 11 ms. Up to twice as long with frames coming in or without a link. The standard asks for 8 to 24
 
 # Page of the thread, as in eth10.s. After TABLE, with a word for each buffer, come the request, the list to send and the buffers.
 HEAD, CONSTANTS, PULSE_LOOKS, STATE, HEARD, DAMAGED, TABLE = 0, 1, 3, 11, 12, 13, 15

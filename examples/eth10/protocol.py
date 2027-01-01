@@ -310,9 +310,10 @@ async def link_pulses(dut):
         assert not (await rig.host("status")).link
         pulses = rig.chip.spawn(rig.station.link())
         await delay(17e6)
-        assert (await rig.host("status")).link
+        assert not (await rig.host("status")).link
         await rig.host("send", message(64)[:-4])
         await delay(25e6)
+        assert (await rig.host("status")).link
         ours = [start for side, start in rig.checker.pulses if side == 1]
         assert len(ours) == 3 and 10e6 < ours[2] - ours[1] < 12e6, ours         # the first two have a frame in between
         rig.chip.report.clean()
@@ -323,12 +324,77 @@ async def link_pulses(dut):
 
 
 @cocotb.test(**MODEL_ONLY)
-async def pulses_while_receiving(dut):
-    """Frames that come in slow the program down. The pulses stay within 8 to 24 ms, here with a 20th of the looks between them."""
+async def link_found(dut):
+    """Two pulses in a row with the right distance make a link, or a good frame. One pulse does not, nor what noise looks like."""
     async with Rig(dut) as rig:
+        async def link():
+            await delay(20_000)
+            return (await rig.host("status")).link
+
+        async def lost():
+            stamp = rig.port.page + eth10.HEARD
+            await rig.chip.write(0, stamp, (await rig.chip.read(0, stamp) - 95) % 65536)        # as 100 ms ago
+            assert not await link()
+
+        await delay(8e6)
+        for again in range(2):
+            await rig.station.pulse()
+            assert not await link(), "one pulse"
+            await delay(16e6)
+            await rig.station.pulse()
+            assert await link(), "two pulses"
+            await lost()
+            for _ in range(12):                                 # too close to each other
+                await rig.station.pulse()
+                assert not await link(), "noise"
+                await delay(0.9e6)
+            await delay(120e6)
+            await rig.station.pulse()                           # too late to belong to them
+            assert not await link(), "late"
+            await delay(120e6)
+            good = message(64, again)
+            for frame in short(40), good[:-1] + bytes([good[-1] ^ 1]), message(140):
+                await put(rig, frame)
+                assert not await link(), len(frame)
+            await put(rig, good)
+            assert await link(), "a good frame"
+            await lost()
+            # The stamp has 16 bits. An old one must not look like a new one 71 s later
+            now = (await rig.chip.read(0, rig.port.page + eth10.HEARD) + 92) % 65536
+            await rig.chip.write(0, rig.port.page + eth10.HEARD, (now + 20) % 65536)
+            await delay(33e6)
+            await rig.station.pulse()
+            assert not await link(), "old stamp"
+            await delay(120e6)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+async def link_kept(dut):
+    """A link that is there stays with pulses at the slowest and the fastest distance, and noise between them changes nothing."""
+    async with Rig(dut) as rig:
+        await put(rig, message(64))
+        for ms in (8, 8, 24, 24, 50, 50):
+            await delay(1e6)
+            await rig.station.pulse()                           # noise
+            await delay((ms - 1) * 1e6)
+            assert (await rig.host("status")).link, ms
+            await rig.station.pulse()
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+async def pulses_while_receiving(dut):
+    """Frames that come in slow the program down, and so does a link that is not there.
+    The pulses stay within 8 to 24 ms. The second part has a 20th of the looks between them."""
+    async with Rig(dut) as rig:
+        await delay(36e6)
+        ours = [start for side, start in rig.checker.pulses if side == 1]
+        assert len(ours) >= 2 and all(8e6 < b - a < 24e6 for a, b in zip(ours, ours[1:])), ours
+        print(f"PULSES eth10: {(ours[1] - ours[0]) / 1e6:.1f} ms without a link", flush=True)
         looks = rig.port.page + eth10.PULSE_LOOKS
         await rig.chip.write(0, looks, (await rig.chip.read(0, looks)) // 20)
-        await delay(12e6)
+        await delay(20e6)
         seen = len(rig.checker.pulses)
         for _ in range(30):
             await put(rig, message(200))                        # too long, so they need no host
@@ -529,7 +595,7 @@ async def after_a_dropped_one(dut, part):
 
 @cocotb.test()
 async def shrunk_gap(dut):
-    """Repeaters can leave 47 bits of the gap. They are half duplex, so nothing is being sent then."""
+    """Repeaters can leave 47 bits of the gap. They are half duplex, so nothing is being sent then. With and without a link."""
     async with Rig(dut) as rig:
         for n in range(2 if RTL else 48):
             good = [message(64, n), message(65, n)]
@@ -538,6 +604,8 @@ async def shrunk_gap(dut):
                 await put(rig, before, [1] * (n % 8), gap=47)
                 await put(rig, frame, [0] * (n % 8), gap=47)
             await counted(rig, good, 2)
+            if n % 2:
+                await rig.chip.write(0, rig.port.page + eth10.HEARD, 0x8000)
         await rig.healthy()
 
 

@@ -16,6 +16,7 @@ HERE = Path(__file__).parent
 REQUEST, TEC, REC, HEAD, TAIL, DROPPED, ERRORS, LAST_ERROR, GROUPS, FLAG = range(10)
 CONSTANTS, P_LIST, KIND, BODY, ARBITRATION, P_LISTS, P_RING = 10, 32, 61, 62, 63, 64, 76
 SLOTS, SLOT_WORDS, NEXT_SLOT = 15, 12, 11
+JOIN, RECOVER = 2, 128              # GROUPS
 
 STRICT, NEED_ACK, K_ARBITRATION, K_RECEIVER = 0x10, 0x40, 0x8000, 0x28
 ONES = 0xFFFF
@@ -84,11 +85,11 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0",), h
     ring = [page + P_RING + SLOT_WORDS * i for i in range(SLOTS)]
     # The times of a flag are measured from where the program is then, some 70 clocks after the error and 30 after a change.
     constants = [OFF, _listen(13), SEND, TRAILER, _listen(5), _listen(8), _listen(9), _listen(15), _listen(16),
-                 bit - 16, 5 * bit + bit // 2 - 33, 8 * bit, 11 * bit + bit // 2,
-                 page + TEC, page + REC, page + P_LIST, lists, lists + len(good), lists + len(good + damaged), ONES,
+                 bit - 16, 5 * bit + bit // 2 - 33, 8 * bit, 11 * bit,
+                 page + TEC, page + REC, page + P_LIST, lists, 10 * bit + bit // 2 - 12, lists + len(good + damaged), ONES,
                  7 * bit + 23, 6 * bit + bit // 2 - 70]
     data = dict.fromkeys(range(256), 0)         # the whole page, because the host reads slots that were not filled up
-    data.update({GROUPS: 2, HEAD: ring[0], TAIL: ring[-1]})
+    data.update({GROUPS: JOIN, HEAD: ring[0], TAIL: ring[-1]})
     data.update(enumerate(constants, CONSTANTS))
     data.update(enumerate(good + damaged + delimiter, P_LISTS))
     data[KIND] = K_RECEIVER
@@ -199,8 +200,9 @@ class Can:
         running = self.link.read_word(self.cluster, run)
         self.link.write(self.cluster, run, running & ~(1 << self.thread))
         self._write(TEC, [0, 0])
-        self._write(GROUPS, 128)
+        self._write(GROUPS, RECOVER)
         self.link.write(self.cluster, run, running | 1 << self.thread)
+        self._write(GROUPS, JOIN)       # for the next start: the thread has read it with its first instruction
 
 
 def _kind(last):

@@ -17,7 +17,7 @@ net.send(destination + source + b"\x88\xb5" + b"hello")
 print(net.receive(reads=1000), net.status())
 ```
 
-**Resources**: 1 thread, 1 line unit, 15 LUTs, 172 program words, 256 data words.
+**Resources**: 1 thread, 1 line unit, 15 LUTs, 191 program words, 256 data words.
 
 Sustained, % of the line, host SPI at 8 / 10 MHz:
 
