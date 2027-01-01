@@ -46,6 +46,7 @@ async def send_zero(dut):
 
 - One test alone: `COCOTB_TEST_FILTER=send_zero .venv/bin/python -B verif/bench/run.py my_folder`.
 - The programs run from the moment in which `load` returns. Start a listener before the load if the first edge matters.
+- `QUARTET_PHASE=2.4` moves everything outside by 2.4 clocks against the clock and the turns of the threads. Without it a test sees one phase only, and a fault of another one stays hidden. Try values from 0 to 4.
 - The test folder comes first in the path. Write `from devices.spi.device import Target` for a device, so that a module of your own called `spi` does not hide it.
 - A wire has these methods, for a device model and for a listener:
 

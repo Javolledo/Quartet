@@ -170,6 +170,9 @@ class Chip:
             self.spawn(self._inputs())
             self.spawn(self.transport.run())
             await Timer(1, "ps")
+        # Everything outside moves against the clock and the turns of the threads. Otherwise each test sees only one phase.
+        if phase := float(os.getenv("QUARTET_PHASE", "0")):
+            await Timer(round(phase * self.period), "ps")
         return self
 
     async def __aexit__(self, typ, exc, tb):
