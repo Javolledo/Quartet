@@ -13,7 +13,7 @@ following falling edge and is valid at the 8th rising edge (LIS3DH data sheet, S
 test at 50 kHz reads `0x0F` only, where bits 1 and 0 are equal. The max7219 clock (30 kHz) is under the stated range,
 but the fault does not depend on that.
 
-**2. The log of the SPI tap says 4 bytes for a command with 3.** `spi/spiflash/adesto_at25sf041/adesto_at25sf041`,
+**2. Corrected: the log of the SPI tap said 4 bytes for a command with 3.** `spi/spiflash/adesto_at25sf041/adesto_at25sf041`,
 0.719023 s: `9Fh` (read ID) and 3 bytes. Smallest cut: that select alone. It happens for any opcode without address
 that has bit 3 set (`9Fh`, `ABh`, `5Ah`, `4Bh`, `0Fh` tried) followed by exactly 3 bytes. In `spi_tap.py`, `_decode`
 applies the fast-read bit and its clamp to these opcodes too. A JEDEC ID is 3 bytes (W25Q64JV data sheet, `9Fh`).

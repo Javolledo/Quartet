@@ -91,8 +91,8 @@ They run on the C++ model, which is fast, and the first and the last kind also o
 one of the test: the same bytes, in the same order, and nothing else. A run with one wrong bit has to be noticed, for every protocol.
 
 **Real devices.** The sigrok project publishes 1,018 recordings of real devices, made with logic analysers. [`verif/captures`](../verif/captures) plays into the pins those that a chip can understand by listening: 225, of UART, DMX512,
-LIN, CAN, PS/2 and SPI. In 209 the chip and sigrok say the same. Three of the other 16 showed two faults of our programs that no device model had found: an SPI sensor that mixed two address bits when the clock was slow,
-and a wrong length in a log. In the other 13 the recording breaks its standard, or cannot be replayed as it is. [Each one is explained](../verif/captures/differences.md).
+LIN, CAN, PS/2 and SPI. At first the chip and sigrok said the same in 209. Three of the other 16 showed two faults of our programs that no device model had found: an SPI sensor that mixed two address bits when the clock was slow,
+and a wrong length in a log. Next to the second one there was a worse one, a word lost in a read from address 0. In the other 13 the recording breaks its standard, or cannot be replayed as it is. [Each one is explained](../verif/captures/differences.md).
 
 **An assumption that hid mistakes.** At first a transfer of the host took 7 clocks on the model. On the wire it takes 360 at 8 MHz. Every test passed. With the true time seven of them failed: two promised more Ethernet
 frames per second than the host can fetch, and the others needed a host that answers at once. The model now takes the same time as the pins, and one test measures it.
