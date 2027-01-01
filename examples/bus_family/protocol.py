@@ -19,9 +19,9 @@ PPM = 100                               # of the chip; the other side is this mu
 
 NOISE = """
 .pin P, uo4
-.equ Q, 1
-loop:   ld    r0, [0]
-        addi  r0, 1
+        ldi   r0, 0
+loop:   addi  r0, 1
+        andi  r0, 0x3F                  ; words of the memory, never a register: a read can clear one
         lo    P
         ld    r1, [r0]
         hi    P
@@ -31,7 +31,7 @@ loop:   ld    r0, [0]
 
 def noise(board, threads=(1, 3), group=1):
     """Two neighbours that never rest. They only read the memory."""
-    for number, (thread, pin) in enumerate(zip(threads, ("uo4", "uo5"))):
+    for thread, pin in zip(threads, ("uo4", "uo5")):
         program = assemble(NOISE, pins={"P": pin})
         board.thread(thread, program, group=group)
         board.pin(pin, group=group)
