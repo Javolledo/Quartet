@@ -45,6 +45,23 @@ async def send_zero(dut):
 ```
 
 - The test folder comes first in the path. Write `from devices.spi.device import Target` for a device, so that a module of your own called `spi` does not hide it.
+- A wire has these methods, for a device model and for a listener:
+
+  | `w = chip.wire("uio1", 0)` | |
+  |---|---|
+  | `w.drive(0)`, `w.release()`, `w.open_drain(1)` | Only with a driver number. `open_drain(1)` releases |
+  | `w.read()` | 0 or 1. Two drivers that fight are an error that names them |
+  | `await w.rising()`, `w.falling()`, `w.change()` | The next edge |
+  | `await w.wait_level(1, timeout_ns=500)` | False if the time passes first |
+  | `await Timebase(ppm=100, jitter_ns=2).wait(325.5)` | Time of the clock of the device, which is never that of the chip |
+  | `chip.report.add("T-LOW", "text")`, `.at_least("T-LOW", measured, limit)`, `.at_most(...)` | A broken rule. The test goes on |
+  | `chip.report.clean()`, `.expect("T-LOW")` | At the end: no rule is broken, or exactly that one (for a test with an error on purpose) |
+
+  `delay`, `Timebase` and `Report` come from [`common.py`](../devices/common.py).
+- At the end of `async with Chip(...)` the chip and the devices let go of all wires, and the pulls of `chip.pull` go back to a fast pull-up.
+- To compare the edges of two runs, measure them from the first edge. A period of the chip is 16.667 ns, so the edges of an outside
+  clock are the same in both runs only if its period is a multiple of 50 ns, three periods of the chip, and the load takes the same time.
+  Otherwise one clock of difference (16.7 ns) is normal. What the chip times alone has to be equal.
 - Map physical names to wires 0–18. Reuse a number to connect two pins. Omitted pins get private
   wires. Use `chip.wire("ui3", 0)` for a device driver (0–3), omit the number for a listener.
   Call `chip.pull("uio1", rise_ns=20)` before entering the context. Timeouts use ns.

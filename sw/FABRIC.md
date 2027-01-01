@@ -25,7 +25,7 @@ endmodule
 python -m quartet.fabric spi.v -o spi.bit --prove --report --spoil
 ```
 
-The file holds 39 hexadecimal words, lowest address first. The proof compares all
+The file holds 39 hexadecimal words, lowest address first. Without `-o` it only checks the design. The proof compares all
 13 outputs with the enabled chip RTL by induction from reset, for arbitrary inputs.
 It substitutes constants at the configuration cells. It does not check loading or
 protocol timing. The optional negative test flips the line 0 inversion bit and must

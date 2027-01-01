@@ -22,7 +22,7 @@ program in Verilog. It is made for the 8x4 tile of [Tiny Tapeout](https://tinyta
   proves, for every input, that the chip with those words does the same. No design can be too slow for the eFPGA or have a loop: its structure does not allow it.
 - **Every program keeps its time.** Eight threads take turns that never change, and a pin can move in an exact clock decided before. What one thread does never delays another.
 - **One chip is a whole board.** Each protocol lives in a group with its own threads, pins, memory and eFPGA. One of them can be replaced while the others keep running, and they do not notice: this is
-  [proved](verif/isolation) on the RTL of the whole chip. [Seen on the wires](examples/board): USB, I2C, CAN, PS/2, LIN and a UART at the same time. In 1.5 ms the UART becomes an Ethernet port, eFPGA
+  [proved](verif/isolation) on the RTL of the whole chip. [Seen on the wires](examples/board): USB, I2C, CAN, PS/2, LIN and a UART at the same time. In 1.6 ms the UART becomes an Ethernet port, eFPGA
   included, and none of the 130,000 edges of the other five moves.
 
 [Architecture](docs/architecture.md) explains the parts and the reasons, also against the PIO of the Raspberry Pi and the PRU of TI. [Specification](docs/spec.md) is the exact behaviour, with the

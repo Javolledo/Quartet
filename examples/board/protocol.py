@@ -149,7 +149,7 @@ async def slot(desk, leave, back, end, pieces=None):
     uart, eth = desk.ends["uart"], desk.ends["eth"]
     await uart.talk(leave)
     await desk.change("eth", pieces)
-    await eth.talk(back)
+    await eth.talk(max(back, now() + MS))       # the last message of the UART and the load may take most of the time
     eth.leave()
     await desk.change("uart", pieces)
     await uart.talk(end)
@@ -166,7 +166,8 @@ async def together(dut, leave, pieces, ppm, ends_ppm):
         await slot(desk, begin + leave * MS, begin + (leave + 4) * MS, end, pieces)
         await others
         await desk.finish()
-        print("exchanges: " + ", ".join(f"{name} {one.done}" for name, one in desk.ends.items()), flush=True)
+        print("exchanges: " + ", ".join(f"{name} {one.done}" for name, one in desk.ends.items()) + "; loads of the slot: "
+              + ", ".join(f"{a / 1e9:.2f} to {b / 1e9:.2f} ms" for a, b in desk.loads), flush=True)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

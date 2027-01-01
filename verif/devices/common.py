@@ -78,7 +78,8 @@ class Pin:
         """0 or 1. A fight between two drivers, or an unknown value, raises an error."""
         value = self.wire.value
         if not value.is_resolvable:
-            raise AssertionError(f"{self.wire._path} is {value} at {get_sim_time('ns')} ns")
+            who = "" if self.used is None else f", driven by number {[n for n, u in enumerate(str(self.used.value)[::-1]) if u != '0']}"
+            raise AssertionError(f"{self.wire._path} is {value} at {get_sim_time('ns')} ns{who}")
         return int(value)
 
     def drive(self, value):

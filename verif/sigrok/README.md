@@ -12,6 +12,13 @@ verif/sigrok/sim_build/venv/bin/python verif/sigrok/judge.py spi --raw
 verif/sigrok/sim_build/venv/bin/python verif/sigrok/judge.py --all --bad
 ```
 
+The container runs `sigrok-cli`, so its options come right after the name. What a decoder needs, and a file read by hand:
+
+```sh
+docker run --rm quartet-sigrok -P spi --show
+docker run --rm -v "$PWD:/work:ro" quartet-sigrok -i /work/wires.vcd -I vcd -P spi:clk=sck:mosi=mosi:miso=miso:cs=cs -A spi
+```
+
 Add protocols in `cases.py` (folder, test filter, pins, decoder, exact expected sequence, single-bit bad control).
 
 ## Versions

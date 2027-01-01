@@ -30,8 +30,8 @@ Model, host port at 8 MHz, without computer time.
 
 | From the last edge of the old one to the first bit of the new one | Total | Old one ends, as the host sees it | Load | First message |
 |---|---|---|---|---|
-| UART to Ethernet, 448 words | 1.48 ms | 0.40 (the silence after a message) | 0.98 | 0.09 |
-| Ethernet to UART, 394 words | 1.03 ms | 0.10 | 0.89 | 0.05 |
+| UART to Ethernet, 511 words | 1.60 ms | 0.40 (the silence after a message) | 1.11 | 0.09 |
+| Ethernet to UART, 398 words | 1.03 ms | 0.09 | 0.89 | 0.05 |
 
 `same_edges`: the 130,000 edges of the five that stay are at the same picosecond with and without the replacement, while
 the host reads and writes. Three start orders, two moments each. On the RTL, one: 58,000 edges.
@@ -40,10 +40,10 @@ Who needs the host waits for its port. A line over USB that the host sends back 
 
 | Words of a write, `longest` in `Plan.apply()` | Mean | Longest | Load |
 |---|---|---|---|
-| No replacement | 189 us | 288 us | |
-| Whole writes | 543 us | 1084 us | 1.27 ms |
-| 64 | 546 us | 920 us | 1.34 ms |
-| 16 | 416 us | 648 us | 1.67 ms |
+| No replacement | 195 us | 300 us | |
+| Whole writes | 549 us | 1293 us | 1.32 ms |
+| 64 | 503 us | 1206 us | 1.43 ms |
+| 16 | 413 us | 652 us | 1.68 ms |
 
 The tests notice a program in the group of a neighbour (`intruder`), and one clock more in a time of PS/2 (`thief`). In its
 own group, the intruder does nothing.

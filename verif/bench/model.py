@@ -117,7 +117,7 @@ class Model:
 
     async def run(self):
         chip, lib, e = self.chip, self.lib, self.engine
-        raw = int(chip.dut.sense.value)
+        raw = chip.sensed()
         lib.change(e, raw, 0, 0)
         prev = 0
         while True:
@@ -148,7 +148,7 @@ class Model:
                 if v.value & watch[1] == watch[2]:
                     self.watch = None
                     self.hit.set()
-            new = int(chip.dut.sense.value)
+            new = chip.sensed()
             if new != raw:
                 # A change in the hold window can affect the sample just
                 # captured. A setup violation can instead defer the next one.

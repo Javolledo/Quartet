@@ -90,6 +90,7 @@ class Chip:
                           Model(self, json.loads(os.getenv("QUARTET_FABRICS", "[]")), host_hz))
         self.log = deque(maxlen=16)
         self.tasks, self.source = [], {}
+        self.devices, self.pulled = [], []
         self.lock = Lock()
         self.sent = link.Sent()         # of every task that writes
         self.start_ps = ps()
@@ -109,10 +110,32 @@ class Chip:
     def wire(self, name, device=None):
         if device is not None and device not in range(4):
             raise ValueError("device drivers are numbered 0..3")
-        return pin(self.bus, self.routes[name], device)
+        found = pin(self.bus, self.routes[name], device)
+        if device is not None:
+            self.devices.append(found)
+        return found
 
     def pull(self, name, level=1, rise_ns=0):
+        self.pulled.append(self.routes[name])
         set_wire(self.bus, self.routes[name], level, rise_ns)
+
+    def sensed(self):
+        """The levels that the chip sees, one bit for each pin that it can read."""
+        if not self.dut.sense.value.is_resolvable:
+            raise AssertionError(self.fights())
+        return int(self.dut.sense.value)
+
+    def fights(self):
+        """The wires without a level, and who drives each one."""
+        names = [f"device {n}" for n in range(4)] + [f"the chip with {name}" for name in isa.DRIVE_PINS]
+        text = []
+        for name, number in self.routes.items():
+            wire = self.bus.pin[number]
+            if not wire.w.value.is_resolvable:
+                used = str(wire.used.value)[::-1]
+                text.append(f"wire {number} ({name}) is {wire.w.value}, driven by "
+                            + (" and ".join(n for n, u in zip(names, used) if u != "0") or "nobody"))
+        return f"at {ps()/1000:.3f} ns: " + "; ".join(text)
 
     def spawn(self, coro):
         task = cocotb.start_soon(coro)
@@ -167,6 +190,10 @@ class Chip:
         else:
             self.transport.close()
             self.dut.result.value = 0
+        for device in self.devices:         # and so do the devices, for the next test
+            device.release()
+        for number in self.pulled:
+            set_wire(self.bus, number)
 
     def describe(self):
         lines = [f"at {ps()/1000:.3f} ns, clock {self.clock}"]
