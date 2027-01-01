@@ -3,6 +3,7 @@ reading of another tool. Negative control: with its first piece read from addres
 import hashlib
 
 from t10_flash_blocks import GOLDEN
+from t9_flash_id import rate_text
 
 LIMIT = 1500
 PIECE = 1 << 16
@@ -26,7 +27,7 @@ def test(rig):
         pieces = [flash.read(at, min(piece, size - at)) for at in range(0, size, piece)]
         seconds = rig.pi.now() - start
         got = digest(pieces)
-        rig.check(got == want, "%d bytes at %.2f MHz have the SHA-256 of the other tool" % (size, rig.card.hz / div / 1e6), got)
+        rig.check(got == want, "%d bytes at %s have the SHA-256 of the other tool" % (size, rate_text(rig, div)), got)
         rig.info("bytes per second, JTAG included", round(size / seconds))
     pieces[0] = flash.read(1, piece)
     rig.control(digest(pieces) != want, "the first piece from address 1 gives another SHA-256")

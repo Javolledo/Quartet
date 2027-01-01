@@ -79,7 +79,7 @@ class Rig:
         self.name, self.passed, self.controls = "-", True, 0
         self.undos = []
         self._card = self._close_card = None
-        self.reference = b""                    # the flash of the card from address 0, as another tool has read it
+        self.reference = b""                    # the flash of the card from address 0, read by another tool
 
     # -- conditions -------------------------------------------------------------
     def check(self, ok, text, value=None):

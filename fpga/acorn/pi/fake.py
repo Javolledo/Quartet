@@ -99,7 +99,7 @@ class FakePi:
     TTY = "/dev/ttyAMA0"
     kernel = "6.12.119+rpt-rpi-v8"
 
-    def __init__(self, faults=(), stop_at=0, stop_with=Injected):
+    def __init__(self, faults=(), stop_at=None, stop_with=Injected):
         """stop_at: the n-th change of the state of the Pi raises stop_with, after the change."""
         unknown = set(faults) - set(FAULTS)
         if unknown:

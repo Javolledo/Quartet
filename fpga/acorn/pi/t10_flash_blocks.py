@@ -27,8 +27,8 @@ def test(rig):
     size = rig.size(BLOCK, 64)
     for address in addresses():
         want = rig.reference[address:address + size]
-        rig.check(len(want) == size and len(set(want)) > 8, "0x%06X: the other tool has read this block, and it is not blank"
-                  % address, short(want))
+        rig.check(len(want) == size and len(set(want)) > 8,
+                  "0x%06X: the other tool has read this block, and it is not blank" % address, short(want))
         for div in DIVS:
             flash.rate(div)
             reads = [flash.read(address, size) for _ in range(2)]
@@ -36,7 +36,8 @@ def test(rig):
                       " ".join(short(data) for data in reads))
     want = rig.reference[:size]
     flash.rate(DIVS[-1], late=2)
-    rig.info("with the sample one clock later still, at the fastest rate, block 0 is", "right" if flash.read(0, size) == want else "wrong")
+    later = flash.read(0, size)
+    rig.info("with the sample one clock later still, at the fastest rate, block 0 is", "right" if later == want else "wrong")
     flash.rate(DIVS[-1], late=0)
     data = flash.read(0, size)
     rig.control(data != want, "the sample of examples/spi at the fastest rate reads other data",

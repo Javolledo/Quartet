@@ -15,7 +15,8 @@ def closed(rig):
 def test(rig):
     flash = rig.card_flash()
     flash.transfer(b"\x05\x00\x00\x00")
-    rig.control(not closed(rig) and flash.identity() == IDENTITY, "after order 05 the guard is open and the flash answers")
+    rig.control(not closed(rig) and flash.identity() == IDENTITY,
+                "after order 05 the guard is open and the flash answers")
     flash.transfer(WRONG)
     rig.check(closed(rig), "order 35 closes the guard")
     answer = flash.identity()

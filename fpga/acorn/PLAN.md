@@ -220,3 +220,148 @@ on a fake Pi, where each of 25 planted faults fails its test and an error at any
 
 **Not checked:** the other stages of the self-test in this simulation, the virtual pins among them (stage `pins` was
 not run to its end); the driver `linuxgpiod`. The runs on the board do both.
+
+## The flash of the card: T9 to T12
+
+**Written on 1 January 2027, before any run of this part and before the first load of its bitstream.**
+
+Until here the chip was the device and Linux the controller. Now the chip is the SPI controller of a real memory: the
+configuration flash of the card, an S25FL256S. The card belongs to others and that flash is never written.
+
+### What is loaded for it
+
+`quartet-acorn-flash-d40-s1.bit`, built by `fpga/acorn/build.sh 1` from a clean clone of commit `cdfc93a`, with Yosys 0.70 and the image
+`quartet-openxc7:1`.
+
+SHA-256: `cb5ace2b942b26ebd218bbe423412d938a183583ae90a5eba7396003d4528058`
+
+The chip runs at 30 MHz. nextpnr gives 44.58 MHz, that is, **10.9 ns of slack** in 33.3 ns. Seeds 2 to 5 gave 38.59, 39.58, 42.23 and 42.63 MHz. A second
+placement of seed 1 gave the same `.fasm`, byte by byte.
+
+The RTL of the chip is the same. New around it: [`flash_guard.sv`](flash_guard.sv), the primitive STARTUPE2, and five pads.
+The layout of the registers has not moved, so `acorn.py` works with both bitstreams, and T0 to T8b can run on this one.
+
+| Signal | Ball | Pin of the chip | Source |
+|---|---|---|---|
+| CS | T19 | `uio4` | `specifications.md`, "SPI Flash", and [`sqrl_acorn.py`](https://github.com/litex-hub/litex-boards/blob/51a4f958a7c8e8504650624b6c0426128de584a8/litex_boards/platforms/sqrl_acorn.py) |
+| SCK | CCLK, through STARTUPE2 | `uio5` | the same file has no ball for it |
+| MOSI | P22 | `uio6` | the same |
+| MISO | R22 | `ui7` | the same |
+| WP, HOLD | P21, R21 | none: 0 and 1 while the pads are on | the same |
+
+All are released after the load, with a pull-up (WP: pull-down), until `card.flash(True)`. The build fails if any ball drives
+besides these four, the four wires and the four LEDs.
+
+### The guard
+
+It is logic of the board, not of the program. An order goes on only if its first byte is `9F` (identity), `05` (status) or `03`
+(read). At the first bit that none of them has, CS goes up instead of the clock edge, so the flash gets 7 clocks at most.
+The data sheet (001-98283, write enable) says that an order needs its eighth bit. After a wrong order the guard stays closed
+until the next load: the flip-flop has no reset.
+
+STARTUPE2 swallows the first three clocks after the configuration (UG470, USRCCLKO). The guard gives 20 clocks first, with CS
+high. Without them the flash would see `03` with its first bit lost, which begins like `06`, write enable.
+
+[`proof/guard.py`](proof/guard.py) takes half a minute:
+
+| What | Result |
+|---|---|
+| Seven rules for any inputs, any number of clocks, a reset at any moment and 0 to 15 swallowed clocks (Yosys, `pdr` of ABC) | proved |
+| All 256 first bytes: plain, with a clock that stops after each bit, CS up after each bit, a glitch of one clock on each input at each of 24 moments | 46,562 runs, no wrong order reaches the flash |
+| The 256 bytes through the netlist that Yosys makes for the FPGA | 256 right |
+| 11 spoiled copies, among them `06` in the list, a late decision, no spare clocks | all rejected |
+
+**What it does not cover:** a fault in the FPGA itself or in its bitstream, hence the SHA-256 and the first tests; the analogue
+shape of the signals; and JTAG, through which another tool can write the flash. **WP protects nothing here:** the makers of
+the card set the QUAD bit, and with it WP and HOLD are data lines (data sheet, section on WP#). The guard is the only barrier.
+
+### Speeds
+
+The chip runs at 30 MHz and its line unit needs 2 clocks per bit: **15 MHz is the limit**. Order `03` goes up to 50 MHz. The rates are
+1, 3.75, 7.5, 10 and 15 MHz. At 15 MHz a bit lasts 67 ns and its data has 33 ns to come back:
+
+`2.1 (route to STARTUPE2) + 6.0 (DS181, TUSRCCLKO) + 8.0 (tV) + 6.8 (route from MISO) + about 2 (flip-flop, input pad) = 25 ns`
+
+The routes are those of this bitstream, and the 2 ns are an estimate. The program is `examples/spi` with another eFPGA function,
+[`pi/flash_late.v`](pi/flash_late.v), that takes the sample one clock later, because the guard adds a clock on the way out.
+
+### The reading to compare with
+
+Another tool reads the same flash **before** the load, through the design that the card boots:
+
+```sh
+sudo fpgas-acorn-flash dump quartet-before.bin      # 32 MiB, about a minute
+```
+
+It is the tool of fpgas.online (`verify/src/fpgas_online_verify/boards/acorn/spi_flash.py`, commit `6ffb35f`), installed on the Pis. Without `write`
+it refuses every order that is not a read. It needs the card on the PCIe bus as `10ee:7021`, that is, after a Reset and before T0.
+
+The other way is openFPGALoader with its own bridge, if the card does not run that design:
+
+```sh
+openFPGALoader --cable libgpiod --device /dev/gpiochip15 --pins 10:9:11:8 --fpga-part xc7a200tfbg484 \
+   --dump-flash --offset 0 --file-size 6475624 quartet-before.bin
+```
+
+It needs `spiOverJtag_xc7a200tfbg484.bit.gz` in the folder of openFPGALoader and the PCIe endpoint removed, and it resets the FPGA at the
+end. It has no guard, and even for a dump it sends `FF`, `66`, `99` and `AB` before `9F` (`spiFlash.cpp`, constructor). None of them writes
+an S25FL256S: `FF` ends a mode, `AB` reads a signature, `66` and `99` are not in its table of orders. The first way is better.
+
+Third source: the makers publish both images (release `vivado-bitstreams-acorn-pcie-20261001-ge568a408e7bd`). The hash of the first
+one, 2,051,024 bytes at address 0, is `a508e0c421569fcc2501857211bc4e763c7d0df4eb51ab751945893a62be5806`.
+
+### Rules for this part, besides those above
+
+7. T0, T1 and T2 with this bitstream first, then T9, T10, T11, T12 in this order. If T9 fails, the others do not count.
+8. Before and after: `quartet-before.bin` and, after the Reset, a second dump. Their SHA-256 must be equal. **If they are
+   not, that is the first thing reported**, to the owners of the card too.
+9. A Reset empties `/home/pi`: the log and the first SHA-256 are copied before it.
+
+### T9: identity
+
+20 times at each rate, order `9F`; then order `05`.
+**Pass:** `01 02 19` every time; in the status WIP (bit 0) and WEL (bit 1) are 0; the guard is open. Bytes 4 to 8 are recorded.
+**Planted error:** with the pads released the program runs and the identity must not come.
+
+### T10: blocks
+
+Six blocks of 4,096 bytes, at 0x000000, 0x400000 and four addresses of seed 9001 inside the two images, at each of the five rates,
+twice. The SHA-256 of each read is in the log.
+**Pass:** all 60 reads equal the same bytes of the other tool, which are not blank; the guard is open.
+**Planted error:** with the sample of `examples/spi`, one clock earlier, block 0 at 15 MHz must come wrong. With the sample one
+clock later than ours the result is recorded: with both there is a measure of how long the data takes.
+
+### T11: the whole first image
+
+2,051,024 bytes at 15 MHz and again at 7.5 MHz. About 5 minutes, nearly all of it JTAG (a guess from run 3).
+**Pass:** both SHA-256 equal that of the same bytes of the other tool. Whether that one is the published hash is recorded.
+**Planted error:** with the first 64 KiB read from address 1 the SHA-256 must be another one.
+
+### T12: the guard
+
+The chip sends order `35`, which reads the configuration register: if the guard failed, nothing would be written. It is the
+last test, because only a new load opens the guard again.
+**Pass:** the guard says closed; the identity does not come any more, nor after a reset of the chip, a new load of its program and
+the pads off and on.
+**Planted error:** order `05` sent in the same way must leave the guard open and the flash answering.
+
+### The run
+
+```sh
+sudo fpgas-acorn-flash dump quartet-before.bin && sha256sum quartet-before.bin
+tar -xzf quartet-acorn.tar.gz && cd quartet-acorn
+sudo python3 fpga/acorn/pi/run.py --bit ../quartet-acorn-flash-d40-s1.bit --flash ../quartet-before.bin T0 T1 T2 T9 T10 T11 T12
+# copy quartet-log/ and the SHA-256, press Reset on the board page, and then
+sudo fpgas-acorn-flash dump quartet-after.bin && sha256sum quartet-after.bin
+```
+
+### Already checked without the board
+
+[`sim/test_flash.py`](sim/test_flash.py), on `top.sv` with the flash model of `examples/spi`, its identity changed and its output 8 ns late,
+behind a STARTUPE2 that swallows three clocks and adds 6 ns: the five rates, 600 bytes in one selection, the pads released before and after, six wrong
+orders of which none arrives, and 15 swallowed clocks. The early sample fails there at 15 MHz. Stage `pins` of the self-test has now
+run to its end in simulation too, with 326 checks. `pi/dry.py` runs T9 to T12 on
+the fake Pi, and each of 7 planted faults fails its test.
+
+**Not checked:** whether STARTUPE2 of nextpnr-xilinx works in the real part (the bits are in Project X-Ray, and the netlist ties GTS, GSR
+and PACK to 0 and KEYCLEARB to 1); the routes to the pads, which the timing report leaves out; the real TCK.
