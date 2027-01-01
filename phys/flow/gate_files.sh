@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # gate_files.sh <run folder> [output folder]: what a gate-level simulation needs from a finished run,
 # compressed: netlist without power pins (nl), with them (pnl), the SDF of the three corners and the SPEF.
-# PUBLISH=1 also puts the folder in the branch "layout" of origin: one commit without history, replaced each time.
+# PUBLISH=1 also puts the folder in the branch "layout" of origin: one commit more on top of it, never forced, because it is public.
 set -euo pipefail
 RUN=$(readlink -f "${1:?run folder}")
 OUT=${2:-$RUN/gate_files}
@@ -34,6 +34,7 @@ du -ch "$OUT"/* | tail -n 1
 [ -z "$(find "$OUT" -size +49M)" ] || { echo "a file is over 49 MB: not published"; exit 1; }
 cd "$FLOW"
 tree=$(for f in "$OUT"/*; do printf '100644 blob %s\t%s\n' "$(git hash-object -w "$f")" "$(basename "$f")"; done | git mktree)
-commit=$(git commit-tree "$tree" -m "Gate-level files of $(basename "$RUN")" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>")
-git push -q --force origin "$commit:refs/heads/layout"
+git fetch -q origin layout
+commit=$(git commit-tree "$tree" -p FETCH_HEAD -m "Gate-level files of $(basename "$RUN")" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>")
+git push -q origin "$commit:refs/heads/layout"
 echo "published in origin/layout: $commit"
