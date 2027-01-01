@@ -40,13 +40,20 @@ module guard_tb;
 
    task automatic load();                          // a new load of the FPGA
       on = 1'b0; rst_n = 1'b0; cs_n_in = 1'b1; sck_in = 1'b0; mosi_in = 1'b0;
-`ifndef NETLIST
+`ifdef BUILT
+      dut.closed_ff.Q = 1'b0;                      // the same flip-flop, in the netlist that built.py makes
+`elsif NETLIST
+`else
       dut.closed_q = 1'b0;
 `endif
       gone = 0; orders = 0; edges = 0; seen = '0;
       repeat (2) @(negedge clk);
       rst_n = 1'b1; on = 1'b1;
+`ifdef BUILT
+      repeat (60) @(negedge clk);                  // ready is not in that netlist
+`else
       wait (ready);
+`endif
       repeat (8) @(negedge clk);
    endtask
 

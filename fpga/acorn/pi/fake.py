@@ -43,6 +43,8 @@ FAULTS = {
     "swap-disturbs": ("T8a", "one read of the memory fails"),
     "old-sensor": ("T8b", "the old address still answers"),
     "slow-jtag": ("T8b", "JTAG falls to 60 kHz after its rate was measured"),
+    "card-flash-wel": ("T9", "a write is allowed in the flash of the card before we come"),
+    "card-flash-wip": ("T9", "a write goes on in the flash of the card when we come"),
     "card-flash-id": ("T9", "the flash of the card gives another identity"),
     "card-flash-on": ("T9", "the flash answers with the pads released"),
     "card-flash-bit": ("T10", "one bit of one block is wrong"),

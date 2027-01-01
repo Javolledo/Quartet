@@ -223,7 +223,15 @@ not run to its end); the driver `linuxgpiod`. The runs on the board do both.
 
 ## The flash of the card: T9 to T12
 
-**Written on 1 January 2027, before any run of this part and before the first load of its bitstream.**
+**Written on 1 January 2027, before any run of this part and before the first load of its bitstream.** Changed on the same
+day, still before both, after another reader had looked for ways to write the flash. No pass condition has changed:
+
+| What | Before | Now |
+|---|---|---|
+| T9 | the status last | the status first, and again at the end. If it says at the start that a write goes on or is allowed, the pads are released and the flash gets no other order |
+| T10 to T12 | ran also after a T9 that failed | do not start, and not alone either before T9 has passed |
+| The dump | nothing looked at which card it is | [`pi/card_id.py`](pi/card_id.py) goes before it |
+| The guard | proved on its source, and 256 orders through a netlist of it alone | proved also as it is in the netlist of this bitstream |
 
 Until here the chip was the device and Linux the controller. Now the chip is the SPI controller of a real memory: the
 configuration flash of the card, an S25FL256S. The card belongs to others and that flash is never written.
@@ -271,9 +279,28 @@ high. Without them the flash would see `03` with its first bit lost, which begin
 | The 256 bytes through the netlist that Yosys makes for the FPGA | 256 right |
 | 11 spoiled copies, among them `06` in the list, a late decision, no spare clocks | all rejected |
 
-**What it does not cover:** a fault in the FPGA itself or in its bitstream, hence the SHA-256 and the first tests; the analogue
+Yosys does not leave the guard as it is written: the state becomes one-hot, one of its bits is the same flip-flop as the one that
+releases the pads, and the pins of the chip go into its LUTs. So [`proof/built.py`](proof/built.py) takes the guard out of the netlist
+of the whole FPGA that `build.sh` gave to nextpnr for this bitstream (`quartet-acorn-flash-d40-s1.netlist.json`, SHA-256
+e1c2a3c95d3351f2362bd7e84918a7ed07069c9bff556913cfad2acf52f2074a), from the pads back: 27 flip-flops and 64 cells of logic. A minute and a half:
+
+| What | Result |
+|---|---|
+| The same seven rules, with any value in any clock on the 8 flip-flops that feed the guard | proved |
+| The pads do in every clock what `flash_guard.sv` does, for any number of clocks | proved |
+| The whole bench | 46,562 runs, no wrong order reaches the flash |
+| 58 spoiled copies, each with one LUT inverted | the comparison rejects all 58, and each rule at least one |
+
+**What it does not cover:** what comes after the netlist, that is, placement, routing and the bits of the FPGA; a fault in the FPGA itself; the analogue
 shape of the signals; and JTAG, through which another tool can write the flash. **WP protects nothing here:** the makers of
 the card set the QUAD bit, and with it WP and HOLD are data lines (data sheet, section on WP#). The guard is the only barrier.
+
+**Left for the next bitstream:** a reset of the chip in the middle of an order releases CS and the clock at the same moment, and both rise with their
+pull-ups. If the clock is the faster one the flash counts one or two edges more with CS still low. They can end an order that had 6 or 7 bits: with the
+bits that the guard had let through, and MOSI that can only rise, it is one of `00` to `05`, `07`, `9C` to `9F`. `06` is not among them, and `01` and `02` do nothing without
+WEL and the bytes that they need (data sheet). A glitch of MOSI at that moment is not in this argument. Our scripts never get there: before each reset of the chip they
+turn the flash off with a register, and then the guard raises CS first and releases after it. But the guard should not depend on that: CS will go up first and the pads will be released after
+it. The flip-flops of CS and of the release will also get an initial value of 1 in the source; today Yosys gives it, because they are set by the reset.
 
 ### Speeds
 
@@ -290,11 +317,13 @@ The routes are those of this bitstream, and the 2 ns are an estimate. The progra
 Another tool reads the same flash **before** the load, through the design that the card boots:
 
 ```sh
-sudo fpgas-acorn-flash dump quartet-before.bin      # 32 MiB, about a minute
+python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-before.bin      # 32 MiB, about a minute
 ```
 
 It is the tool of fpgas.online (`verify/src/fpgas_online_verify/boards/acorn/spi_flash.py`, commit `6ffb35f`), installed on the Pis. Without `write`
-it refuses every order that is not a read. It needs the card on the PCIe bus as `10ee:7021`, that is, after a Reset and before T0.
+it refuses every order that is not a read. It needs the card on the PCIe bus as `10ee:7021`, that is, after a Reset and before T0. It writes registers
+of whatever is at that address without a look at which card it is, so `card_id.py` looks first and stops if it is another one. It wants the subsystem
+`1e24:021f` too, because other boards have `10ee:7021`.
 
 The other way is openFPGALoader with its own bridge, if the card does not run that design:
 
@@ -312,14 +341,14 @@ one, 2,051,024 bytes at address 0, is `a508e0c421569fcc2501857211bc4e763c7d0df4e
 
 ### Rules for this part, besides those above
 
-7. T0, T1 and T2 with this bitstream first, then T9, T10, T11, T12 in this order. If T9 fails, the others do not count.
+7. T0, T1 and T2 with this bitstream first, then T9, T10, T11, T12 in this order. If T9 fails, the others do not start.
 8. Before and after: `quartet-before.bin` and, after the Reset, a second dump. Their SHA-256 must be equal. **If they are
    not, that is the first thing reported**, to the owners of the card too.
 9. A Reset empties `/home/pi`: the log and the first SHA-256 are copied before it.
 
 ### T9: identity
 
-20 times at each rate, order `9F`; then order `05`.
+Order `05`, at 1 MHz. If WIP or WEL is 1, or nobody answers, T9 ends there as failed, with the pads released. Then 20 times at each rate, order `9F`; then order `05` again.
 **Pass:** `01 02 19` every time; in the status WIP (bit 0) and WEL (bit 1) are 0; the guard is open. Bytes 4 to 8 are recorded.
 **Planted error:** with the pads released the program runs and the identity must not come.
 
@@ -348,11 +377,13 @@ the pads off and on.
 ### The run
 
 ```sh
-sudo fpgas-acorn-flash dump quartet-before.bin && sha256sum quartet-before.bin
-tar -xzf quartet-acorn.tar.gz && cd quartet-acorn
+tar -xzf quartet-acorn.tar.gz
+python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-before.bin && sha256sum quartet-before.bin
+# only if the three have ended well:
+cd quartet-acorn
 sudo python3 fpga/acorn/pi/run.py --bit ../quartet-acorn-flash-d40-s1.bit --flash ../quartet-before.bin T0 T1 T2 T9 T10 T11 T12
-# copy quartet-log/ and the SHA-256, press Reset on the board page, and then
-sudo fpgas-acorn-flash dump quartet-after.bin && sha256sum quartet-after.bin
+# copy quartet-log/ and the SHA-256, press Reset on the board page, unpack the archive again, and then
+python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-after.bin && sha256sum quartet-after.bin
 ```
 
 ### Already checked without the board
@@ -361,7 +392,8 @@ sudo fpgas-acorn-flash dump quartet-after.bin && sha256sum quartet-after.bin
 behind a STARTUPE2 that swallows three clocks and adds 6 ns: the five rates, 600 bytes in one selection, the pads released before and after, six wrong
 orders of which none arrives, and 15 swallowed clocks. The early sample fails there at 15 MHz. Stages `pins` and `mail` of the
 self-test have now run to their end in simulation too, with 326 and 25 checks. `pi/dry.py` runs T9 to T12 on
-the fake Pi, and each of 7 planted faults fails its test.
+the fake Pi, and each of 9 planted faults fails its test. Two of them are a status with WIP or WEL at 1: the flash gets one order `05` and nothing
+else. After every fault of T9 the others do not start.
 
 **Not checked:** whether STARTUPE2 of nextpnr-xilinx works in the real part (the bits are in Project X-Ray, and the netlist ties GTS, GSR
 and PACK to 0 and KEYCLEARB to 1); the routes to the pads, which the timing report leaves out; the real TCK.

@@ -40,26 +40,33 @@ def command(*argv, limit=600):
 
 
 def prove_rule(guard, rule, work):
-    """'proved', 'broken after N clocks', or what the tools said."""
-    aig = Path(work, "rule%d.aig" % rule)
-    status, text = command("yosys", "-q", "-p", "read_verilog -sv %s %s/flash_rules.sv; chparam -set RULE %d flash_rules; "
+    return prove((guard, HERE / "flash_rules.sv"), rule, work)
+
+
+def prove(files, rule, work, bound=None):
+    """'proved', 'broken after N clocks', or what the tools said, of bad_o of the module flash_rules in these files.
+    bound: only look for an error in so many clocks, for 2 s."""
+    aig = Path(work, "rule%s.aig" % rule)
+    choose = "" if rule is None else "chparam -set RULE %d flash_rules; " % rule
+    status, text = command("yosys", "-q", "-p", "read_verilog -sv %s; %s"
                            "hierarchy -check -top flash_rules; proc; flatten; async2sync; opt -nodffe -nosdff; techmap; "
                            "opt -fast -nodffe -nosdff; dffunmap; aigmap; opt_clean; write_aiger -zinit %s"
-                           % (guard, HERE, rule, aig))
+                           % (" ".join(map(str, files)), choose, aig))
     if status:
         raise SystemExit("Yosys: " + text[-600:])
-    _, text = command("yosys-abc", "-c", "read_aiger %s; strash; print_stats; pdr -T 300" % aig)
+    search = "bmc3 -F %d -T 2" % bound if bound else "pdr -T 300"
+    _, text = command("yosys-abc", "-c", "read_aiger %s; strash; print_stats; %s" % (aig, search))
     broken = re.search(r"asserted in frame (\d+)", text)
     if "Property proved" in text:
         return "proved"
     return "broken after %s clocks" % broken[1] if broken else "no answer: " + text.strip()[-300:]
 
 
-def simulate(guard, first=0, last=255):
-    """What guard_tb.sv says of these first bytes. It stops at the first error."""
+def simulate(guard, first=0, last=255, *options):
+    """What guard_tb.sv says of these first bytes. It stops at the first error. options: more for Icarus."""
     with tempfile.TemporaryDirectory() as work:
         out = Path(work, "tb")
-        status, text = command("iverilog", "-g2012", "-o", out, guard, HERE / "guard_tb.sv")
+        status, text = command("iverilog", "-g2012", "-o", out, *options, guard, HERE / "guard_tb.sv")
         if status:
             raise SystemExit("Icarus: " + text[-600:])
         said = command("vvp", "-n", out, "+first=%d" % first, "+last=%d" % last)[1]

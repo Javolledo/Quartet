@@ -19,6 +19,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import run  # noqa: E402 - the path above; it finds the folders of the rest
+import card_id  # noqa: E402
 import fake  # noqa: E402
 import words  # noqa: E402
 
@@ -43,7 +44,7 @@ class Result:
                 if alone:                       # as if T0 to T2 had passed: the card is loaded, unless T0 runs
                     self.pi.chip.loaded = names != ["T0"]
                     digest = run.hashlib.sha256(bitstream.read_bytes()).hexdigest()
-                    (folder / "passed.json").write_text(json.dumps([digest, "dry"]))
+                    (folder / "passed.json").write_text(json.dumps([digest, "dry", True]))
                 self.ok = run.run(rig, names, ARGS, bitstream, folder / "passed.json", "dry")
         self.started = [e["test"] for e in self.log.entries if e["kind"] == "start"]
         self.ends = {e["test"]: e["ok"] for e in self.log.entries if e["kind"] == "end"}
@@ -84,15 +85,47 @@ def faults(bad, tests):
             problems = [] if result.refused and not result.pi.changes else ["it started"]
             check(bad, "%-14s refused before any change: %s" % (name, text), problems)
             continue
-        names = list(run.FIRST) + ([test] if test not in run.FIRST else [])
-        result = Result(list(run.TESTS) if test in run.FIRST else names, faults=[name])
+        names = list(run.FIRST)
+        if test in run.FLASH:                   # T9 before the others
+            names += run.FLASH[:run.FLASH.index(test) + 1]
+        elif test not in run.FIRST:
+            names.append(test)
+        # After T0, T1, T2 and T9 the later tests are asked for too, and must not start.
+        asked = list(run.TESTS) if test in run.FIRST else list(run.FIRST + run.FLASH) if test == "T9" else names
+        result = Result(asked, faults=[name])
         want = {n: n != test for n in names[:names.index(test) + 1]}
         problems = result.wrong()
+        if name in ("card-flash-wel", "card-flash-wip") and result.pi.chip.flash_orders != [0x05]:
+            problems.append("the flash got more orders than one 05: %s" % result.pi.chip.flash_orders)
         if result.ends != want:
             problems += ["results %s, expected %s" % (result.ends, want)] + result.failures[:4]
         check(bad, "%-14s fails %-3s: %s" % (name, test, text), problems)
         first = next((f for f in result.failures if f.startswith(test)), None)
         print("       %s" % (first and first[:150]))
+
+
+def without_t9(bad):
+    """T10, T11 and T12 do not start alone if T9 has not passed."""
+    for name in run.FLASH[1:]:
+        result = Result(list(run.FIRST) + [name])
+        problems = ["it started"] if result.started or result.ok else []
+        check(bad, "%-14s does not start without T9" % name, problems)
+
+
+def other_cards(bad):
+    """card_id.py, on folders like those of Linux."""
+    cases = [("the card", {}, True), ("another device", {"device": 0x7011}, False),
+             ("another maker", {"vendor": 0x8086}, False),
+             ("another board with the same number", {"subsystem_vendor": 0x10EE, "subsystem_device": 7}, False),
+             ("no card", None, False)]
+    for what, other, good in cases:
+        folder = Path(tempfile.mkdtemp(dir=OUT))
+        for name, value in {**card_id.CARD, **other}.items() if other is not None else ():
+            (folder / name).write_text("0x%04x\n" % value)
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = card_id.main([str(folder)])
+        check(bad, "card_id.py    %s %s" % ("goes on with" if good else "stops with", what),
+              [] if status == (0 if good else 1) else ["exit %d" % status])
 
 
 def sweep(bad, stride, tests):
@@ -132,6 +165,9 @@ def main():
         clean(bad)
     if args.only in (None, "faults"):
         faults(bad, args.tests)
+        if not args.tests or set(args.tests) & set(run.FLASH):
+            without_t9(bad)
+            other_cards(bad)
     if args.sweep and args.only in (None, "sweep"):
         sweep(bad, args.sweep, args.tests)
     print("logs: %s" % OUT)
