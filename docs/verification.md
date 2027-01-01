@@ -13,7 +13,7 @@ Three rules guided all of it:
 |---|---|---|---|
 | Attack on the text | Can the specification itself be wrong? | Three AI models that try to break it, before any RTL | Section 2 |
 | Lint | Is the RTL plain and without surprises? | Verilator, Icarus and Yosys, no warning allowed | `verif/lint.sh` |
-| Structure | One clock, one reset, every input synchronised, every output from a flip-flop, every state machine with its own codes? | The netlist of Yosys, and 15 broken copies | `verif/structure.py` |
+| Structure | One clock, one reset, every input synchronised, every output from a flip-flop, every state machine with its own codes? | The netlist of Yosys, and 17 broken copies | `verif/structure.py` |
 | Recovery proof | Is there a state with no way out? | SMT, from any value of the flip-flops | `verif/recovery/recovery.py` |
 | Lockstep | Does the RTL do what the specification says, in every clock? | A second implementation in C++ | `verif/lockstep/run.sh` |
 | eFPGA proof | Do these 39 words do the same as this Verilog? | SAT, for every input | `python -m quartet.fabric x.v --prove --spoil` |
@@ -76,7 +76,7 @@ and pins of that group are the same in both copies in every clock, for ever.
 
 **No state is a trap.** The lockstep starts from reset, so it never visits a value that the chip should not reach. [Another proof](../verif/recovery) starts each block with any value in its flip-flops. Raising the
 select once is enough for the host port to read and write well again, and to stop the threads. Halting a thread removes its old actions, and turning a line unit or an eFPGA off makes it forget what it was doing.
-The same proofs show that the data of a configuration latch never moves while the latch closes. 17 broken copies are all caught.
+The same proofs show that the data of a configuration latch never moves while the latch closes, and the check of the structure that every latch takes its data straight from one of the two registers of that proof. 17 broken copies are all caught.
 
 ## 6. Protocols against devices that somebody else wrote
 
@@ -133,9 +133,9 @@ So that no model confirms its own mistakes, the work crosses from one to another
 | Devices: SPI, JTAG, SWD, CAN, USB, 10BASE-T | GPT-6.3 Astra | Gemini 4 Neon. USB and 10BASE-T only in part |
 | Compiler of the eFPGA | Claude Opus 5.6, GPT-6.3 Astra | A proof for each result |
 | Isolation proof | Claude Opus 5.6 | 22 broken copies, and every assumption shown to be needed |
-| Structure, recovery and netlist proofs | Claude Opus 5.6 | 15, 17 and 200 broken copies |
+| Structure, recovery and netlist proofs | Claude Opus 5.6 | 17, 17 and 200 broken copies |
 | Programs of `examples/` | An author who did not write the device | sigrok, and the review of another model |
-| Layout | Claude Opus 5.6 and Sonnet 5.6 | Precheck of Tiny Tapeout, LVS, netlist simulation |
+| Layout | Claude Opus 5.6 and Sonnet 5.6 | Precheck of Tiny Tapeout, LVS, netlist simulation, and Claude Mythos 5.2, who timed three paths by hand from the extracted wires |
 
 **A newcomer.** Are the documents enough for somebody who was not here? A new session of Gemini 4 Neon, which knew nothing of the chip, got the repository, the name of a protocol (I2S) and no help. In 11 minutes it had
 [the program](../examples/i2s), the function of the eFPGA, a model of the device and the tests, all green. In another 10 a new session of Claude Sonnet 5.6 found six faults in it. Three of them left the sound wrong for good after one disturbance, and no test had looked there.

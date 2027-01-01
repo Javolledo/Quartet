@@ -67,7 +67,7 @@ Lint covers N-06, and `verif/rules.py` the suffixes of N-04, N-05 and N-07. The 
 | C-03 | One reset, `rst_n`. It asserts at once and releases in step with the clock, in a single synchroniser module. | P |
 | C-04 | Every flip-flop has a reset value in its `always_ff`. A value in the declaration is forbidden: it does nothing in silicon. | V, P |
 | C-05 | Reset only drives reset pins. It never enters the logic. | V, P |
-| C-06 | No latches. The only exception is the configuration bit, a library cell kept in `src/tech/`. | V, Y, P |
+| C-06 | No latches. The only exception is the configuration bit, a library cell kept in `src/tech/`. Its gate comes straight from a flip-flop, and its data straight from a register that keeps still while the gate closes. | V, Y, P |
 | C-07 | A state machine has an `enum`, one block for the next state and one for the registers. `default` returns to the reset state. Its register carries `fsm_encoding = "none"`, so that synthesis keeps the codes that were proved. | R, P |
 | C-08 | Every counter returns to a known value from any value it can hold. | F, R |
 | C-09 | Configuration made only of zeros does nothing: no pin driven, no event raised, no thread running. | test |

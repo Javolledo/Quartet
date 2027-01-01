@@ -25,6 +25,7 @@ CELLS = f"""(* blackbox *) module {LATCH} (input D, GATE, RESET_B, output Q); en
    input A_DLY, output [15:0] A_DOUT, input [15:0] A_BM, input A_BIST_CLK, A_BIST_EN, A_BIST_MEN, A_BIST_WEN, A_BIST_REN,
    input [9:0] A_BIST_ADDR, input [15:0] A_BIST_DIN, A_BIST_BM); endmodule
 """
+STILL = ("u_req.req_data_q", "u_regs.cfg_data_q")       # recovery.py proves that they keep still while a latch closes
 FIRST, SECOND, RESET = "u_input_sync.pin_q1", "u_input_sync.pin_q2", "u_reset_sync."
 
 # Rule, file, text, what replaces it
@@ -44,6 +45,8 @@ BROKEN = [
     ("C-04", "seq.sv", "         x_run_q   <= 1'b0;\n", ""),
     ("C-05", "timebase.sv", "assign high_late_o = high_late_q;", "assign high_late_o = rst_n ? high_late_q : '0;"),
     ("C-06", "tech/cfg_word.sv", ".GATE(we_i)", ".GATE(we_i && data_i[0])"),
+    ("C-06", "cluster_regs.sv", ".data_i(wdata_i),", ".data_i(wdata_i ^ err_q),"),
+    ("C-06", "lu_regs.sv", "assign cfg_data_o   = cfg_data_q;", "assign cfg_data_o   = cfg_data_next;"),
     ("C-10", "host_req.sv", '(* fsm_encoding = "none" *)', ""),
     ("C-10", "host_spi.sv", '(* fsm_encoding = "none" *)', ""),
 ]
@@ -146,6 +149,9 @@ def rules(everything, used, recoded):
             count["latches"] += 1
             if chip.driver.get(cell["connections"]["GATE"][0], ("",))[0] not in chip.flops:
                 bad.append(("C-06", f"the gate of {chip.label(name)} does not come straight from a flip-flop"))
+            data = chip.driver.get(cell["connections"]["D"][0], ("",))[0]
+            if data not in chip.flops or not chip.label(data).endswith(STILL):
+                bad.append(("C-06", f"the data of {chip.label(name)} does not come straight from a register that keeps still"))
             if cell["connections"]["RESET_B"] != [reset]:
                 bad.append(("C-03", f"{chip.label(name)} is not reset by the synchroniser"))
         elif "latch" in cell["type"] or cell["type"] == "$sr":
