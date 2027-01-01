@@ -73,6 +73,9 @@ we wrote 52 functions of real and invented protocols and tried them on many stru
 | 16 LUTs without the counter | 46 of 52 | 36,070 µm² |
 | 24 LUTs without the counter | 52 of 52 | 51,220 µm² |
 
+**What it gives** is measured in [`verif/without`](../verif/without): the best program that we could write for seven jobs without it, against the same devices. It doubles the speed of an SPI target, receives 10BASE-T with one line unit and its CRC
+instead of two without it, and in CAN it leaves 93 % of the time of the thread free instead of 34 %. In CAN it gives no more speed, and to send a UART or to receive I2S a line unit that uses it only as wires is faster than our examples.
+
 **No configuration can break it.** The elements form two levels, and a signal crosses at most two LUTs between flip-flops. A loop cannot be written. So one timing analysis covers every
 function that anybody will ever load, and the user needs no timing tools. In an ordinary FPGA both things depend on the design.
 
