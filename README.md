@@ -48,7 +48,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [I2C](examples/i2c) | Controller, with stretching, lost arbitration and a memory driver | Modes of 100 kbit/s, 400 kbit/s and 1 Mbit/s: 99, 395 and 883 with the slowest pull-ups | 1, 0, 0 |
 | [I2C](examples/i2c) | A sensor with 256 registers | 492 kbit/s, or 1.18 Mbit/s with a line unit | 1, 0, 0 or 1, 1, 15 |
 | [USB](examples/usb) | A keyboard, low speed. The chip answers the computer alone | 1.5 Mbit/s | 1, 1, 16 |
-| [USB](examples/usb_full) | A serial port, full speed, 64-byte packets in both directions. Needs no driver | 12 Mbit/s, 824 kB/s to the chip and 854 from it | 3, 2, 15 + 9 |
+| [USB](examples/usb_full) | A serial port, full speed, 64-byte packets in both directions. Needs no driver | 12 Mbit/s, 824 kB/s to the chip and 811 from it | 3, 2, 16 + 9 |
 | [I2S](examples/i2s) | Audio in both directions, as target or controller. 16, 24 or 32 bits | 6.1 MHz (96 kHz in two channels of 32 bits). As controller 32, 44.1 and 48 kHz with no error on average, one clock of jitter | 1, 1, 16 or 14 |
 | [S/PDIF](examples/spdif) | Digital audio on one wire, sender or receiver. The receiver finds the rate and the clock in the signal | 44.1, 48 and 96 kHz | 1, 1, 9 or 16 |
 | [JTAG](examples/jtag) | Controller, chains of several devices | 15 MHz | 1, 1, 7 |
@@ -58,6 +58,7 @@ Each one is a folder with the program, the Verilog of its eFPGA, the driver for 
 | [LIN](examples/lin) | Commander or responder | 20 kbit/s, tried up to 400 as commander and 200 as responder | 1, 0, 0 |
 | [CAN](examples/can) | Controller, standard and extended frames, with arbitration, acknowledge, error counters and bus-off | 21 kbit/s to 1 Mbit/s | 1, 1, 16 |
 | [10BASE-T](examples/eth10) | Ethernet port, with link pulses and CRC | 10 Mbit/s. Short frames without a pause: 90 % of the line received, 69 % sent | 1, 1, 15 |
+| [SpaceWire](examples/spacewire) | One link, full duplex: packets, flow control, time codes, restart after errors. External LVDS drivers | 10 Mbit/s on the wire each way. 381 to 558 kB/s in one direction, 261 in both | 4, 2, 15 + 12 |
 
 The chip has 8 threads and 4 line units. [Six protocols at once](examples/board) use them all.
 
