@@ -1,7 +1,7 @@
 # Real captures against the chip
 
-Wires of [sigrok-dumps](https://github.com/sigrokproject/sigrok-dumps) (public domain, pinned commit and hashes) drive the
-simulated pins; sigrok decoders give the expected result. Differences: [differences.md](differences.md).
+Wires of [sigrok-dumps](https://github.com/sigrokproject/sigrok-dumps) (public domain, pinned commit, hashes) drive the
+simulated pins; sigrok gives the expected result. See [differences.md](differences.md).
 
 ```sh
 docker build -t quartet-sigrok verif/sigrok/
@@ -11,7 +11,9 @@ CAPTURES=all python -B verif/bench/run.py verif/captures
 
 Options: `CAPTURES` (name pieces), `CAPTURE_FRAMES` (300), `CAPTURE_GAPS=keep`, `NEGATIVE=0`. Known differences fail.
 
-CAN: the capture keeps the real receiver's acknowledge; the chip's own goes out on another pin and must match that slot.
+CAN and I2C: our chip must acknowledge where the recorded device did. I2C reads: only the address is compared.
+
+Results of 2027-01-01.
 
 | Protocol | Found | Played | Equal | Different | Skipped |
 |---|--:|--:|--:|--:|---|
@@ -22,6 +24,8 @@ CAN: the capture keeps the real receiver's acknowledge; the chip's own goes out 
 | PS/2 | 2 | 2 | 1 | 1 | |
 | SPI target | 158 | 30 | 21 | 9 | 34 fast, 28 mode, 26 undersampled, 25 select, 15 other |
 | SPI tap (flash, again) | 29 | 2 | 2 | 0 | 10 fast, 12 undersampled, 5 multi-line |
-| I2C | 147 | 0 | | | listener later |
-| USB, 1-Wire | 44 | 0 | | | chip must talk |
+| I2C | 147 | 139 | 117 | 22 | 3 undersampled, 2 too large, 1 analog, 1 no rate, 1 mute |
+| USB, 1-Wire | 44 | 0 | | | left out |
 | Others | 400 | 0 | | | no listener |
+
+USB and 1-Wire are left out: a recorded partner cannot react to packets or pulses other than the ones it answered.

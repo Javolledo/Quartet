@@ -30,9 +30,10 @@ from play import Playback, invert, level
 
 HERE = Path(__file__).resolve().parent
 EXAMPLES = HERE.parents[1] / "examples"
-sys.path += [str(EXAMPLES / name) for name in ("uart", "lin", "can", "ps2", "spi_target", "spi_tap")]
+sys.path += [str(EXAMPLES / name) for name in ("uart", "lin", "can", "ps2", "spi_target", "spi_tap", "i2c")]
 
 import can as can_lib                                                      # noqa: E402
+import i2c as i2c_lib                                                      # noqa: E402
 import lin as lin_lib                                                      # noqa: E402
 import ps2 as ps2_lib                                                      # noqa: E402
 import spi_tap as tap_lib                                                  # noqa: E402
@@ -425,7 +426,140 @@ async def play_tap(dut, case, data):
     return differences, len(expected["transfers"])
 
 
-PLAY = dict(uart=play_uart, lin=play_lin, can=play_can, ps2=play_ps2, spi=play_spi, tap=play_tap)
+def i2c_addresses(transfers):
+    """The addresses that a device of the capture answers, the ones with most written bytes first. Three at most."""
+    seen = {}
+    for one in transfers:
+        if one["ack"]:
+            written, count = seen.get(one["address"], (0, 0))
+            seen[one["address"]] = written + (0 if one["read"] else len(one["bytes"])), count + 1
+    return sorted(seen, key=lambda address: seen[address], reverse=True)[:3]
+
+
+def scl_rises(data):
+    """(sample of each rise of SCL, sample of the fall that ends that high time). Bit 1 of a sample is SCL."""
+    result, previous, rise = [], data["first"], None
+    for sample, levels in data["edges"]:
+        if levels & 2 and not previous & 2:
+            rise = sample
+        elif previous & 2 and not levels & 2 and rise is not None:
+            result.append((rise, sample))
+            rise = None
+        previous = levels
+    if rise is not None:
+        result.append((rise, rise))
+    return result
+
+
+def i2c_slots(data, transfers, address):
+    """(sample of the rise, sample of the fall, transfer, whether the device at `address` pulls SDA low there). None:
+    a bit that the device reads out, which the chip cannot be compared on."""
+    rises = scl_rises(data)
+    starts = [rise for rise, _ in rises]
+    for number, one in enumerate(transfers):
+        end = one["end"] if one["end"] is not None else data["samples"]
+        mine = one["address"] == address
+        for k, (rise, fall) in enumerate(rises[bisect_right(starts, one["at"]):bisect_right(starts, end)]):
+            byte, bit = divmod(k, 9)
+            low = False
+            if mine and bit == 8 and byte == 0:
+                low = bool(one["ack"])
+            elif mine and not one["read"] and bit == 8 and byte <= len(one["bytes"]):
+                low = bool(one["bytes"][byte - 1][1])
+            elif mine and one["read"] and byte > 0 and bit < 8:
+                low = None
+            yield rise, fall, number, low
+
+
+async def i2c_as(dut, data, address):
+    """The chip as the device at `address`, with the other wires of the bus as the capture has them."""
+    transfers = data["expected"]["transfers"]
+    speed = 400_000 if data["scl_hz"] <= 410_000 else 1_000_000     # above 400,000 the target takes the line unit
+    async with Chip(dut, {"uio0": 0, "uio1": 1}) as chip:
+        clean(chip)
+        wires = Playback(chip, data, ["uio0", "uio1"], open_drain=True, gap_ns=100_000)
+        wires.idle()
+        board = Board()
+        # Registers of ones: the chip releases SDA when the recorded device is read, and does not disturb the bus
+        i2c_lib.add(board, role="target", pins=("uio0", "uio1"), address=address, speed=speed, registers=b"\xff" * 256)
+        await chip.load(board)
+        sensor = await chip.host(lambda link: i2c_lib.I2cSensor(link))
+        await delay(20_000)
+        # What the chip itself pulls, apart from the wire: driver 4 + n of a wire is pin uio n of the chip
+        drives = {name: [] for name in ("uio0", "uio1")}
+        for n, name in enumerate(drives):
+            chip.spawn(record(chip.bus.pin[chip.routes[name]].dev[4 + n].en, drives[name]))
+
+        def registers():
+            words = [peek(chip, i2c_lib.REGISTERS + i) for i in range(128)] if MODEL else None
+            return words and [byte for word in words for byte in (word >> 8 & 0xFF, word & 0xFF)]
+
+        # The registers after each write to this address, as the bytes of sigrok leave them
+        model, count, states = [0xFF] * 256, 0, []
+        for one in transfers:
+            if one["address"] == address and not one["read"] and one["bytes"]:
+                pointer = one["bytes"][0][0]
+                for value, _ in one["bytes"][1:]:
+                    model[pointer], pointer, count = value, (pointer + 1) % 256, count + 1
+                if one["end"] is not None:
+                    states.append((one["end"], list(model)))
+        first_wrong = []
+
+        async def check():
+            for end, state in states:
+                target = wires.when(end) + 3_000_000
+                await Timer(max(round(target - get_sim_time("ps")), 1), "ps")
+                got = registers()
+                if got is not None and got != state and not first_wrong:
+                    wrong = {hex(r): (got[r], state[r]) for r in range(256) if got[r] != state[r]}
+                    first_wrong.append(f"0x{address:02X}: registers after the write that ends at {end / data['rate']:.6f} s:"
+                                       f" {{register: (chip, sigrok)}} {dict(list(wrong.items())[:4])}")
+        player = chip.spawn(wires.run())
+        await delay(1)
+        checker = chip.spawn(check())
+        await player
+        await delay(100_000)
+        await checker
+        differences = list(first_wrong)
+
+        def pulled(changes, stamps, sample):
+            i = bisect_right(stamps, wires.when(sample)) - 1
+            return i >= 0 and changes[i][1] == "1"
+
+        stamps = {name: [t for t, _ in changes] for name, changes in drives.items()}
+        wrong = {}
+        for rise, fall, number, low in i2c_slots(data, transfers, address):
+            if low is None:
+                continue
+            got = [pulled(drives["uio0"], stamps["uio0"], sample) for sample in (rise, fall)]
+            if got != [low, low]:
+                one = transfers[number]
+                kind = ("the chip does not acknowledge" if low else
+                        "the chip pulls SDA where the recorded device did not acknowledge" if one["address"] == address
+                        else "the chip pulls SDA in a transfer to another address")
+                wrong.setdefault(kind, []).append((rise / data["rate"], one["address"]))
+        for kind, places in wrong.items():
+            differences.append(f"0x{address:02X}: {kind}: {len(places)} clocks, first at {places[0][0]:.6f} s "
+                               f"(address 0x{places[0][1]:02X})")
+        if any(value == "1" for _, value in drives["uio1"]):
+            differences.append(f"0x{address:02X}: the chip pulls SCL")
+        if not transfers or transfers[-1]["end"] is not None:
+            final = await chip.host(lambda link: list(sensor.read(0, 256)))
+            differences += compare(f"0x{address:02X}: registers at the end", final, model, [])
+            differences += compare(f"0x{address:02X}: bytes counted", [await chip.host(lambda link: sensor.written())],
+                                   [count & 0xFFFF], [])
+        differences += await errors(chip)
+    return differences
+
+
+async def play_i2c(dut, case, data):
+    differences = []
+    for address in i2c_addresses(data["expected"]["transfers"]):
+        differences += await i2c_as(dut, data, address)
+    return differences, len(data["expected"]["transfers"])
+
+
+PLAY = dict(uart=play_uart, lin=play_lin, can=play_can, ps2=play_ps2, spi=play_spi, tap=play_tap, i2c=play_i2c)
 
 
 def chosen():
@@ -435,7 +569,7 @@ def chosen():
         data = fetch.prepared(case)
         if data is None:
             missing.append(case.name)
-        elif data["edges"]:
+        elif data["edges"] and (case.protocol != "i2c" or i2c_addresses(data["expected"]["transfers"])):
             result.append(case)
     if missing:
         raise SystemExit(f"{len(missing)} cases are not prepared, first {missing[0]}: run verif/captures/fetch.py")
@@ -496,6 +630,13 @@ def broken(case, data):
         at = expected["at"][middle(expected["at"])]
         falls = [s for (s, v), (_, u) in zip(data["edges"][1:], data["edges"]) if u & 2 and not v & 2 and s > at]
         return invert(data, 0, falls[3] - (falls[3] - falls[2]) / 2, falls[3] + (falls[4] - falls[3]) / 2)
+    if case.protocol == "i2c":                                          # a bit of the first register that is written
+        transfers = expected["transfers"]
+        address = i2c_addresses(transfers)[0]
+        one = next(t for t in transfers if t["address"] == address and not t["read"] and len(t["bytes"]) > 1)
+        rises = [pair for pair in scl_rises(data) if pair[0] > one["at"]]
+        k = 9 * 2 + 3                                                   # address, register number, then the value
+        return invert(data, 0, rises[k - 1][1] + 1, rises[k][1] + 1)   # SDA changes only while SCL is low
     order = list(case.channels)
     sck = order.index("sck")
     if case.protocol == "tap":                                          # a bit of the flash, in the longest select
@@ -530,7 +671,8 @@ if os.getenv("NEGATIVE", "1") != "0":
                     can="can/microchip_mcp2515dm-bm/mcp2515dm-bm-125kbits_msg_222_5bytes",
                     ps2="ps2/keyboard/ps2_keyboard_asdfgh_no_inhibit",
                     spi="spi/adf4351/set-4000mhz",
-                    tap="spi/spiflash/adesto_at45db161e/adesto_at45db161e_basic:tap")
+                    tap="spi/spiflash/adesto_at45db161e/adesto_at45db161e_basic:tap",
+                    i2c="i2c/potentiometer/analog_devices_ad5258/ad5258_read_32_write_63_read_63")
     picked = {c.name for c in chosen()}
     for protocol, name in CONTROLS.items():
         if name in picked:

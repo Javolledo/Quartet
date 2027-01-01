@@ -36,7 +36,9 @@ SUBSET = ("hello_world_8n1_115200", "hello_world_7e1_115200", "uart/errors/glitc
           "msg_222_5bytes", "extmsg_11223344_7bytes", "asdfgh_no_inhibit", "cpol0_cpha0_trigger_cs_falling_ok",
           "cpol1_cpha1_trigger_cs_falling_ok", "spi/adxl345/adxl345_registers",
           "spi/adf4351/set-4000mhz", "spi/max7219/max7219_4x",
-          "at45db161e_basic:tap", "at25sf041:tap")
+          "at45db161e_basic:tap", "at25sf041:tap",
+          "ad5258_read_32_write_63_read_63", "24aa025uid_seqrndread8_pagewrite8", "wii_nunchuk_init_reg_3xdata",
+          "24aa025uid_bytewrite128_6ms_delay", "usb_led_eeprom_and_sensor_snippet")
 
 
 def select(wanted):
@@ -119,6 +121,8 @@ def frame_counter(case, names, rate):
     if case.protocol in ("spi", "tap"):
         cs = 1 << names.index(case.channels["cs"])
         return lambda at, old, new: bool(old & cs and not new & cs)
+    if case.protocol == "i2c":                              # a START: SDA falls while SCL stays high
+        return lambda at, old, new: bool(old & 1 and not new & 1 and old & 2 and new & 2)
     if case.protocol == "can":
         since = [None]                                      # when the line last went up
         gap = 8 * rate / case.settings["rate"]              # inside a frame it is never recessive that long
@@ -135,6 +139,7 @@ def frame_counter(case, names, rate):
 def read(case, path):
     """(rate, samples as one byte each, first levels, [(sample, levels)]) of the wires of the case, cut."""
     capture = Capture(path)
+    capture.rate = case.settings.get("samplerate", capture.rate)
     names = list(case.channels.values())
     starts = frame_counter(case, names, capture.rate)
     data, edges, frames = bytearray(), [], 0
@@ -275,7 +280,34 @@ def expect_spi(case, run, rate):
     return result
 
 
-EXPECT = dict(uart=expect_uart, can=expect_can, ps2=expect_ps2, lin=expect_lin, spi=expect_spi, tap=expect_spi)
+def expect_i2c(case, run, rate):
+    names = list(case.channels)
+    rows = run(f"i2c:sda={names.index('sda')}:scl={names.index('scl')}",
+               "i2c=start:repeat-start:stop:ack:nack:address-read:address-write:data-read:data-write")
+    transfers, one = [], None                               # a transfer goes from a START to the next START or STOP
+    for start, _, text in rows:
+        if text.startswith("Start"):
+            if one:
+                one["end"] = start
+            one = dict(at=start, end=None, address=None, read=False, ack=None, bytes=[])
+            transfers.append(one)
+        elif one is None:
+            continue
+        elif text == "Stop":
+            one["end"], one = start, None
+        elif text.startswith("Address"):
+            one["address"], one["read"] = int(text.split()[-1], 16), " read" in text
+        elif text.startswith("Data"):
+            one["bytes"].append([int(text.split()[-1], 16), None])
+        elif text in ("ACK", "NACK"):
+            if one["bytes"]:
+                one["bytes"][-1][1] = text == "ACK"
+            else:
+                one["ack"] = text == "ACK"
+    return dict(transfers=transfers)
+
+
+EXPECT = dict(uart=expect_uart, can=expect_can, ps2=expect_ps2, lin=expect_lin, spi=expect_spi, tap=expect_spi, i2c=expect_i2c)
 
 
 def prepare(case, digests):
@@ -291,6 +323,11 @@ def prepare(case, digests):
     finally:
         binary.unlink()
     result = dict(rate=rate, samples=len(data), cut=cut, first=first, edges=edges, expected=expected)
+    if case.protocol == "i2c":                              # the speed that a user would set, from the faster periods
+        scl = 1 << list(case.channels).index("scl")
+        rises = [at for (at, new), (_, old) in zip(edges[1:], edges) if new & scl and not old & scl]
+        periods = sorted(b - a for a, b in zip(rises, rises[1:]))
+        result["scl_hz"] = round(rate / periods[len(periods) // 10]) if periods else 0
     (CASES / (name + ".json")).write_text(json.dumps(result, separators=(",", ":")))
     return result
 

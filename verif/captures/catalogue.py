@@ -158,6 +158,28 @@ def _spi(path):
     raise ValueError(f"no rule for {path}")
 
 
+# (SDA, SCL) of the captures that do not call them so. Where no README says which probe is which, the clock is the one
+# that moves most
+I2C_PROBES = {"edid/samsung": ("sda", "scl"), "attiny13_i2c": ("PB1/SDA", "PB2/SCL"), "atsha204a_snippet": ("D0", "D1"),
+              "microsoft-wireless": ("1", "0"), "gigabyte_6vle": ("3", "0"), "hdcp/": ("D1", "D0"),
+              "ltc2607": ("1", "0"), "melexis_mlx90614": ("7", "5"), "ds1307_500khz": ("DATA", "CLK")}
+
+
+def _i2c(path):
+    if "no_samplerate" in path:
+        return "no sample rate in the file"
+    if "scl_sda_analog" in path:
+        return "analog samples, not a logic capture"
+    if "ds1307_200khz" in path or "glasgow-firmware-flash" in path:
+        return FEW
+    if "trekstor_ebr30_a_i2c_120s" in path or "melexis_mlx90614_3600s" in path:
+        return "over the size limit of the reader"
+    sda, scl = next((pair for word, pair in I2C_PROBES.items() if word in path), ("SDA", "SCL"))
+    # ltc2607 says 1 Hz in its file, and 500 kHz in its README
+    settings = dict(samplerate=500_000) if "ltc2607" in path else {}
+    return [Case(path[:-3], path, "i2c", {"sda": sda, "scl": scl}, settings)]
+
+
 def classify(path):
     """(protocol of the table, cases or the reason to skip)"""
     top = path.split("/")[0]
@@ -181,7 +203,7 @@ def classify(path):
     if top == "spi":
         return "SPI target", _spi(path)
     if top == "i2c":
-        return "I2C", "listening comes later"
+        return "I2C", _i2c(path)
     if top == "onewire":
         return "1-Wire", "the chip is the controller, it does not listen"
     if top == "usb":
