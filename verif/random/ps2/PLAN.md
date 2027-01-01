@@ -60,3 +60,44 @@ Where they do not agree both limits are written. "Device" is the keyboard.
 | K15 | both | Both ends start in the same moment: the host lowers the clock in the microseconds around the start bit | `collision` −5 to +5 us around the first edge |
 
 Crosses: `inhibit_at` × `kbd_rate`. `cut_after` × `next`. `collision_at` × `phase`. `command` × `host_error`. `inhibited_at` × half of the clock × `phase`.
+
+## Where it is checked today
+
+Filled in after the rows were committed, from `examples/ps2/protocol.py` and its checker in `verif/devices/ps2`. "Rule" is a rule of the checker.
+
+| N | Before the random sessions | Gap |
+|---|---|---|
+| P1 | Rules PS2-START, -PARITY, -STOP. `host_full_ring` has 70 codes | Not all bytes |
+| P2 | The pin matrix (mode open drain). No rule looks at it: "who holds a wire" is not seen | |
+| P3 | `host_limits`, `fastest`. Rules PS2-CLK-LO, -HI | |
+| P4 | Rules PS2-SETUP, -HOLD. `host_limits` | |
+| P5 | Rule PS2-REPLY | The answer near 20 ms, for the host |
+| P6 | `neighbours`, one phase | The phases |
+| H1 | `host_of_a_keyboard`, `host_full_ring` | |
+| H2, H3 | `host_bad_neighbour`, one of each, alone | Inside a row of good ones |
+| H4 | **No test** of a keyboard that stops. `host_bad_neighbour` holds the clock low in one place | Each bit |
+| H5, H6 | The driver has no call to inhibit. The program does it with a full ring, in a broken frame and before a command. The README does not say that there is no call | |
+| H7 | Rule PS2-INHIBIT, `wrong_constant` | Sending in the middle of a frame that arrives |
+| H8 | Rule PS2-STABLE | |
+| H9 | `host_bad_neighbour` | |
+| H10 | `host_bad_neighbour`: no keyboard | A keyboard that starts late, or stops in the middle of our byte |
+| H11 | **No test** | |
+| H12 | `led_retry`, second byte | First byte |
+| H13 | ED, F4, FF, EE | F2 with its three bytes |
+| H14 | Raw bytes: the README gives codes, not keys | |
+| H15 | Only with a full ring | |
+| H16 | `host_full_ring`, `host_sends_with_a_full_ring`: nothing is lost, the keyboard keeps its codes | |
+| K1 | Rule PS2-GAP | |
+| K2 | `keyboard_bad_neighbour`, one place, with 500 us | Each bit, each half of the clock, shorter ones |
+| K3 | **No test** | |
+| K4 | `keyboard_limits` with 61 us before a command | |
+| K5 | Rules PS2-CLK-HI, PS2-REPLY. `keyboard_commands` | A request in the middle of its own frame |
+| K6 | `be_the_keyboard`, `keyboard_commands` | |
+| K7, K8 | `keyboard_bad_neighbour` | |
+| K9 | **No test** | |
+| K10 | `keyboard_output_buffer` | |
+| K11 | `keyboard_commands`, `resend_after_resend`. AA after FF is left to the user, and the README says so | |
+| K12 | `type` waits for room in a buffer of 64, so nothing overflows | The README does not say that 00 or FF never comes |
+| K13 | Parts | |
+| K14 | Rules PS2-CLK-LO, -HI | |
+| K15 | **No test** | |

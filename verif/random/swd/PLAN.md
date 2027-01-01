@@ -38,3 +38,40 @@ The paragraph is the one of that issue. The chip is the host (the debugger).
 | S31 | this chip | A transfer after any result of the one before is right | `pair` result before (OK, WAIT, FAULT, none, parity, bad ACK) × request after |
 
 Crosses: `ack` × R/W × AP/DP × `next`. `turnaround` × `ack` × R/W. `rate` × `delay of the target`. `phase` × `rate` × R/W.
+
+## Where it is checked today
+
+Filled in after the rows were committed, from `examples/swd/protocol.py` and its checker in `verif/devices/swd`. "Rule" is a rule of the checker.
+
+| N | Before the random sessions | Gap |
+|---|---|---|
+| S1 | Rules HEADER, REQUEST in most tests | 9 of the 16 requests are never sent |
+| S2 | Rule REQUEST, `test_negative_control` | |
+| S3 | Rule TURN. Turnaround 1 in most tests, 3 in `test_cut_call` | 2 and 4, and a turnaround above 1 with each answer |
+| S4 | `test_cut_call` | |
+| S5, S6 | `test_complete_use` | |
+| S7 | Rule DATA, fixed values | Random data |
+| S8 | `test_bad_neighbour`, DP only. The driver tells it in `parity_ok`, and the user repeats | AP |
+| S9 | **No test.** The driver has `bad_parity` for it | |
+| S10 | `test_complete_use` (two WAITs on a DP read), `test_connect_wait`. `transfer` tells it, and the user repeats | WAIT on a write, and on the AP |
+| S11 | `connect` writes ABORT | `DAPABORT` |
+| S12 | Rule ACK, which is about the target | |
+| S13 | `test_complete_use`, one DP read | Writes, AP |
+| S14 | No test of a target that is silent. `test_bad_neighbour` has ACK 7, without the checker | |
+| S15 | ACK 7 only | 0, 3, 5, 6 |
+| S16 | `connect` after ACK 7 | |
+| S17 | `test_cut_call`: WAIT on a read. `test_connect_wait` | FAULT. Writes with data |
+| S18 | `test_complete_use`, one read and RDBUFF | |
+| S19 | 8 idle clocks after each transfer, always | |
+| S20 | Rule STOP | |
+| S21 | Rules RESET, IDLE. At the start and in `test_connect_wait` | |
+| S22 | Rule SWITCH. Start in JTAG and in SWD | |
+| S23 | **Not supported, and the README does not say it: finding** | |
+| S24 | **Not supported (dormant state), and the README does not say it: finding** | |
+| S25 | **Not supported (several targets, TARGETSEL), and the README does not say it: finding** | |
+| S26 | Between two calls the clock always stops | |
+| S27 | **No test** | |
+| S28 | `_enables` and rule TURN. `test_restart` | |
+| S29 | **No test** | |
+| S30 | `test_chip_neighbours`, one phase | The phases |
+| S31 | A few pairs | |

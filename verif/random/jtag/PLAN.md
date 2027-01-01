@@ -36,3 +36,34 @@ The rows were written from public texts, before reading the program, the driver,
 | J24 | this chip | A transfer leaves nothing for the next one: lengths and kinds in any order | `pair` kind before × kind after (reset, IR, DR, zero scan, idle, TRST) |
 
 Crosses: `dr_len` × `pause_at`. `dr_len` × `rate`. `chain` × `dr_len`. `phase` × `rate` × `dr_len` mod 16.
+
+## Where it is checked today
+
+Filled in after the rows were committed, from `examples/jtag/protocol.py` and its checker in `verif/devices/jtag`. "Rule" is a rule of the checker.
+
+| N | Before the random sessions | Gap |
+|---|---|---|
+| J1 | All tests, through the model of the TAP | Nobody counts states and arcs. The driver never goes to Pause or Exit2 |
+| J2 | `test_restart`, from the states where a cut left it | Not each state |
+| J3 | **Not supported, and the README does not say it: finding** | The only reset of the driver is five ones |
+| J4 | `test_complete_use`, with IDCODE | No device without IDCODE |
+| J5 | Rules TMS-S, TMS-H, TDI-S, TDI-H in all tests. `test_limits`, `test_settings` | |
+| J6 | `test_limits` with 14 ns, `test_settings` | Delays near 0. Few lengths at the highest rate |
+| J7 | Rule TDO-Z, which is about the device | The pull is always up |
+| J8 | `test_cut_call`, between two lists | |
+| J9 | `test_complete_use` with 4 and 9 bits | |
+| J10 | `scan_ir`, `test_bad_neighbour` | |
+| J11 | Lengths 1, 5, 8, 10, 12, 20, 32, 33, 64, 90 and 300 | No length next to a limit of a word, such as 15 to 18, or 1,969 |
+| J12 | `test_complete_use`, `test_cut_call` | Random data |
+| J13 | **Not supported by `scan`, and the README does not say it: finding.** With `tms` a user can go to Pause and come back, but `scan` always starts from Run-Test/Idle | |
+| J14 | By the data that come back | The list `Checker.scans` is not compared |
+| J15 | **No test.** The code is there: `scan(0, 0)` | |
+| J16 | `test_complete_use`, `test_cut_call` | |
+| J17 | `test_complete_use`, chains of 1 and 2 | 3 devices or more |
+| J18 | No test of `tms(0, n)` | |
+| J19 | The driver always passes Run-Test/Idle. Nothing in the standard forbids that | |
+| J20 | No test | 35 bits |
+| J21 | Rules PERIOD, LOW, HIGH. `test_limits`, `test_settings` | |
+| J22 | `test_bad_neighbour`, line high | Line low, and a chain that breaks while it works |
+| J23 | `test_chip_neighbours`, one phase | The phases |
+| J24 | A few pairs | |

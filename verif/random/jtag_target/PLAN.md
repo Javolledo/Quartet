@@ -33,3 +33,35 @@ Here the chip is the device and the outside is the controller. So TCK comes from
 | T24 | TAP 6.1 | Power-up: the TAP starts in Test-Logic-Reset, or arrives there with five ones, when the program starts with TCK already running | `start` TCK still, TCK running |
 
 Crosses: `reg_len` × `dr_len`. `reg_len` × `pause_at`. `rate` × `phase`. `abort` × `reg_len`.
+
+## Where it is checked today
+
+Filled in after the rows were committed, from `examples/jtag_target/protocol.py` and `mutants.py`. Here the tests of the example were random already.
+
+| N | Before the random sessions | Gap |
+|---|---|---|
+| T1 | `test_walk`, random steps against a TAP in software | Nobody counts the arcs |
+| T2 | `test_walk`, `test_too_fast`, `test_restart` | Not counted for each state |
+| T3 | `test_trst`, in each of the 16 states | At one rate and one thread |
+| T4 | `test_complete_use`, `test_trst`, `test_restart` | |
+| T5 | Rule TDO with 67 ns in `test_chain`. In the walks TDO is read 1 ns before the rising edge only | |
+| T6 | `Link.clock` looks at the driver in each clock | |
+| T7 | `test_walk` | |
+| T8 | `test_walk` | |
+| T9 | `test_walk`, `test_chain` | |
+| T10 | `test_new_values`, `test_walk` with an odd seed | |
+| T11 | `test_walk` | Not counted |
+| T12 | `test_walk`, `test_chain` | |
+| T13 | `test_walk`, `test_new_values` | |
+| T14 | `test_stopped_clock`, 16 states, low and high | TMS and TDI do not move while TCK stands still |
+| T15 | `test_inputs` | |
+| T16 | `test_rates` | 50 % and others by chance |
+| T17 | `test_walk` | |
+| T18 | `test_walk`, `test_new_values` | |
+| T19 | `test_chain`, in the middle of 3 | First and last place |
+| T20 | `same_as_soft` counts the updates. `read` gives the last one, and the README says so | |
+| T21 | `test_new_values`, `test_torn`, `busy_host` | |
+| T22 | The load starts at one phase, and then a random delay of up to 100 ns | |
+| T23 | `test_mailbox` | |
+| T24 | No test of TCK that runs during the start of the thread. The README says that it needs a reset after `RUN` | |
+| | Boundary scan (EXTEST, SAMPLE, PRELOAD): not supported, the README says it | |
