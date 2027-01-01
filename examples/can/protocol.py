@@ -18,6 +18,7 @@ RTL = os.environ.get("CHIP", "model") != "model"
 BUS = "uio0"
 ERR, ERR2 = isa.sys_address("ERR"), isa.sys_address("ERR2")
 MODEL_ONLY = dict(skip=RTL)
+RATES = 1_000_000, 800_000, 500_000           # at 1 Mbit/s the program has 15 instructions for a bit, and then 18 and 30
 
 
 def same(mine, other):
@@ -93,6 +94,13 @@ class Rig:
         got = await self.taken()
         assert len(got) == len(frames) and all(map(same, got, frames)), f"{got}\nexpected {frames}\n{await self.host('status')}"
 
+    async def idle(self, bits=11):
+        """Until the bus was recessive for so many bits."""
+        wire, count = self.chip.wire(self.pins[0]), 0
+        while count < 4 * bits:
+            await delay(self.bit / 4)
+            count = count + 1 if wire.read() else 0
+
     async def healthy(self):
         """No error flag of the chip, and none of the errors that would mean that the program was late."""
         errors = await self.chip.read(0, ERR), await self.chip.read(0, ERR2)
@@ -104,7 +112,8 @@ SAMPLES = (Frame(0x123, b"hello"), Frame(0x000, bytes(8)), Frame(0x7FF), Frame(0
            Frame(0x2A5, remote=True, dlc=4), Frame(0x1555AAAA, extended=True, remote=True, dlc=8))
 
 
-FEW = (SAMPLES[0], SAMPLES[5])          # one of each kind, for the slow simulation
+STUFFED = Frame(0x138, b"\x01")          # its CRC ends in 011111, so a stuff bit comes after it
+FEW = (SAMPLES[0], SAMPLES[5], STUFFED)         # one of each kind, for the slow simulation
 
 
 async def talk(dut, frames, **settings):
@@ -131,7 +140,7 @@ async def talk(dut, frames, **settings):
 
 @cocotb.test()
 async def both_directions(dut):
-    await talk(dut, FEW if RTL else SAMPLES, rate=1_000_000)
+    await talk(dut, FEW if RTL else SAMPLES + (STUFFED,), rate=1_000_000)
     board = Board()
     can.add(board)
     words = len(board._threads[0, 0]["words"])
@@ -142,6 +151,112 @@ async def both_directions(dut):
 async def half_rate(dut):
     """500 kbit/s, on another thread and with the two pins of a transceiver."""
     await talk(dut, FEW if RTL else SAMPLES, rate=500_000, thread=2, pins=("ui3", "uio5"))
+
+
+# Every end of a field. A stuff bit right after it comes when the program is changing something for the next field, and random frames
+# almost never have it. So these tests look for a frame for each case.
+
+def field_ends(frame):
+    """Number of raw bits from the start bit to the end of each field, and of each word of the program, without the CRC."""
+    ends = (12, 13, 14, 16, 30, 32, 33, 34, 35, 39) if frame.extended else (12, 13, 14, 15, 19)
+    return ends + tuple(ends[-1] + 8 * (i + 1) for i in range(len(frame.data)))
+
+
+def unstuff(wire):
+    """The raw bits up to the end of the CRC, and for each one whether a stuff bit follows it. `wire` has 10 bits after the CRC."""
+    raw, stuffed, last, run = [], [], None, 0
+    for bit in wire[:-10]:
+        if run == 5:
+            stuffed[-1], last, run = True, bit, 1
+            continue
+        raw.append(bit)
+        stuffed.append(False)
+        last, run = bit, run + 1 if bit == last else 1
+    return raw, stuffed
+
+
+def candidates(extended, seed):
+    """Frames without end, with long runs of equal bits in every field."""
+    rng = random.Random(seed)
+
+    def piece(bits):
+        """Two runs of equal bits, or anything."""
+        ones, level = (1 << rng.randrange(bits + 1)) - 1, rng.getrandbits(1)
+        return rng.choice((rng.getrandbits(bits), ones ^ level * ((1 << bits) - 1)))
+    while True:
+        ident = piece(11) << 18 | piece(18) if extended else piece(11)
+        remote = rng.random() < .15
+        size = rng.choice((0, 1, 1, 1, 2, 3, 8))
+        yield Frame(ident, b"" if remote else bytes(piece(8) for _ in range(size)), extended=extended, remote=remote, dlc=size)
+
+
+def crc_endings(extended):
+    """{(last six bits of the CRC, a stuff bit follows): frame}, all 70 that exist. A stuff bit follows five equal bits, and the first
+    of them can be a stuff bit too. So six ends have both forms."""
+    found = {}
+    for frame in candidates(extended, 1):
+        raw, stuffed = unstuff(device.encode(frame)[0])
+        found.setdefault((tuple(raw[-6:]), stuffed[-1]), frame)
+        if len(found) == 70:
+            return found
+
+
+def field_endings(extended, tries=6000):
+    """{(field, level of its last bit, equal bits at its end, a stuff bit follows): frame}"""
+    found = {}
+    for frame, _ in zip(candidates(extended, 2), range(tries)):
+        wire = device.encode(frame)[0]
+        raw, stuffed = unstuff(wire)
+        for end in field_ends(frame):
+            run = 1
+            while run < 6 and run < end and raw[end - run - 1] == raw[end - 1]:
+                run += 1
+            found.setdefault((end, raw[end - 1], run, stuffed[end - 1]), frame)
+    return found
+
+
+CLOCKS = (0, 0), (6250, -100), (-6250, 100)     # ppm of the node and of the chip
+
+
+async def both_ways(dut, frames, rate, phase):
+    """Each frame received, with the start at another place inside the clock and the bit of the chip, and sent."""
+    node_ppm, chip_ppm = CLOCKS[phase % 3]
+    async with Rig(dut, rate=rate, node_ppm=(node_ppm,), chip_ppm=chip_ppm) as rig:
+        node = rig.nodes[0]
+        for first in range(0, len(frames), 12):
+            group = frames[first:first + 12]
+            for i, frame in enumerate(group):
+                await delay(rig.bit * ((phase + 7 * i) % 60) / 60 + phase / 3)
+                assert await node.attempt(frame) == "sent", (frame, node.errors, await rig.host("status"))
+            await delay(4 * rig.bit)
+            await rig.expect(*group)
+            for frame in group:
+                listen = rig.chip.spawn(node.attempt())
+                await rig.give(frame)
+                await rig.sent()
+                assert await listen == "received" and node.received[-1] == frame, (frame, node.errors)
+        rig.chip.report.clean()
+        status = await rig.host("status")
+        assert status[:4] == ("active", 0, 0, 0), status
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=RATES, extended=(False, True), phase=range(0, 60, 10))
+async def crc_ends(dut, rate, extended, phase):
+    """Every end of the CRC, its last six bits, with and without a stuff bit after it."""
+    found = crc_endings(extended)
+    await both_ways(dut, list(found.values()), rate, phase)
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=RATES, extended=(False, True), phase=(3, 23, 43))
+async def field_ends_stuffed(dut, rate, extended, phase):
+    """Every end of every field that can have a stuff bit right after it, and the same with four equal bits."""
+    found = field_endings(extended)
+    frames = list(dict.fromkeys(frame for key, frame in found.items() if key[3] or key[2] == 4))
+    assert len({key[:2] for key in found if key[3]}) == (30 if extended else 23), len(found)
+    await both_ways(dut, frames, rate, phase)
 
 
 BUSY = Frame(1, bytes(8))               # long enough to give the chip its next frame meanwhile
@@ -186,6 +301,38 @@ async def arbitration(dut):
             await rig.expect(BUSY, theirs)
         rig.chip.report.clean()
         assert (await rig.host("status"))[:4] == ("active", 0, 0, 0)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=RATES, extended=(False, True), run=range(4))
+async def arbitration_bits(dut, rate, extended, run):
+    """The chip loses in each bit of the arbitration, and wins in it. The bits before are four zeros or ones, so a stuff bit follows at
+    once in one frame or in the other, or the two frames have any bits there."""
+    rng, width = random.Random(run), 29 if extended else 11
+    async with Rig(dut, rate=rate) as rig:
+        node = rig.nodes[0]
+        for at in range(width + 1):                             # the last one is the RTR bit
+            ident = rng.getrandbits(width)
+            if run < 2:
+                above = 15 << width - at & (1 << width) - 1     # the four bits before it
+                ident = ident & ~above | above * run
+            mask = 1 << width >> at + 1                         # 0 for the RTR bit
+            lower = ident & ~mask & ~(mask - 1 if mask else 0) | rng.getrandbits(width) & (mask - 1 if mask else 0)
+            high = Frame(ident | mask, b"" if not mask else b"ab", extended, remote=not mask)
+            low = Frame(lower, b"cd", extended)
+            await contend(rig, high)                            # the chip loses, and then sends its frame
+            assert await node.attempt(low) == "sent", (at, node.errors)
+            assert await node.attempt() == "received" and node.received[-1] == high, (at, node.errors)
+            await rig.sent()
+            await rig.expect(BUSY, low)
+            await contend(rig, low)                             # the chip wins
+            assert await node.attempt(high) == "received" and node.received[-1] == low, (at, node.errors)
+            await rig.sent()
+            await rig.expect(BUSY)
+        rig.chip.report.clean()
+        status = await rig.host("status")
+        assert status[:4] == ("active", 0, 0, 0), status
         await rig.healthy()
 
 
@@ -306,6 +453,7 @@ async def nobody_listens(dut):
         assert status[:3] == ("passive", 128, 0) and status.last_error == "acknowledge", status
         only(rig, "ACK")
         assert await rig.host("waiting")
+        await rig.idle()                                        # a node that joins inside a frame would raise an error flag
         listen = rig.chip.spawn(rig.nodes[0].receive())
         await rig.sent()
         assert rig.nodes[0].received == [SAMPLES[0]], rig.nodes[0].received
@@ -349,6 +497,272 @@ async def disturbed(dut):
             assert rig.nodes[0].received[-1] == frame
             rig.chip.report.violations.clear()
         await delay(20 * rig.bit)
+        await rig.healthy()
+
+
+async def play(rig, levels):
+    """One node that sends these levels and looks at nothing. Returns what the wire had in each bit, in its sample point."""
+    clock, seen = rig.nodes[0].clock, []
+    for i, level in enumerate(levels):
+        seen.append(await clock.bit(level, sof=i == 0))
+    clock.bus.release()
+    return seen
+
+
+def flipped(wire, at):
+    return wire[:at] + [1 - wire[at]]
+
+
+def stuff_bits(wire):
+    """Positions of the stuff bits."""
+    found, last, run = [], None, 0
+    for i, bit in enumerate(wire[:-10]):
+        if run == 5:
+            found.append(i)
+            last, run = bit, 1
+        else:
+            last, run = bit, run + 1 if bit == last else 1
+    return found
+
+
+async def counters(rig, transmit=0, receive=0):
+    """Sets the error counters. The program reads them when it changes them."""
+    await rig.chip.write(0, isa.data_address(rig.thread) + can.TEC, [transmit, receive])
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=RATES, extended=(False, True), phase=(0, 20, 40))
+async def stuff_errors(dut, rate, extended, phase):
+    """Every stuff bit inverted, also the one after the CRC. The flag comes in the next bit and nobody gets the frame."""
+    frames = [frame for key, frame in crc_endings(extended).items() if key[1]]
+    frames += [frame for key, frame in field_endings(extended).items() if key[3]][phase // 20::3]
+    async with Rig(dut, rate=rate) as rig:
+        cases = [(frame, at) for frame in frames for at in stuff_bits(device.encode(frame)[0])]
+        for i, (frame, at) in enumerate(cases):
+            await delay(rig.bit * ((phase + 7 * i) % 60) / 60)
+            seen = await play(rig, flipped(device.encode(frame)[0], at) + [1] * 7)
+            assert seen[at + 1:] == [0] * 6 + [1], (frame, at, seen[at:])
+            await rig.idle()
+            status = await rig.host("status")
+            assert (status.receive_errors, status.errors, status.last_error) == (1, i + 1, "receiving"), (frame, at, status)
+            await counters(rig)
+            await rig.expect()
+        assert await rig.nodes[0].attempt(frame) == "sent"
+        await delay(4 * rig.bit)
+        await rig.expect(frame)
+        only(rig, "STUFF")
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=RATES, extended=(False, True))
+async def after_the_crc(dut, rate, extended):
+    """Every end of the CRC again. With a wrong CRC there is no acknowledge, and the flag comes after the acknowledge delimiter. With a
+    dominant CRC delimiter it comes at once, whether the CRC was right or not."""
+    async with Rig(dut, rate=rate) as rig:
+        total = 0
+        for i, frame in enumerate(crc_endings(extended).values()):
+            for fault, delimiter in ("CRC", 1), ("CRC", 0), (None, 0):
+                await delay(rig.bit * (7 * total % 60) / 60)
+                wire = device.encode(frame, fault)[0]
+                end = len(wire) - 10                            # the CRC delimiter
+                seen = await play(rig, wire[:end] + [delimiter] + [1] * 10)
+                answer = [0] * 6 + [1] * 4 if not delimiter else [1, 1] + [0] * 6 + [1, 1]
+                assert seen[end + 1:] == answer, (frame, fault, delimiter, seen[end:])
+                await rig.idle()
+                total += 1
+                status = await rig.host("status")
+                assert (status.receive_errors, status.errors) == (1, total), (frame, fault, delimiter, status)
+                assert status.last_error == ("CRC" if fault else "receiving"), (frame, fault, delimiter, status)
+                await counters(rig)
+        await rig.expect()
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=RATES, extended=(False, True))
+async def after_the_acknowledge(dut, rate, extended):
+    """A received frame with every end of the CRC and a dominant bit after the acknowledge: in its delimiter, and in each bit of the end of
+    the frame. The flag comes in the next bit. In the last bit it is an overload flag, and the frame is good."""
+    async with Rig(dut, rate=rate) as rig:
+        total = errors = 0
+        for i, frame in enumerate(crc_endings(extended).values()):
+            wire = device.encode(frame)[0]
+            for at in 2, 3 + i % 7:                             # bits after the CRC delimiter
+                await delay(rig.bit * (7 * total % 60) / 60)
+                spoiled = len(wire) - 10 + at
+                seen = await play(rig, wire[:spoiled] + [0] + [1] * 9)
+                assert seen[spoiled - at + 1] == 0 and seen[spoiled + 1:] == [0] * 6 + [1] * 3, (frame, at, seen[spoiled - at:])
+                await rig.idle()
+                failed = at < 9
+                total, errors = total + 1, errors + failed
+                status = await rig.host("status")
+                assert (status.receive_errors, status.errors) == (failed, errors), (frame, at, status)
+                await rig.expect(*([] if failed else [frame]))
+                await counters(rig)
+        await rig.healthy()
+
+
+async def shoot(rig, frame, *dominant):
+    """The chip sends a frame once, and somebody pulls the wire down in these ranges of its bits. Returns the wire in each bit."""
+    wire, saboteur, seen = rig.chip.wire(rig.pins[0]), rig.chip.wire(rig.pins[0], 3), []
+    await rig.give(frame)
+    await wire.falling()
+    start = get_sim_time("ns")
+    cancel = rig.chip.spawn(rig.host("cancel"))
+    for i in range(max(bits.stop for bits in dominant) + 1):
+        await delay(max(start + (i + .05) * rig.bit - get_sim_time("ns"), .001))
+        saboteur.drive(0) if any(i in bits for bits in dominant) else saboteur.release()
+        await delay(.65 * rig.bit)
+        seen.append(wire.read())
+    await cancel
+    await rig.idle(30)
+    return seen
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=RATES, extended=(False, True))
+async def spoiled_stuff_bits(dut, rate, extended):
+    """Every recessive stuff bit that the chip sends is pulled down, also after the CRC. In the arbitration that costs nothing."""
+    async with Rig(dut, rate=rate) as rig:
+        for frame in dict.fromkeys(frame for key, frame in field_endings(extended).items() if key[3] and not key[1]):
+            wire, last = device.encode(frame)
+            rtr = last if extended else last - 1 - ((last - 1) in stuff_bits(wire))     # for the standard `last` is the bit after it
+            for at in stuff_bits(wire):
+                if wire[at] and at > 8:                         # the request is taken back before
+                    seen = await shoot(rig, frame, range(at, at + 1), range(at + 7, at + 7))
+                    assert seen[at + 1:] == [0] * 6 + [1], (frame, at, seen[at:])
+                    status = await rig.host("status")
+                    assert status.transmit_errors == (8 if at > rtr else 0), (frame, at, status)
+                    await counters(rig)
+        only(rig, "STUFF")
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=RATES)
+async def spoiled_end(dut, rate):
+    """Each bit after the CRC of a frame that the chip sends is pulled down. The flag comes in the next bit."""
+    async with Rig(dut, rate=rate) as rig:
+        for frame in (SAMPLES[0], SAMPLES[5], *(frame for key, frame in crc_endings(False).items() if key[1])):
+            end = len(device.encode(frame)[0]) - 10
+            for at in (0, *range(2, 10)):                       # the CRC delimiter, and from the acknowledge delimiter on
+                given = range(end + 1, end + 2) if at else range(0)
+                seen = await shoot(rig, frame, given, range(end + at, end + at + 1), range(end + at + 7, end + at + 7))
+                assert seen[end + at:] == [0] * 7 + [1], (frame, at, seen[end:])
+                status = await rig.host("status")
+                assert (status.transmit_errors, status.last_error) == (8, "acknowledge" if at else "sending"), (frame, at, status)
+                await counters(rig)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=RATES, first=range(1, 5))
+async def long_flags(dut, rate, first):
+    """Others pull the wire down for 1 to 32 bits, so their flags lie over ours. The first dominant bit after our error flag costs a
+    receiver 8, but not after an overload flag. And every 8 of them cost 8, to a sender and to a receiver."""
+    frame = SAMPLES[0]
+    wire = device.encode(frame)[0]
+    end, acknowledge, stuff = len(wire), len(wire) - 9, stuff_bits(wire)[-1]
+    async with Rig(dut, rate=rate, node_ppm=(6250 * (first % 3 - 1),)) as rig:
+        async def check(transmit, receive, errors):
+            nonlocal total
+            total += errors
+            status = await rig.host("status")
+            assert status[1:4] == (transmit, receive, total), (length, start, (transmit, receive, total), status)
+            await counters(rig)
+
+        total = 0
+        for length in range(first, 33, 4):
+            more = max(0, length - 7) // 8 * 8                  # an overload flag of ours is 6 bits and starts one bit later
+            for start in end - 1, end, end + 1:                 # the last bit of the frame, and two of the intermission
+                seen = await play(rig, wire[:end - 1] + [1] * (start - end + 1) + [0] * length)
+                assert seen[acknowledge] == 0
+                await rig.idle()
+                await check(0, more, 0)
+                await rig.expect(frame)
+                failed = start < end                            # the last bit of the frame only matters to its sender
+                await shoot(rig, frame, range(acknowledge, acknowledge + 1), range(start, start + length))
+                await check(more + 8 * failed, 0, failed)
+            after = max(0, length - 6)
+            await play(rig, flipped(wire, stuff) + [0] * length)
+            await rig.idle()
+            await check(0, 1 + 8 * (after > 0) + after // 8 * 8, 1)
+            # An overload flag after an error that we received: the error does not make its first bit cost 8
+            await play(rig, flipped(wire, stuff)[:stuff + 1] + [0] * 6 + [1] * 8 + [0] * length)
+            await rig.idle()
+            await check(0, 1 + more, 1)
+        await rig.expect()
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=RATES, extra=range(8))
+async def after_long_flags(dut, rate, extra):
+    """The flags of others end some bits after ours. The next frame starts as early as it may, after 8 bits of delimiter and 3 of
+    intermission. The chip receives it, whether its flag was for an error that it received or sent, or for an overload."""
+    first, second = SAMPLES[0], SAMPLES[2]
+    wire, following = device.encode(first)[0], device.encode(second)[0]
+    stuff, pause = stuff_bits(wire)[-1], [1] * 11
+    data = next(i for i in range(25, 60) if wire[i - 1:i + 1] == [1, 1])        # a recessive bit that the chip sends, in the middle of a word
+    async with Rig(dut, rate=rate, node_ppm=(6250 * (extra % 3 - 1),)) as rig:
+        node, total = rig.nodes[0], 0
+        for phase in range(0, 60, 7):
+            await delay(rig.bit * phase / 60)
+            end = len(wire)
+            await play(rig, flipped(wire, stuff)[:stuff + 1] + [0] * (6 + extra) + pause + following + [1] * 4)
+            await rig.expect(second)
+            total += 1
+            status = await rig.host("status")
+            assert status[1:4] == (0, 8 * (extra > 0), total), (phase, status)
+            await counters(rig)
+            await play(rig, wire + [0] * (7 + extra) + pause + following + [1] * 4)
+            await rig.expect(first, second)
+            assert (await rig.host("status"))[1:4] == (0, 0, total), phase
+            await rig.idle(20)
+            moved = rig.chip.spawn(first_edge(rig.chip.wire(rig.pins[0])))
+            await rig.give(first)
+            await moved
+            start = get_sim_time("ns")
+            cancel = rig.chip.spawn(rig.host("cancel"))
+            await delay(start + data * rig.bit - get_sim_time("ns"))
+            await play(rig, [0] * (7 + extra) + pause + following + [1] * 4)
+            await cancel
+            await rig.expect(second)
+            total += 1
+            status = await rig.host("status")
+            assert status[1:4] == (8, 0, total), (phase, status)
+            await counters(rig)
+            await rig.idle(20)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=RATES)
+async def passive_sender(dut, rate):
+    """An error passive sender without an acknowledge keeps its counter, but only if nobody moves the wire in its flag. Any other error
+    at the end of the frame costs 8, also if the acknowledge was there."""
+    frame = SAMPLES[0]
+    acknowledge = len(device.encode(frame)[0]) - 9
+    none, one = range(0), range(acknowledge, acknowledge + 1)
+    async with Rig(dut, rate=rate) as rig:
+        await rig.give(frame)
+        while (await rig.host("status")).transmit_errors < 128:
+            await delay(20 * rig.bit)
+        await rig.host("cancel")
+        await delay(200 * rig.bit)
+        for given, dominant, cost in ((none, none, 0), (none, range(acknowledge + 2, acknowledge + 8), 8),      # a CRC error of the others
+                                      (none, range(acknowledge + 4, acknowledge + 5), 8),
+                                      (none, range(acknowledge + 1, acknowledge + 7), 8),      # all of our flag, its last bit, and the next
+                                      (none, range(acknowledge + 6, acknowledge + 7), 8), (none, range(acknowledge + 7, acknowledge + 8), 0),
+                                      (one, range(acknowledge + 1, acknowledge + 2), 8), (one, range(acknowledge + 1, acknowledge + 7), 8),
+                                      (one, range(acknowledge + 4, acknowledge + 5), 8), (one, none, -1)):
+            await counters(rig, transmit=128)
+            await shoot(rig, frame, given, dominant, range(acknowledge + 9, acknowledge + 9))
+            await rig.idle(30)
+            status = await rig.host("status")
+            assert status.transmit_errors == 128 + cost, (given, dominant, status)
+            assert cost < 0 or status.last_error == "acknowledge", (given, dominant, status)
         await rig.healthy()
 
 

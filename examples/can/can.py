@@ -20,7 +20,8 @@ SLOTS, SLOT_WORDS, NEXT_SLOT = 15, 12, 11
 STRICT, NEED_ACK, K_ARBITRATION, K_RECEIVER = 0x10, 0x40, 0x8000, 0x28
 ONES = 0xFFFF
 MAX_WAIT = 32767                    # clocks, for `sync`
-LATE = 20                           # clocks from the start of a word to the `sync` of the program, at least
+SYNC = 25                           # clocks from the start of a word to the `sync` of the program, at least
+START = 47                          # clocks from the deadline of the intermission to the shifter, at most
 
 BASE = isa.CTRL_FABEN | isa.CTRL_MSB | isa.CTRL_CRCSYNC | isa.CTRL_TXSYNC
 OFF = BASE | isa.CTRL_HUNT
@@ -43,6 +44,12 @@ def _listen(bits):
 def _word(bits, tags=0, data=ONES):
     """Size and tags, data: a pair for the shifter."""
     return [bits - 1 | tags, data]
+
+
+def _intermission(bits, bit):
+    """Clocks from that `sync` to the deadline after the second bit of the intermission, so many bits later. As late as a frame that
+    waits allows, because the clock of who pulls that bit down may be slow, but before the start bit of somebody else."""
+    return bits * bit - SYNC + min(bit - START, bit // 2)
 
 
 def bit_time(hz, rate):
@@ -70,15 +77,16 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0",), h
     page = isa.data_address(thread)
 
     # Two words, and the clocks from the start of the second one to the second bit of the intermission
-    good = _word(7, STRICT) + _word(3, STRICT) + [3 * bit - LATE]
+    good = _word(7, STRICT) + _word(3, STRICT) + [_intermission(3, bit)]
     damaged = _word(2, STRICT | NEED_ACK)                           # its first bit is an error in any case
-    delimiter = _word(5, STRICT) + _word(3, STRICT) + [3 * bit - LATE]
+    delimiter = _word(5, STRICT) + _word(3, STRICT) + [_intermission(3, bit)]
     lists = page + P_LISTS
     ring = [page + P_RING + SLOT_WORDS * i for i in range(SLOTS)]
+    # The times of a flag are measured from where the program is then, some 70 clocks after the error and 30 after a change.
     constants = [OFF, _listen(13), SEND, TRAILER, _listen(5), _listen(8), _listen(9), _listen(15), _listen(16),
-                 bit, 5 * bit - 8, 8 * bit, 11 * bit + bit // 2,
+                 bit - 16, 5 * bit + bit // 2 - 33, 8 * bit, 11 * bit + bit // 2,
                  page + TEC, page + REC, page + P_LIST, lists, lists + len(good), lists + len(good + damaged), ONES,
-                 0x8000 | STRICT | 1]
+                 7 * bit + 23, 6 * bit + bit // 2 - 70]
     data = dict.fromkeys(range(256), 0)         # the whole page, because the host reads slots that were not filled up
     data.update({GROUPS: 2, HEAD: ring[0], TAIL: ring[-1]})
     data.update(enumerate(constants, CONSTANTS))
@@ -113,8 +121,9 @@ def encode(frame, bit):
     body += [[14 | STRICT | isa.TXC_CRC, 0], _word(1, STRICT)]      # and the CRC delimiter
     # Two dominant bits between both parts give the program the time to see whether it lost the last bit of the arbitration.
     words = arbitration + [_word(2, 0, 0)] + body
-    words += [_word(1, NEED_ACK), _word(8, STRICT), _word(2, STRICT)]   # acknowledge, its delimiter and end of frame, intermission
-    return len(body), K_ARBITRATION + len(arbitration), sum(words, []) + [2 * bit - LATE]
+    # Acknowledge, its delimiter and end of frame, intermission. The program looks at bit 7 of the last two: see `alone`.
+    words += [_word(1, NEED_ACK), _word(8, STRICT), _word(2, STRICT, 0b11)]
+    return len(body), K_ARBITRATION + len(arbitration), sum(words, []) + [_intermission(2, bit)]
 
 
 def decode(slot):
@@ -178,6 +187,7 @@ class Can:
         return None
 
     def status(self):
+        """`last_error` is what the chip was doing at the last error: "acknowledge" means from the acknowledge slot of its frame on."""
         transmit, receive = self._read(TEC, 2)
         dropped, errors, last = self._read(DROPPED, 3)
         state = "bus-off" if transmit > 255 else "passive" if max(transmit, receive) > 127 else "active"
@@ -196,4 +206,6 @@ class Can:
 def _kind(last):
     if last & K_ARBITRATION:
         return "arbitration"
-    return {0x10: "sending", 0x30: "acknowledge", 0x08: "delimiter", 0x28: "receiving", 0x29: "CRC"}.get(last, "unknown")
+    if last & 0x10:
+        return "acknowledge" if last & 0x22 == 0x22 else "sending"
+    return {0x28: "receiving", 0x29: "CRC"}.get(last, "delimiter")
