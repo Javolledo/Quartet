@@ -65,4 +65,5 @@ SEED=$(curl -s https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f
 python3 verif/draw/named.py "$SEED"
 ```
 
-Result: not drawn yet.
+Drawn on 1 January 2027 at 15:45 local time, 14:45 UTC. The `randomness` is `d81d3778b4d0c4d2531d14c99aa8f6f16fdec983810d272e7458aacee8173221`, and the eight names are
+`ir_rc5`, `mdio`, `xy2-100`, `sdcard_sd`, `dcf77`, `em4305`, `cjtag` and `avr_pdi`. Their authors are working on them.
