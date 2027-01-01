@@ -18,7 +18,7 @@ LIMIT = 100                                        # seconds for one proof
 
 # Name: module, its parameters, clocks. With "always", also by induction: for any number of clocks.
 # Then a start of BASE clocks is enough, and the clocks are those that the faults of a broken copy need to show.
-BASE = 30
+BASE = 40
 PROOFS = {
     "host, reads ID": ("recover_host", "-set HOST_READ 1'b1", 99, ""),
     "host, stops the threads": ("recover_host", "-set HOST_READ 1'b0", 68, ""),
@@ -26,20 +26,21 @@ PROOFS = {
     "receiver": ("recover_rx", "", 24, ""),
     "transmitter": ("recover_tx", "", 8, "always"),
     "eFPGA": ("recover_fabric", "", 5, "always"),
-    "latches, data of the host": ("still_host", "", 72, "always"),
+    "latches, data of the host": ("still_req", "", 20, "always"),
+    "events of the SPI": ("spi_events", "", 36, "always"),
     "latches, line unit": ("still_regs", "", 6, "always"),
 }
 # Registers that the statements look at and that are not ports: recovery.sv connects them as if they were.
 INSIDE = {"lu_tx": "tbuf_q tctl_q tsh_q tpos_q tflip_q cnt_tx_bit_q tmore_q cnt_tx_clk_q", "lu_fabric": "elem_q cnt_q pin_q",
-          "host": "cmd_cluster_q hold_q local_we_q launch_q cnt_bit_q sck_q",
+          "host_spi": "cnt_bit_q sck_q", "host_req": "state_q cluster_q",
           "lu_regs": "we_div_q we_mid_q we_sync_q we_psel_q we_polyl_q we_polyh_q we_seedl_q we_seedh_q cfg_busy_q"}
 
 # Proof that has to fail, file, text, what replaces it
 BROKEN = [
-    ("host, reads ID", "host.sv", "         state_next = ST_CMD;\n      end else if (sck_rise)", "         state_next = state_q;\n      end else if (sck_rise)"),
-    ("host, reads ID", "host.sv", "cnt_bit_next     = cs_n_i ? 4'd0 :", "cnt_bit_next     = cs_n_i ? cnt_bit_q :"),
-    ("host, stops the threads", "host.sv", "                  if (req_valid_q && !gnt_hit) begin\n                     req_valid_next = 1'b0;",
-     "                  if (req_valid_q && !gnt_hit) begin\n                     req_valid_next = 1'b1;"),
+    ("host, reads ID", "host_spi.sv", "         state_next   = COMMAND;\n      end\n   end", "      end\n   end"),
+    ("host, reads ID", "host_spi.sv", "         cnt_bit_next = '0;\n", ""),
+    ("host, stops the threads", "host_req.sv", "end else if (cmd_i) begin\n               state_next = IDLE;", "end else if (cmd_i) begin\n               state_next = WAIT;"),
+    ("host, stops the threads", "host_req.sv", "         default: begin\n            state_next = IDLE;", "         default: begin\n            state_next = state_q;"),
     ("sequencer", "seq_timed.sv", "assign waiting[t]    = valid_q[t] && run_i[t] && !due[t];", "assign waiting[t]    = valid_q[t] && !due[t];"),
     ("sequencer", "seq.sv", "assign exec         = x_run_q && run_i[thread];", "assign exec         = x_run_q;"),
     ("sequencer", "seq.sv", "assign pc[t] = run_i[t] ? pc_q[t] : PC_START;", "assign pc[t] = pc_q[t];"),
@@ -49,8 +50,9 @@ BROKEN = [
     ("transmitter", "lu_tx.sv", "(tx_step && !tx_end) ? cnt_tx_clk_inc : '0;", "(tx_step && !tx_end) ? cnt_tx_clk_inc : cnt_tx_clk_q;"),
     ("eFPGA", "lu_fabric.sv", ": '0;\n\n   // ---- outputs", ": elem_q;\n\n   // ---- outputs"),
     ("eFPGA", "lu_fabric.sv", "if (!en_i || (clear", "if ((clear"),
-    ("latches, data of the host", "host.sv", "assign req_locked      = gnt_hit || hold_q || pin_we;", "assign req_locked      = gnt_hit || pin_we;"),
-    ("latches, data of the host", "host.sv", "if (launch_q && !req_locked) begin", "if (launch_q) begin"),
+    ("latches, data of the host", "host_req.sv", "            if (ask) begin\n               state_next = NEXT;", "            if (ask) begin\n               load = 1'b1;"),
+    ("latches, data of the host", "host_req.sv", "         HOLD_NEXT: begin\n            state_next = NEXT;", "         HOLD_NEXT: begin\n            load = 1'b1;"),
+    ("events of the SPI", "host_spi.sv", "assign rise      = !cs_n_i && sck_i && !sck_q;", "assign rise      = !cs_n_i && sck_i;"),
     ("latches, line unit", "lu_regs.sv", "we_i && is_cfg_addr && !cfg_busy_q;", "we_i && is_cfg_addr;"),
 ]
 
@@ -64,7 +66,7 @@ def prove(name, src=SRC, cover=True):
         change = f"chparam {parameters} {top}; " if parameters else ""
         # No other optimisation: Yosys would give a value to a register without an initial one.
         out = "; ".join(f"expose {module}/{wire}" for module, wires in INSIDE.items() for wire in wires.split())
-        script = (f"read_verilog -sv {files}; chparam -set N_CLUSTER 2 host; proc; {out}; "
+        script = (f"read_verilog -sv {files}; chparam -set N_CLUSTER 2 host host_req; proc; {out}; "
                   f"read_verilog -sv -formal {HERE}/recovery.sv; {change}hierarchy -check -top {top}; proc; flatten; "
                   f"async2sync; dffunmap; opt_clean; write_smt2 -wires {smt2}")
         made = subprocess.run(["yosys", "-q", "-p", script], capture_output=True, text=True)

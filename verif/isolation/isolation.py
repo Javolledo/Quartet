@@ -84,7 +84,7 @@ PLACE = [
 # Of a line unit, besides every flip-flop inside it: which bits of the register belong to unit 0. Unit 1 has the bits after them.
 LINE_UNIT = [("u_flags.lu_q", (0, 1, 2, 3), 4), ("u_regs.err2_q", (0, 2, 4), 1)]
 # All 0 while the host does nothing, besides the two flip-flops of its select, which are 1.
-QUIET = ["u_core.u_host.req_valid_q", "u_core.u_host.launch_q", "u_core.u_host.local_we_q", f"{PIN}cfg_we_q"]
+QUIET = ["u_core.u_host.u_req.state_q", "u_core.u_host.u_req.local_we_q", f"{PIN}cfg_we_q"]
 # Of the host, which may be different in both copies.
 HOST = [r"u_core\.u_host\..*", r"u_input_sync\.pin_q[12]\[[0-2]\]", r".*\.u_bus\.host_prog_q", r".*\.u_regs\.we_irqen_q",
         r".*\.u_regs\.u_irqen\..*"]
@@ -168,7 +168,12 @@ class Chip:
             for c in range(self.n):
                 rows += [(f"common{c}", f"!{self.ref(copy, p.format(c=c))}") for p in ZERO]
             # The host port keeps the word of a write to PINn for one clock more: true from reset, whatever the host does.
-            rows.append(("host", f"!{self.ref(copy, 'u_core.u_host.local_we_q')} || {self.ref(copy, 'u_core.u_host.cnt_bit_q')} == 0"))
+            # A word that waits (codes 1, 4 and 6) is for a cluster, and it arrived less than three bits ago (codes 4 and 6).
+            state, local_we, cluster, bits = [self.ref(copy, "u_core.u_host." + r)
+                                              for r in ("u_req.state_q", "u_req.local_we_q", "u_req.cluster_q", "u_spi.cnt_bit_q")]
+            rows += [("host", f"!{local_we} || ({bits} == 0 && {state} == 0 && !{cluster})"), ("host", f"{state} == 0 || {state} == 2 || {cluster}"),
+                     ("host", f"{state} != 6 || {bits} <= 1"), ("host", f"{state} != 4 || {bits} <= 2"),
+                     ("host", f"{state} <= 2 || {state} == 4 || {state} == 6")]
             rows += [(f"pin_{p}", f"!own_pin[A][{p}] || !{self.ref(copy, f'{PIN}cfg_we_q[{p}]')}") for p in range(14)]
         rows += [(f"pin_{p}", f"own_pin[A][{p}] == own_pin[B][{p}]") for p in range(14)]
         facts += [p.format(c=c) for p in ZERO for c in range(self.n)] + [f"{PIN}cfg_we_q"]
@@ -193,6 +198,8 @@ class Chip:
         self.row_lemma = [lemma for lemma, _ in rows]
         self.lemmas = list(dict.fromkeys(lemma for lemma, _ in rows))
         text = [f"   (* keep *) logic [{len(rows) - 1}:0] rows;"] + [f"   assign rows[{i}] = {r};" for i, (_, r) in enumerate(rows)]
+        host = ", ".join(f"rows[{i}]" for i, (lemma, _) in enumerate(rows) if lemma == "host")
+        text += [f"   (* keep *) logic host_rows;\n   assign host_rows = &{{{host}}};"]
         text += ["`ifndef WITNESS", "   always_comb begin", "      if (step) begin"]
         for lemma in self.lemmas:
             text.append(f"         {lemma}: assert (&{{{', '.join(f'rows[{i}]' for i, (n, _) in enumerate(rows) if n == lemma)}}});")
@@ -298,7 +305,7 @@ def witness(chip):
 
 # ---- The proof ----
 RESET = "-seq 6 " + " ".join(f"-set-at {n} rst_n {int(n > 3)} -set-at {n} step {int(n == 6)}" for n in range(1, 7))
-HOST_FREE = "-seq 2 -set-at 1 step 0 -set-at 2 step 1"
+HOST_FREE = "-seq 2 -set-at 1 step 0 -set-at 2 step 1 -set-at 1 host_rows 1"     # without any of the assumptions
 WITHOUT = {0: "g reads no memory, line unit or system register of others", 1: "g reads no line of others with in and waitp",
            2: "g reads no line of others with PSEL", 3: "the mailboxes of g are closed", 4: "the words that g fetches are the same",
            5: "the words of its blocks are the same", 6: "the host leaves the configuration", 7: "the host leaves RUN and the flags of g",
@@ -329,7 +336,7 @@ def prove(pool, versions):
         tasks = {"a real run in which the assumptions hold": lambda c=chip: witness(c),
                  "the assumptions are possible, host idle": lambda c=chip: possible(c.out, f"{STEP} -set any_idle 1 -set without 15"),
                  "after reset every row holds": lambda c=chip, r=rows: solve(c, c.out, "reset", r, RESET, 30),
-                 "row of the host port, any host": lambda c=chip: solve(c, c.out, "host", ["host"], HOST_FREE)}
+                 "rows of the host port, any host": lambda c=chip: solve(c, c.out, "host", ["host"], HOST_FREE)}
         for name, lemmas in parts(chip.lemmas).items():
             tasks[f"one step: {name} ({len(lemmas)} lemmas)"] = lambda c=chip, n=name, x=lemmas: solve(
                 c, c.out, re.sub(r"\W+", "_", n), x, f"{STEP} -set without 15")

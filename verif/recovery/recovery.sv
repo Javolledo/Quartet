@@ -231,49 +231,92 @@ endmodule
 // The configuration bits are latches. The gate of each one is open for one clock, and its data has to keep still in that
 // clock and in the next one. From here on the blocks start from a reset, and the proof is an induction.
 
-// The host port. Its data goes to the latches of the system registers and of the pins, whose gate opens in the clock after
-// gnt or pin_we. So it has to keep still for two clocks after them.
-module still_host (
+// The request side of the host port. Its data goes to the latches of the system registers and of the pins, whose gate opens in
+// the clock after gnt or chip_we. So it has to keep still for two clocks after them. The distance between the events is what
+// the next module proves.
+module still_req (
    input logic              clk,
-   input logic              cs_n, sck, mosi,       // anything, but the clock of the host is never as fast as ours
+   input logic [3:0]        event_now,             // {take, want, written, cmd}
+   input logic [15:0]       word, chip_rdata,
    input logic [1:0]        gnt,
-   input logic [1:0][15:0]  rdata,
-   input logic [1:0]        irq, irq_err_en
+   input logic [1:0][15:0]  rdata
 );
    logic                    rst_n_q = 1'b0;
-   logic                    sck_late, cs_n_q;
    logic [1:0]              served_q = '0;         // one and two clocks ago
+   logic [2:0]              event_q = '0;          // some event, one to three clocks ago
    logic [27:0]             kept_q;
-   logic                    served, pin_we, cluster, hold, local_we, launch, unused_miso, unused_irq;
+   logic                    chip_we, cluster, unused_served, unused_lost;
+   logic [2:0]              state;
    logic [1:0]              req_sel;
-   logic [3:0]              cnt, unused_pin_addr;
-   logic [15:0]             unused_pin_data;
+   logic [11:0]             unused_raddr;
+   logic [15:0]             unused_rdata;
    quartet_pkg::bus_req_t   req;
 
-   host u_host (
-      .clk(clk), .rst_n(rst_n_q), .cs_n_i(cs_n), .sck_i(sck), .mosi_i(mosi), .miso_o(unused_miso), .irq_o(unused_irq), .req_o(req),
-      .req_sel_o(req_sel), .gnt_i(gnt), .rdata_i(rdata), .irq_i(irq), .irq_err_en_i(irq_err_en), .pin_we_o(pin_we),
-      .pin_addr_o(unused_pin_addr), .pin_data_o(unused_pin_data),
-      .cmd_cluster_q(cluster), .hold_q(hold), .local_we_q(local_we), .launch_q(launch), .cnt_bit_q(cnt), .sck_q(sck_late)
+   host_req u_req (                                // with two clusters: recovery.py
+      .clk(clk), .rst_n(rst_n_q), .word_i(word), .cmd_i(event_now[0]), .written_i(event_now[1]), .want_i(event_now[2]),
+      .take_i(event_now[3]), .rdata_o(unused_rdata), .req_o(req), .req_sel_o(req_sel), .gnt_i(gnt), .rdata_i(rdata),
+      .chip_we_o(chip_we), .chip_raddr_o(unused_raddr), .chip_rdata_i(chip_rdata), .served_o(unused_served), .lost_o(unused_lost),
+      .state_q(state), .cluster_q(cluster)
    );
 
-   assign served = pin_we || ((req_sel & gnt) != '0);
+   always_comb begin
+      one_event: assume ((event_now & (event_now - 4'd1)) == '0);
+      distance:  assume ((event_now == '0) || (!event_q[0] && (event_now[2] || (event_q == '0))));
+      in_reset:  assume (rst_n_q || (event_now == '0));
+   end
 
    always_ff @(posedge clk) begin
       rst_n_q  <= 1'b1;
-      served_q <= rst_n_q ? {served_q[0], served} : '0;
+      event_q  <= {event_q[1:0], event_now != '0};
+      served_q <= {served_q[0], chip_we || ((req_sel & gnt) != '0)};
       kept_q   <= {req.addr, req.data};
-      cs_n_q   <= cs_n;
       if (rst_n_q) begin
          still: assert ((served_q == '0) || (kept_q == {req.addr, req.data}));
-         // Why: what has to hold in every clock for it.
-         of_a_cluster: assert ((!req.valid && !launch) || cluster);
-         one_waits:    assert (!(req.valid && launch));
-         first_bits:   assert (!((hold || local_we) && !cluster) || (cnt == '0) || (hold && (cnt == 4'd1) && sck_late));
-         hold_is_late: assert (hold == served_q[0]);
-         write_first:  assert (!local_we || sck_late || cs_n_q);
+         // Why: a word of a cluster only waits while the command is for a cluster, unless a new command has just arrived.
+         of_a_cluster: assert (cluster || (state == 3'b000) || ((state == 3'b010) && event_q[0]));
+         known_state:  assert ((state <= 3'b010) || (state == 3'b100) || (state == 3'b110));
       end
-      counting: cover (cnt == 4'd9);
+      second_waits: cover (state == 3'b100);
+   end
+endmodule
+
+// The serial side of the host port: its events are never two at once, and a word is complete or taken at least four clocks after
+// any other event. Only the first bit of a word can come two clocks after the last of the word before.
+module spi_events (
+   input logic              clk,
+   input logic              cs_n, sck, mosi,       // anything
+   input logic [15:0]       rdata
+);
+   logic                    rst_n_q = 1'b0;
+   logic [3:0]              event_now;
+   logic [2:0]              event_q = '0;
+   logic [1:0]              written_q = '0;
+   logic [14:0]             kept_q;
+   logic [15:0]             word;
+   logic                    unused_miso, sck_late, cs_late_q = 1'b1;
+   logic [3:0]              cnt;
+
+   host_spi u_spi (
+      .clk(clk), .rst_n(rst_n_q), .cs_n_i(cs_n), .sck_i(sck), .mosi_i(mosi), .miso_o(unused_miso), .word_o(word), .cmd_o(event_now[0]),
+      .written_o(event_now[1]), .want_o(event_now[2]), .take_o(event_now[3]), .rdata_i(rdata), .cnt_bit_q(cnt), .sck_q(sck_late)
+   );
+
+   always_ff @(posedge clk) begin
+      rst_n_q   <= 1'b1;
+      event_q   <= rst_n_q ? {event_q[1:0], event_now != '0} : '0;
+      written_q <= rst_n_q ? {written_q[0], event_now[1]} : '0;
+      kept_q    <= word[15:1];
+      cs_late_q <= cs_n;
+      if (rst_n_q) begin
+         one_event: assert ((event_now & (event_now - 4'd1)) == '0);
+         distance:  assert ((event_now == '0) || (!event_q[0] && (event_now[2] || (event_q == '0))));
+         word_kept: assert ((written_q == '0) || (kept_q == word[15:1]));
+         // Why: after an event the counter is 0 or 1, and a rising edge needs a clock with sck at 0.
+         early:     assert (!(event_q[0] && !cs_late_q) || (sck_late && (cnt <= 4'd1)));
+         soon:      assert ((event_q[2:1] == '0) || (cnt <= 4'd2));
+         first_0:   assert (!(written_q[0] && !cs_late_q) || (cnt == '0));
+      end
+      first_command: cover (event_now[0]);
    end
 endmodule
 

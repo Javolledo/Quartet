@@ -27,7 +27,8 @@ def export(module, hierarchy, fields):
 cl = 'core.g_cluster[{c}].u_cluster'
 lu = cl+'.g_lu[{u}].u_lu'
 export('core', 'core', 'now high_late host_req host_sel host_gnt host_rdata pin_we pin_addr pin_data now_mask deny_now deny_timed')
-export('host', 'core.u_host', 'sum_q:sum herr_q:herr read_ready_q:read_ready')
+export('host_regs', 'core.u_host.u_regs', 'sum_q:sum herr_q:herr')
+export('host_req', 'core.u_host.u_req', 'ready_q:read_ready')
 export('pins', 'core.u_pins', 'cfg_group cfg_cluster cfg_source cfg_line cfg_mode cfg_invert')
 export('cluster',cl,'pc flags host_event:hev data_we data_addr prog_we prog_addr timed_fire_o:fire lu_raise flags_clear mail_set rxd_read')
 export('cluster_regs',cl+'.u_regs','err_q:err err2_q:err2 irqen group_word:group memgrp_word:memgrp run_q:run err_raise err2_raise')

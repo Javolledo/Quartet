@@ -31,7 +31,7 @@ BROKEN = [
     ("S-04", "tt_um_quartet.sv", ".host_mosi_i(pin_sync[2])", ".host_mosi_i(pin_raw[2])"),
     ("S-04", "input_sync.sv", "assign level_o = pin_q2;", "assign level_o = pin_q2 | pin_q1;"),
     ("S-05", "pins.sv", "assign level_o   = level_q;", "assign level_o   = level_next;"),
-    ("S-05", "host.sv", "assign irq_o      = irq_q;", "assign irq_o      = irq_q && !hold_q;"),
+    ("S-05", "host_regs.sv", "assign irq_o = irq_q;", "assign irq_o = irq_q && !herr_q;"),
     ("S-07", "timebase.sv", "logic [15:0]                    high_late_q;",
      "logic [15:0]                    high_late_q;\n   logic spare_q;\n   always_ff @(posedge clk or negedge rst_n) begin\n"
      "      if (!rst_n) spare_q <= 1'b0; else spare_q <= !spare_q;\n   end"),

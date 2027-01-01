@@ -20,6 +20,9 @@ cluster_regs.sv
 cluster_flags.sv
 cluster.sv
 pins.sv
+host_spi.sv
+host_req.sv
+host_regs.sv
 host.sv
 core.sv
 tt_um_quartet.sv

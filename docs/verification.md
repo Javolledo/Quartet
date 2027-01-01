@@ -51,7 +51,7 @@ When they differ, one of the two is wrong or the text can be read in two ways. A
 One minute on a laptop compares 160 million clocks. One hour on a desktop computer compared 9,500 million, from 102,125 random programs on chips of one and two clusters, without a difference. The random programs reach every branch of the RTL (318 of 318), 200 of 203 lines and 1,456 of 1,456 functional cases (each instruction with each result of its
 flags, each pair of actions on the same pin in the same clock, and so on).
 
-**Is it able to see an error?** A script makes 251 copies of the RTL with one change each: an inverted condition, an exchanged operand, a missing term. The comparison catches 250. The last one
+**Is it able to see an error?** A script makes 278 copies of the RTL with one change each: an inverted condition, an exchanged operand, a missing term. The comparison catches 277. The last one
 only makes a memory read more often than needed, and nobody uses what it reads. One more had escaped at first: a read of the host answered so late that its place in the SPI frame has passed. It has its own test now.
 
 ## 4. A proof for each function of the eFPGA
@@ -75,7 +75,7 @@ and pins of that group are the same in both copies in every clock, for ever.
 
 **No state is a trap.** The lockstep starts from reset, so it never visits a value that the chip should not reach. [Another proof](../verif/recovery) starts each block with any value in its flip-flops. Raising the
 select once is enough for the host port to read and write well again, and to stop the threads. Halting a thread removes its old actions, and turning a line unit or an eFPGA off makes it forget what it was doing.
-The same proofs show that the data of a configuration latch never moves while the latch closes. 15 broken copies are all caught.
+The same proofs show that the data of a configuration latch never moves while the latch closes. 17 broken copies are all caught.
 
 ## 6. Protocols against devices that somebody else wrote
 
@@ -130,7 +130,7 @@ So that no model confirms its own mistakes, the work crosses from one to another
 | Devices: SPI, JTAG, SWD, CAN, USB, 10BASE-T | GPT-6.3 Astra | Gemini 4 Neon. USB and 10BASE-T only in part |
 | Compiler of the eFPGA | Claude Opus 5.6, GPT-6.3 Astra | A proof for each result |
 | Isolation proof | Claude Opus 5.6 | 22 broken copies, and every assumption shown to be needed |
-| Structure and recovery proof | Claude Opus 5.6 | 13 and 15 broken copies |
+| Structure and recovery proof | Claude Opus 5.6 | 13 and 17 broken copies |
 | Programs of `examples/` | An author who did not write the device | sigrok, and the review of another model |
 | Layout | Claude Opus 5.6 and Sonnet 5.6 | Precheck of Tiny Tapeout, LVS, netlist simulation |
 
