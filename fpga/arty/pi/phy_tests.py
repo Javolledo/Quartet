@@ -11,6 +11,11 @@ from mdio import Station, add, read22
 from quartet.board import Board
 from rig import Failed
 
+
+class NotMeasured(Exception):
+    """A condition that says nothing about our chip, because something else was missing. It is not a pass and not a fail."""
+
+
 PHY = 1                                         # address, from the straps of the board
 BMCR, BMSR, ID1, ID2, ANAR, ANLPAR, PHYSTS, PHYCR = 0, 1, 2, 3, 4, 5, 16, 25
 RESTART, AUTO = 1 << 9, 1 << 12
@@ -20,6 +25,7 @@ MODELS = (0x5C9, 0x5CA)                         # of register 3: data sheet, and
 SELECTOR = 1                                    # IEEE 802.3
 DEFAULT = 0x01E1                                # of ANAR, data sheet, table 6-13
 MDC_DIV = 10                                    # 2.5 MHz with the chip at 25 MHz
+SETTLE = 3                                      # seconds from the link at the Pi until the PHY says it too
 LINK_TIME = 15                                  # seconds. The data sheet: 1.5 of silence and 2 to 3 more
 ROUNDS = 8
 
@@ -62,9 +68,18 @@ def speed(common):
     return 100 if common & (MODES["100baseT/Half"] | MODES["100baseT/Full"]) else 10
 
 
-def identity(rig):
+def same_network(rig, before):
+    """The Pi may do by itself what it does when a cable comes up. Its own way to its files may not change."""
+    if rig.pi.network() != before:
+        rig.stop = True                         # no later test, whichever this one is
+        rig.card.phy_hold(True)                 # the link goes down at once
+        raise Failed("the routes of the Pi have changed: the PHY is held in reset")
+
+
+def identity(rig, network):
     """P2: who is there. Negative control: with MDC and MDIO released nobody answers."""
     mdio = station(rig)
+    same_network(rig, network)
     status = rig.card.status()
     rig.check(status["address_strap_ok"], "the straps of the address were 00001 during the reset")
     rig.info("the other straps are as in the schematic", bool(status["mode_straps_ok"]))
@@ -76,6 +91,7 @@ def identity(rig):
     steady = len(set(second)) == 1 and second[0] is not None
     rig.check(steady and second[0] >> 4 in MODELS, "register 3 has the OUI and a model of this PHY, %d times the same" % times,
               "%04X" % (second[-1] or 0))
+    same_network(rig, network)
     rig.info("its revision, which is not judged", "%X" % ((second[-1] or 0) & 15))
     answers = mdio.scan()
     rig.check(answers == [PHY], "of the 32 addresses only %d answers" % PHY, answers)
@@ -86,7 +102,7 @@ def identity(rig):
     rig.control(mdio.scan() == [], "with MDC and MDIO released nobody answers")
 
 
-def write_read(rig):
+def write_read(rig, network):
     """P3: register 4 takes all 64 sets of abilities, in an order of seed 3101, and gives them back. Without a new negotiation the
     partner knows nothing of it. Negative control: the same write to address 2 changes nothing."""
     mdio = station(rig)
@@ -98,7 +114,9 @@ def write_read(rig):
     sets = sets[:rig.size(64, 6)]
     rig.undo(put_back, rig, mdio)
     wrong = []
-    for value in sets:
+    for number, value in enumerate(sets):
+        if number % 16 == 0:
+            same_network(rig, network)
         mdio.write(PHY, ANAR, value | SELECTOR)
         back = mdio.read(PHY, ANAR)
         if back != value | SELECTOR:
@@ -120,22 +138,28 @@ def watch(rig, what, condition, timeout=LINK_TIME):
         rig.pi.sleep(0.5)
 
 
-def same_network(rig, before):
-    """The Pi may do by itself what it does when a cable comes up. Its own way to its files may not change."""
-    if rig.pi.network() != before:
-        rig.card.phy_hold(True)                 # the link goes down at once
-        raise Failed("the routes of the Pi have changed: the PHY is held in reset")
-
-
 def negotiate(rig, mdio, value, network):
-    """Writes a set, starts a negotiation and waits for the link. Returns what ethtool says then."""
-    changes = rig.pi.carrier_changes()
+    """Writes a set, starts a negotiation and waits for a new link, with a speed. Returns what ethtool says then. The link may be up
+    or down before: what counts is that it has come up once more."""
+    ups, _ = rig.pi.carrier()
     mdio.write(PHY, ANAR, value | SELECTOR)
     restart(mdio)
-    text, up = watch(rig, "link", lambda text: linked(text) and rig.pi.carrier_changes() >= changes + 2
+    text, up = watch(rig, "link", lambda text: linked(text) and rig.pi.carrier()[0] > ups and re.search(r"Speed: \d", text)
                      and abilities(text, "Link partner advertised") is not None)
     same_network(rig, network)
     return text, up
+
+
+def settled(rig, mdio):
+    """Register 1 with link and negotiation complete, or as it is after SETTLE seconds. It is read twice at least: its link bit
+    remembers a loss until the first read, and the PHY may see the link later than the Pi."""
+    end = rig.pi.now() + SETTLE
+    mdio.read(PHY, BMSR)
+    while True:
+        status = mdio.read(PHY, BMSR)
+        if status & LINK and status & COMPLETE or rig.pi.now() > end:
+            return status
+        rig.pi.sleep(0.1)
 
 
 def one_round(rig, mdio, number, value, network):
@@ -145,8 +169,8 @@ def one_round(rig, mdio, number, value, network):
             rig.info("ethtool:", line.strip())
     seen = abilities(text, "Link partner advertised")
     own = abilities(text, "Advertised")
-    mdio.read(PHY, BMSR)                        # its link bit remembers the loss until it is read
-    status, kept, partner = (mdio.read(PHY, register) for register in (BMSR, ANAR, ANLPAR))
+    status = settled(rig, mdio)
+    kept, partner = mdio.read(PHY, ANAR), mdio.read(PHY, ANLPAR)
     what = "round %d: " % number
     rig.check(up, what + "the link comes")
     rig.check(seen == value, what + "the Pi sees the set that our chip wrote",
@@ -167,13 +191,16 @@ def draw(last):
             return value
 
 
-def rounds(rig, network):
+def rounds(rig, network, cable=True):
     """P4: what our chip writes by MDIO arrives in another Ethernet chip, and its Linux driver says it. Two negative controls: a
-    write without a new negotiation is not seen, and with an empty set the link does not come. `network` is from before the load."""
+    write without a new negotiation is not seen, and with an empty set the link does not come. `network` is from before the load, and so is `cable`: whether
+    this adapter has ever had a link."""
     mdio = station(rig)
     rig.undo(put_back, rig, mdio)
     text, up = watch(rig, "link", linked)
     same_network(rig, network)
+    if not up and not cable:
+        raise NotMeasured("no link, and this adapter has had none since the Pi started: the cable may not be there")
     if not rig.check(up, "after a reset of the PHY the link comes by itself"):
         raise Failed("no link: is the cable there, and is the adapter awake? No round is tried")
     last = DEFAULT & ABILITIES
@@ -182,11 +209,11 @@ def rounds(rig, network):
         one_round(rig, mdio, number, value, network)
         last = value
     other = draw(last)
-    changes = rig.pi.carrier_changes()
+    before = rig.pi.carrier()
     mdio.write(PHY, ANAR, other | SELECTOR)
     rig.pi.sleep(5)
     seen = abilities(rig.pi.ethtool(), "Link partner advertised")
-    rig.control(seen == last and rig.pi.carrier_changes() == changes, "a write without a new negotiation is not seen",
+    rig.control(seen == last and rig.pi.carrier() == before, "a write without a new negotiation is not seen",
                 "wrote %s; the Pi still sees %s" % (text_of(other), "nothing" if seen is None else text_of(seen)))
     mdio.write(PHY, ANAR, SELECTOR)
     restart(mdio)

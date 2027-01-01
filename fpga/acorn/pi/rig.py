@@ -27,27 +27,34 @@ class Failed(Exception):
 
 
 class Log:
-    """JSON lines and readable text, both written at once: a run that dies leaves what it had."""
+    """JSON lines and readable text, both written at once: a run that dies leaves what it had.
+
+    A line that cannot be written, as on a full disk, never stops a test, because then the board would not be put back.
+    `lost` counts them."""
 
     def __init__(self, folder, quiet=False):
         folder.mkdir(parents=True, exist_ok=True)
         self.json = open(folder / "run.jsonl", "a")
         self.text = open(folder / "run.txt", "a")
         self.folder, self.quiet, self.entries = folder, quiet, []
+        self.lost = 0
 
     def add(self, kind, test, text, ok=None, value=None):
         entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "kind": kind, "test": test, "text": text, "ok": ok,
                  "value": value}
         self.entries.append(entry)
-        self.json.write(json.dumps(entry, default=str) + "\n")
         mark = {True: "PASS", False: "FAIL", None: "    "}[ok]
         line = "%s %s %-3s %-9s %s%s" % (entry["time"][11:], mark, test, kind, text,
                                          "" if value is None else "  [%s]" % (value,))
-        self.text.write(line + "\n")
-        self.json.flush()
-        self.text.flush()
+        ways = [lambda: print(json.dumps(entry, default=str), file=self.json, flush=True),
+                lambda: print(line, file=self.text, flush=True)]
         if not self.quiet:
-            print(line, flush=True)
+            ways.append(lambda: print(line, flush=True))
+        for write in ways:
+            try:
+                write()
+            except (OSError, ValueError):       # ValueError: the file is closed, or the entry has no text
+                self.lost += 1
 
 
 @contextlib.contextmanager

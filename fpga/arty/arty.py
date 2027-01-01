@@ -10,6 +10,9 @@ Linux, which does not come back by itself: run.py gives it back at the end. No r
 
 Runs in CPython 3.11."""
 import contextlib
+import os
+import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -17,6 +20,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acorn"))
 
 import acorn  # noqa: E402 - the path above
+from quartet import isa  # noqa: E402 - sw/ on the path, as for acorn
+from quartet.link import read_frame, to_words  # noqa: E402
 
 IDCODE = 0x0362D093                             # XC7A35T, without the version nibble
 TCK_KHZ = 1000                                  # top.sv follows up to 1.25 MHz at 25 MHz
@@ -31,6 +36,12 @@ STAT_DONE = 14                                  # bit of the STAT register, UG47
 
 
 class Card(acorn.Card):
+    def __init__(self, scan, scans=None):
+        """scans: several scans in a row with no more delay than needed, [(ir, data, bits)] -> [int]."""
+        super().__init__(scan)
+        self.scans = scans or (lambda items: [scan(*item) for item in items])
+        self.pins = Pins(self)
+
     def status(self):
         status = super().status()
         status.update({name: status[old] for old, name in STATUS.items()})
@@ -53,6 +64,96 @@ class Card(acorn.Card):
         self.phy_hold(False)
 
 
+class Pins(acorn.Pins):
+    def timed_drive(self, name, level):
+        """For the self-test: (time before, time after) a change of a ui pin, with one command to OpenOCD.
+
+        Between the two readings of TIMEL there are four scans and nothing else: USB is slow, and CAP comes round after
+        65,536 clocks. The first time is never after the edge and the second one never before it."""
+        frames = [read_frame(0, isa.sys_address(word), count) for word, count in (("TIMEH", 1), ("TIMEL", 2))]
+        high, both = ((acorn.USER1, acorn.spi_to_scan(frame), 8 * len(frame)) for frame in frames)
+        edge = (acorn.USER2, self.card._change(acorn.C_LEVEL + self._external(name), 1, level), acorn.REG_W)
+        answers = self.card.scans([high, both, edge, both])
+        (first,), (low, high), (low2, high2) = (
+            to_words(acorn.scan_to_spi(answers[i], len(frame)))[2:] for i, frame in ((0, frames[0]), (1, frames[1]), (3, frames[1])))
+        # TIMEH is read after TIMEL. If it has changed between them, the first time is the moment of that change, and the
+        # second one is 65,536 too late: more than is allowed, so the self-test tries again
+        return high << 16 | (low if high == first else 0), high2 << 16 | low2
+
+
+class Ocd(acorn.OpenOcd):
+    """OpenOCD with the USB of the Arty, which never keeps us waiting for long. It is a child of this program and runs as the same
+    user, so a hanging one is ended by its process number."""
+
+    TIMEOUT = 10                                    # seconds until it answers for the first time
+    COMMAND = 30                                    # for each answer after that
+    LEAVE = 5                                       # to end by itself, and again after the signal
+    OPEN = 2 * 10 + 10                              # the most that a start can take: the port, an answer, the end
+    CLOSE = 3 * LEAVE
+
+    def __init__(self, **options):
+        """Its own process group: Ctrl-C must not kill OpenOCD before the PHY is put back."""
+        self.hangs = self.ready = False
+        super().__init__(**{"command": ("openocd",), "adapter": list(ADAPTER), "group": 0, "idcode": IDCODE, **options})
+        self.socket.settimeout(self.COMMAND)
+        self.ready = True
+
+    def _open_log(self):
+        try:
+            return super()._open_log()
+        except OSError:                             # a full disk must not stop the end of a run
+            return open(os.devnull, "wb")
+
+    def command(self, text):
+        """After one answer that does not come, nothing waits again."""
+        if self.hangs:
+            raise RuntimeError("openocd does not answer any more")
+        try:
+            return super().command(text)
+        except TimeoutError:
+            if not self.ready:                      # _connect() knows what to do
+                raise
+            self.hangs = True
+            raise RuntimeError("openocd gave no answer in %d s" % self.socket.gettimeout()) from None
+
+    def instruction(self, ir):
+        """An IR scan alone. OpenOCD says nothing if it went well."""
+        self.ir = None
+        answer = self.command("irscan xc7.tap 0x%x" % ir)
+        if answer:
+            raise RuntimeError("irscan 0x%x: %s" % (ir, answer))
+
+    def scans(self, items):
+        """As scan() for each (ir, data, bits), in one command. OpenOCD does not read back the capture of the IR meanwhile: that
+        would be one more trip over USB each time."""
+        script, now = ["set quartet {}", "verify_ircapture disable"], self.ir
+        for ir, data, bits in items:
+            if ir != now:
+                script.append("irscan xc7.tap 0x%x" % ir)
+                now = ir
+            script.append("lappend quartet [drscan xc7.tap %d 0x%x]" % (bits, data))
+        script += ["verify_ircapture enable", "set quartet"]
+        self.ir = None                              # unknown if this is cut off
+        answers = self.command("; ".join(script)).split()
+        if len(answers) != len(items) or not all(re.fullmatch(r"[0-9a-fA-F]+", answer) for answer in answers):
+            raise RuntimeError("%d scans: %s" % (len(items), " ".join(answers)))
+        self.ir = now
+        return [int(answer, 16) for answer in answers]
+
+    def close(self):
+        with contextlib.suppress(OSError, RuntimeError):
+            self.socket.settimeout(self.LEAVE)
+            self.command("shutdown")
+        self.socket.close()
+        try:
+            self.process.wait(timeout=self.LEAVE)
+        except subprocess.TimeoutExpired:
+            self.process.kill()                     # this child, by its number
+            self.process.wait(timeout=self.LEAVE)
+        finally:
+            self.log.close()
+
+
 def reverse(word):
     return int("{:032b}".format(word)[::-1], 2)
 
@@ -69,31 +170,33 @@ def fpga_status(scan):
     return identity, status
 
 
-def boot_from_flash(ocd, wait=10.0, sleep=time.sleep):
-    """JPROGRAM: the FPGA forgets its design and loads the one of the flash of the board, as at power-up. It writes nothing.
-    Returns (IDCODE, STAT). Nobody asks during `wait` seconds, because a question could disturb the load: 17.5 Mbit at the
-    slowest usual 3 MHz are 6 s. If DONE is 0 then, it waits as long again."""
-    ocd.command("irscan xc7.tap 0x%x" % JPROGRAM)
-    ocd.command("irscan xc7.tap 0x%x" % BYPASS)
-    ocd.ir = None
+def is_ours(scan):
+    """Whether the design in the FPGA is the one of top.sv. The scan writes nothing: bit 167 is 0."""
+    return scan(acorn.USER2, 0, acorn.REG_W) & 0xFFFF == acorn.MAGIC
+
+
+def jprogram(ocd):
+    """The FPGA forgets its design and loads the one of the flash of the board, as at power-up. It writes nothing."""
+    ocd.instruction(JPROGRAM)
+    ocd.instruction(BYPASS)
+
+
+def after_boot(scan, wait=10.0, sleep=time.sleep):
+    """(IDCODE, STAT, whether our design is still there) after jprogram(). Nobody asks during `wait` seconds, because a question
+    could disturb the load: 17.5 Mbit at the slowest usual 3 MHz are 6 s. If DONE is 0 then, it waits as long again."""
     for _ in range(2):
         sleep(wait)
-        identity, status = fpga_status(ocd.scan)
+        identity, status = fpga_status(scan)
         if status >> STAT_DONE & 1:
             break
-    return identity, status
-
-
-def open_ocd():
-    """Its own process group: Ctrl-C must not kill OpenOCD before the PHY is put back."""
-    return acorn.OpenOcd(command=("openocd",), adapter=list(ADAPTER), group=0, idcode=IDCODE)
+    return identity, status, is_ours(scan)
 
 
 @contextlib.contextmanager
 def open_board():
-    ocd = open_ocd()
+    ocd = Ocd()
     try:
-        card = Card(ocd.scan)
+        card = Card(ocd.scan, ocd.scans)
         card.status()                           # fails if the bitstream is not there
         yield card
     finally:

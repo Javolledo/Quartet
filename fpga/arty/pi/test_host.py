@@ -2,12 +2,19 @@
 a Pi with a link; the others are made from it.
 
     .venv/bin/python -B fpga/arty/pi/test_host.py"""
+import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parents[2] / "acorn/pi"))
 
-from host import ABILITIES, FRAMES, MODES, Host, abilities  # noqa: E402 - the path above
+import look  # noqa: E402 - the path above
+import pack  # noqa: E402
+from host import ABILITIES, FRAMES, MODES, Host, abilities  # noqa: E402
 
 LINKED = """Settings for eth0:
 	Supported link modes:   10baseT/Half 10baseT/Full
@@ -47,7 +54,88 @@ class Fake(Host):
         return self.table["link" if "link" in argv else "addr" if "addr" in argv else "routes"]
 
     def network(self):
-        return [self.table["routes"]], ["192.0.2.1:/root"]
+        return [self.table["routes"]], ["192.0.2.9 via 192.0.2.1 dev eth0"], ["192.0.2.9:/root"]
+
+
+class Routes(Host):
+    """A Pi whose `ip` and /proc/mounts answer from a table."""
+
+    def __init__(self, default="default via 192.0.2.1 dev eth0 proto dhcp src 192.0.2.7 metric 100 ", more="", get="", source="192.0.2.9"):
+        super().__init__()
+        self.default, self.more, self.source = default, more, source
+        self.get = get or "192.0.2.9 via 192.0.2.1 dev eth0 src 192.0.2.7 uid 1000 \n    cache expires 31sec mtu 1500 \n"
+
+    def read(self, *argv):
+        if "get" in argv:
+            assert argv[4] == self.source
+            return self.get
+        return self.default + "\n" if "default" in argv else self.default + "\n" + self.more
+
+    def text(self, path):
+        return "%s:/root /media/root-ro nfs ro 0 0\nproc /proc proc rw 0 0\n" % self.source
+
+
+def routes():
+    """What counts as a change of the way of the Pi to its files. The old comparison, of all routes, fails the first two."""
+    def old(pi):
+        return sorted(line for line in pi.read("ip", "-4", "route").splitlines() if "169.254." not in line)
+
+    good = Routes()
+    harmless = (Routes(more="192.0.2.0/24 dev eth-fpga scope link linkdown\n"), Routes(more="198.51.100.0/24 dev eth0 scope link\n"),
+                Routes(get="192.0.2.9 via 192.0.2.1 dev eth0 src 192.0.2.7 uid 1000 \n    cache \n"))
+    assert all(pi.network() == good.network() for pi in harmless)
+    assert [old(pi) != old(good) for pi in harmless] == [True, True, False]
+    bad = (Routes(default="default via 192.0.2.1 dev eth-fpga"), Routes(default=""), Routes(source="192.0.2.10"),
+           Routes(get="192.0.2.9 dev eth-fpga src 192.0.2.7 uid 1000 \n    cache \n"))
+    assert all(pi.network() != good.network() for pi in bad)
+    return len(harmless), len(bad)
+
+
+def visitors():
+    """Who is logged in, from lists of processes. We are process 50. Times in seconds; the last look was at 1000."""
+    base = {1: (0, "/sbin/init", 0), 10: (1, "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", 1),
+            40: (10, "sshd-session: pi [priv]", 2000), 41: (40, "sshd-session: pi@notty", 2000), 42: (41, "bash -c python3 look.py", 2000),
+            50: (42, "python3 look.py", 2001), 51: (50, "ps -eo pid=,ppid=,args=", 2002), 43: (41, "tail -f ours", 2001),
+            20: (10, "sshd-session: pi [priv]", 500), 21: (20, "sshd-session: pi@notty", 500), 22: (21, "-bash", 501),
+            30: (1, "tmux new-session -t default", 400), 31: (30, "-zsh", 400)}
+    cases = {
+        "nobody new": ({}, 0), "a visitor who works as we do": ({60: (10, "sshd-session: pi [priv]", 1500), 61: (60, "sshd-session: pi@notty", 1500)}, 1),
+        "with the old name of sshd": ({61: (10, "sshd: pi@notty", 1500)}, 1), "a program in an old login": ({61: (22, "scp -t .", 1500)}, 1),
+        "a program in tmux": ({61: (31, "make", 1500)}, 1), "a service of the system": ({61: (1, "/usr/sbin/cron", 1500)}, 0)}
+    for what, (more, count) in cases.items():
+        table = base | more
+        found, notes = look.people({pid: entry[:2] for pid, entry in table.items()}, 1000, 50, lambda pid: table[pid][2])
+        assert len(found) == count, (what, found)
+        assert notes == ["1 older logins by ssh without anything new"] and not any(word in str(found) for word in ("pi", "scp", "make")), notes
+    return len(cases)
+
+
+def times():
+    now = time.time()
+    with mock.patch.dict("os.environ", TZ="Asia/Tokyo"):        # the zone of the computer changes nothing
+        time.tzset()
+        assert look.moment("2027-01-01 20:50") == 1798836600
+        assert "UTC" in look.clock() and "JST" in look.clock()
+        for ahead, good in ((-120, True), (120, False), (86400, False)):
+            try:
+                look.moment(time.strftime("%Y-%m-%d %H:%M", time.gmtime(now + ahead)))
+                assert good, ahead
+            except ValueError as error:
+                assert not good and "in the future" in str(error)
+    time.tzset()
+
+
+def packed():
+    """Only files that git tracks go into the archive."""
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        (root / "fpga/arty").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", name], check=True)
+        for file in ("known.py", "new.py"):
+            (root / "fpga/arty" / file).write_text("")
+        subprocess.run(["git", "-C", name, "add", "fpga/arty/known.py"], check=True)
+        with mock.patch.object(pack.words, "ROOT", root):
+            assert pack.files() == ["fpga/arty/known.py"]
 
 
 def main():
@@ -82,6 +170,12 @@ def main():
     finally:
         host.os.path.isdir, host.os.path.realpath = isdir, realpath
     print("the texts of ethtool are read right, and 4 wrong adapters are refused")
+    print("routes: %d harmless changes pass, %d others are noticed" % routes())
+    print("%d lists of processes: a new login is seen, an old one is counted, and nothing of it is printed" % visitors())
+    times()
+    print("--since is in UTC whatever the zone is, and not in the future")
+    packed()
+    print("the pack has only files that git tracks")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,10 @@
 """The tests of fpga/arty/pi/phy_tests.py in simulation, unchanged. The Pi is a small fake: its ethtool says what the partner of
 the model of the PHY got over the cable. A second lasts SECOND_NS."""
 import contextlib
+import os
+import socket
 import tempfile
+import threading
 from pathlib import Path
 
 import cocotb
@@ -15,10 +18,10 @@ import rig as common
 from common import delay, settle
 from host import FRAMES, MODES
 from rig import Failed, Log, Rig
-from test_top import Jtag
+from test_top import Jtag, bitbang
 
 common.no_interrupts = contextlib.nullcontext      # the tests run in a thread here, which cannot set signals
-ROUTES = (["default via 192.0.2.1 dev eth0"], ["192.0.2.1:/root"])
+ROUTES = (["default via 192.0.2.1 dev eth0"], ["192.0.2.9 via 192.0.2.1 dev eth0"], ["192.0.2.9:/root"])
 
 
 def modes(word):
@@ -33,7 +36,7 @@ class FakePi:
     """The methods of host.Host that the tests use, and a card whose JTAG is the one of the simulation."""
 
     def __init__(self, dut, card):
-        self.dut, self.card, self.changes = dut, card, 0
+        self.dut, self.card, self.ups, self.changes = dut, card, 0, 0
         self.second = float(dut.SECOND_NS.value)
         self.routes = ROUTES
 
@@ -49,9 +52,10 @@ class FakePi:
         while True:
             await ValueChange(link)
             self.changes += 1
+            self.ups += int(link.value)
 
-    def carrier_changes(self):
-        return self.changes
+    def carrier(self):
+        return self.ups, self.changes
 
     def network(self):
         return self.routes
@@ -109,13 +113,13 @@ async def passes(dut, seed, test, name, *extra):
 @cocotb.test()
 async def test_identity(dut):
     """P2. Seed 9201 for the phase of JTAG."""
-    await passes(dut, 9201, phy_tests.identity, "P2")
+    await passes(dut, 9201, phy_tests.identity, "P2", ROUTES)
 
 
 @cocotb.test()
 async def test_write_read(dut):
     """P3. Seed 9202."""
-    await passes(dut, 9202, phy_tests.write_read, "P3")
+    await passes(dut, 9202, phy_tests.write_read, "P3", ROUTES)
 
 
 @cocotb.test()
@@ -163,7 +167,7 @@ async def test_network_moves(dut):
     """If the way of the Pi to its files changes, the PHY goes into reset and the test stops. Seed 9206."""
     pi, rig = await start(dut, 9206)
     rig.name = "P4"
-    pi.routes = (["default via 192.0.2.9 dev eth-fpga"], ROUTES[1])
+    pi.routes = (["default via 192.0.2.8 dev eth-fpga"], *ROUTES[1:])
     try:
         await bridge(phy_tests.rounds)(rig, ROUTES)
     except Failed as error:
@@ -172,3 +176,53 @@ async def test_network_moves(dut):
         raise AssertionError("it did not stop")
     await delay(1000)
     assert int(dut.phy_rst_n.value) == 0
+
+
+@cocotb.test(skip=not os.getenv("OPENOCD"))
+async def test_openocd(dut):
+    """arty.Ocd with a real OpenOCD (image quartet-openocd:1) on the TAP of the simulation: the scans in one command, timed_drive(), and
+    the IR scans of jprogram(), which the simulation does not obey: our design still answers, and that is seen. OPENOCD=1 runs it."""
+    await settle()
+    await delay(30_000)
+    server = socket.create_server(("127.0.0.1", 0))
+    server.settimeout(60)
+    failed, seen = [], []
+
+    class Slow(arty.Ocd):
+        TIMEOUT = COMMAND = LEAVE = 100
+
+    def pi():                                   # an ordinary thread: it only talks to sockets
+        try:
+            adapter = ["bindto 0.0.0.0", "adapter driver remote_bitbang", "remote_bitbang host host.docker.internal",
+                       "remote_bitbang port %d" % server.getsockname()[1]]
+            ocd = Slow(port=6667, adapter=adapter,
+                       command=("docker", "run", "--rm", "-p", "127.0.0.1:6667:6667", "quartet-openocd:1", "openocd"))
+            try:
+                card = arty.Card(ocd.scan, ocd.scans)
+                card.clear()
+                word = (arty.acorn.USER2, 0, arty.acorn.REG_W)
+                assert ocd.scans([word, (arty.IDCODE_IR, 0, 32), word]) == [ocd.scan(*word), arty.IDCODE, ocd.scan(*word)]
+                start = card.link.time(0)
+                before, after = card.pins.timed_drive("ui3", 1)
+                end = card.link.time(0)
+                assert start < before < after < end, (start, before, after, end)
+                assert card.status()["control"] >> arty.acorn.C_LEVEL + 8 & 1 == 1
+                seen.append((before, after))
+                arty.jprogram(ocd)
+                assert arty.is_ours(ocd.scan)
+                try:
+                    ocd.scans([(0x1000000, 0, 8), (arty.acorn.USER2, 0, 0)])
+                except RuntimeError:
+                    seen.append("a scan that OpenOCD refuses is an error")
+            finally:
+                ocd.close()
+        except BaseException as error:          # noqa: BLE001 - the test reports it
+            failed.append(error)
+
+    thread = threading.Thread(target=pi, daemon=True)
+    thread.start()
+    await bitbang(dut, server)
+    thread.join(60)
+    server.close()
+    assert len(seen) == 2 and not failed, (seen, failed)
+    dut._log.info("%d clocks between the two times", seen[0][1] - seen[0][0])

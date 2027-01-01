@@ -4,6 +4,17 @@ Written on 1 January 2027, before the first load on the board. A result that doe
 and is reported as one. A condition changes only by a new commit of this file that says why, before the run it applies
 to.
 
+**Changed on 1 January 2027, still before the first load,** after an independent review of the scripts:
+
+| Where | Before | Now | Why |
+|---|---|---|---|
+| P1 | 12 of 12 stages, or a fail | a third result, "not measured", if the link is too slow for one check of the stage `efpga` | The check needs two readings of the clock of the chip less than 65,536 clocks apart. If USB cannot do that, it says nothing about the chip |
+| P4 | no link is a fail | "not measured" if the link never comes and the adapter has had none since the Pi started | Then the cable may not be there |
+| P0 to P4 | the whole list of routes is the same | the default routes, the way to the computer with the files of the Pi, and the sources of its file systems are the same. Looked at during every test | A route that comes with the new link changes nothing for the files of the Pi |
+| The end | DONE and the IDCODE are right | also, our design does not answer any more | Both are right for our own design too, so they did not show that the FPGA had loaded its flash |
+| The end | always JPROGRAM | only if the design in the FPGA is ours | It would erase the design of somebody else |
+| Limits | 120, 300, 60, 60 and 420 s | 90, 120, 30, 30 and 240 s, from estimates | With them the run and its end take less than 17 minutes whatever hangs |
+
 The Arty has an Ethernet PHY, the DP83848J of Texas Instruments, with its management port (MDIO) on two balls of the
 FPGA. Our chip writes by MDIO what the PHY offers over the cable, and starts a new negotiation. At the other end of the
 cable is a network adapter of a Raspberry Pi. Its chip and its Linux driver are not ours, and `ethtool` says what they
@@ -16,8 +27,8 @@ The frozen RTL of `src/`, unchanged, with two clusters, behind [`top.sv`](top.sv
 Yosys 0.64, nextpnr-xilinx 0.9.8 and Project X-Ray.
 
 The bitstream is `quartet-arty-s1.bit`, built from a clean clone of commit 9d2c683. SHA-256:
-`91611322288938ad5e93d76a6c09a78256efa4f9daf6a161e7b86c8d82828c24`. Another build of the same commit has another one: the file
-begins with the time at which it was made.
+`91611322288938ad5e93d76a6c09a78256efa4f9daf6a161e7b86c8d82828c24`. Another build of the same commit has another one:
+the file begins with the time at which it was made.
 
 It goes into the memory of the FPGA (`openFPGALoader -b arty FILE`). **The flash of the board is never written:** no
 script here has the option `-f`, and the balls of the flash are not in the design.
@@ -30,8 +41,8 @@ The clock is 25 MHz, which is also the clock that the PHY needs. After routing, 
 **The tool does not know the speed grade of this part.** The board has an `xc7a35ticsg324-1L`. Project X-Ray has one set
 of delays, and nextpnr-xilinx uses it for every grade. It looks like the one of the grade -1: that is our guess, from
 the delay of a LUT. The data sheet DS181 says that a -1LI at 0.95 V has the same speed specification as a -1. If both
-are wrong, every delay could still be 41 % longer. The tool is not a vendor sign-off and checks no hold times. P0
-and P1 are the check on the real part.
+are wrong, every delay could still be 41 % longer. The tool is not a vendor sign-off and checks no hold times. P0 and P1
+are the check on the real part.
 
 ## Pins
 
@@ -80,22 +91,31 @@ asks for nothing else.
   address, and the default route and the root file system (NFS) are on the other one.
 - It is up, without a carrier. We need no change of it.
 
+Before the load `run.py` reads how many times the adapter has had a link since the Pi started. If that is 0, the cable
+may not be there: see P4.
+
 Linux may do by itself what it does when a cable comes up, such as asking for an address. Nobody answers it: TX_EN is 0.
-Even so, the scripts compare the routes and the root file system from before the load with those after each link. If
-they have changed, the PHY goes into reset, which takes the link down, and the tests stop.
+Even so, the scripts compare three things from before the load with those during every test: the default routes, the way
+to the computer that has the files of the Pi (`ip route get`), and the sources of its network file systems. If one has
+changed, the PHY goes into reset, which takes the link down, and the tests stop.
 
 ## Rules for every run
 
 1. **Look again right before the load** with [`pi/look.py`](pi/look.py): terminals, tmux, programs on the board or the
-   adapter (`tcpdump` too), and the dates in the home folder, against the last look. **If anything has changed, nothing
-   is loaded**, and a person decides. `run.py` does the same look itself and refuses to start.
+   adapter (`tcpdump` too), logins by ssh without a terminal, programs in older logins or in tmux, and the dates in the
+   home folder, against the last look, whose time is given in UTC. **If anything has changed, nothing is loaded**, and a
+   person decides. `run.py` does the same look itself and refuses to start. At the last look there were 28 older logins
+   without a terminal and without a program that we know: they are counted and printed, and only what is newer is a
+   reason to leave.
 2. On the Pi we only read: `ethtool NAME`, `ip` and files of `/sys` and `/proc`. No `sudo`, no `ethtool -s`, no `ip link
    set`. [`pi/host.py`](pi/host.py) has a list of the commands that it may call.
 3. The folder of the other visitor is neither opened nor listed.
 4. No Reset on the page of the board, because it would delete that folder. The end is the one below.
-5. No shared session, no key of ours, nothing private on the screen or in the name of a file.
+5. No shared session, no key of ours, nothing private on the screen or in the name of a file. Of other people the
+   scripts print only numbers: no name, no command line, no file.
 6. One run. No condition changes on the way, and there is no second try.
-7. The log is copied, also that of a run that fails.
+7. The log is copied to our computer while the run goes, every 10 s, and once more at the end, also that of a run that
+   fails.
 
 ## The run
 
@@ -106,19 +126,31 @@ tar -xzf quartet-acorn.tar.gz && cd quartet-acorn
 sha256sum ../quartet-arty-s1.bit
 python3 fpga/arty/pi/look.py --since "2027-01-01 20:50"
 # only if it ends with "nobody is here, and the adapter is the right one":
-setsid nohup python3 fpga/arty/pi/run.py --bit ../quartet-arty-s1.bit --since "2027-01-01 20:50" --out ../quartet-log >../quartet-run.out 2>&1 &
+python3 fpga/arty/pi/run.py --bit ../quartet-arty-s1.bit --since "2027-01-01 20:50" --out ../quartet-log --detach ../quartet-run.out
 ```
+
+`look.py` prints the time of the Pi, in its zone and in UTC. A `--since` in the future is refused, because it would hide
+everybody. `run.py` looks first, and then goes on in the background in a session of its own.
 
 ### The end
 
-It always comes, also after a fail, an exception, a time limit or a signal to stop:
+It always comes, also after a fail, an exception, a time limit, a full disk or a signal to stop:
 
 1. MDC and MDIO released. If P3 or P4 had begun, register 4 is back at `01E1` with a new negotiation.
-2. The FPGA loads again the design of the flash of the board: the instruction JPROGRAM over JTAG, which writes nothing.
-   After 10 s without questions, DONE must be 1 and the IDCODE that of an XC7A35T. This also ends the clock of the PHY.
-3. `openFPGALoader -b arty --detect`. OpenOCD takes the first port of the USB from the serial driver and does not give
-   it back; openFPGALoader does. `/dev/ttyUSB0` and `/dev/ttyUSB1` must be there.
-4. The routes and the root file system must be as at the start.
+2. **Is the design in the FPGA ours?** Our registers answer `AC07` in the JTAG instruction USER2. If they do not, the
+   log says "not ours, left alone", and nothing is done to the FPGA: nothing of ours was loaded, or somebody else has
+   loaded something, or the board had no power. If a load of ours had begun, the run fails. A load of ours that breaks
+   off leaves the FPGA empty, and it stays so until the next load or power-up.
+3. If it is ours, the FPGA loads again the design of the flash of the board: the instruction JPROGRAM over JTAG, which
+   writes nothing. After 10 s without questions **our registers must not answer any more**, DONE must be 1 and the
+   IDCODE that of an XC7A35T. This also ends the clock of the PHY.
+4. If OpenOCD does not start or does not answer, it is ended (our own process, by its number) and steps 2 and 3 are
+   tried once more. If that fails too, and the last thing that we know is that the design is ours,
+   `openFPGALoader -b arty --reset` does the same as JPROGRAM by another program. The run has then failed, because nobody has seen the
+   result. If we do not know whose design it is, it is left alone.
+5. `openFPGALoader -b arty --detect`. OpenOCD takes the first port of the USB from the serial driver and does not give
+   it back; openFPGALoader does. `/dev/ttyUSB0` and `/dev/ttyUSB1` must be there as they were before the load.
+6. The routes and the file systems must be as at the start.
 
 Then, by hand: the log is copied, and our files are deleted **by their names, without a wildcard**:
 `quartet-acorn.tar.gz`, `quartet-arty-s1.bit`, `quartet-run.out` and the folders `quartet-acorn` and `quartet-log`.
@@ -131,7 +163,9 @@ lines of our links.
 
 | What is cut | How the board is left | What we do |
 |---|---|---|
-| Our connection | The run goes on by itself (`setsid`, `nohup`) and ends as above, in 17 minutes at most by its limits | Connect again, wait for the line `summary` of `quartet-log/*/run.txt`, copy the log |
+| Our connection | The run goes on by itself (`--detach`) and ends as above, in 17 minutes at most, by its limits | Connect again, wait for the line `summary` of `quartet-log/*/run.txt`, copy the log |
+| **Another visitor presses Reset on the page of the board** | The home folder of the Pi goes back to its first state, with our files and the log, and the run ends where it was. If the FPGA keeps its power it may still have our design | We do not fight for the board. `pi/look.py`. If nobody is there, the archive again and `run.py --finish`. If somebody is, nothing. What we have is the copy of the log of at most 10 s before, and the run counts as cut |
+| **Another visitor loads a design** | Theirs is in the FPGA | The next test fails, and the end leaves it alone |
 | The program is killed | Our design stays in the memory of the FPGA. The PHY may have another set of abilities, and the link may be up. Nothing is in the flash | `pi/look.py` first. An `openocd` with our lines for the adapter may be left: it is ours, and is ended by its number. If nobody has come, `python3 fpga/arty/pi/run.py --finish`, which is only the end. No second run |
 | The same, and somebody has come | the same | Nothing: their own load replaces our design. We say so in the result |
 | The power of the board | The FPGA loads its flash by itself | The run fails at its next step. `--finish`, and the log |
@@ -140,15 +174,30 @@ lines of our links.
 ## Tests
 
 [`pi/run.py`](pi/run.py) runs them in this order, with one log. If one fails, no later one runs. The only exception is
-P1: it is about the chip alone, and the others say something also without it. "All passed" needs P1 too.
+P1: it is about the chip alone, and the others say something also without it. "All passed" needs P1 too. A route that
+changes stops everything, in P1 too.
+
+A test has one of three results: passed, failed, or **not measured**. The last one is neither of the other two, is
+reported as what it is, and the run is then not "all passed".
 
 | Test | Limit | Negative control |
 |---|---|---|
-| P0 load and host port | 120 s | before the load the chip does not answer |
-| P1 self-test | 300 s | told that the clock is 60 MHz, stage `deadline` fails |
-| P2 who is there | 60 s | with MDC and MDIO released nobody answers |
-| P3 register 4, all sets | 60 s | the same write to address 2 changes nothing |
-| P4 eight rounds over the cable | 420 s | a write without a new negotiation is not seen; with an empty set there is no link |
+| P0 load and host port | 90 s | before the load the chip does not answer |
+| P1 self-test | 120 s | told that the clock is 60 MHz, stage `deadline` fails |
+| P2 who is there | 30 s | with MDC and MDIO released nobody answers |
+| P3 register 4, all sets | 30 s | the same write to address 2 changes nothing |
+| P4 eight rounds over the cable | 240 s | a write without a new negotiation is not seen; with an empty set there is no link |
+
+Where the limits come from. A command to OpenOCD takes 0.3 to 0.8 ms on this Pi: that is a guess, nobody has measured
+it.
+
+- P0: 10 s of waiting, 4 s for the load and a few starts of OpenOCD, about 20 s.
+- P1: the self-test sends 31,354 commands with 3.7 Mbit, counted on the model of the chip. At 0.83 ms and 1 MHz that is
+  26 + 4 = 30 s. With 120 s a command could take 3.7 ms.
+- P2 and P3: about 1,000 commands each, 1 to 2 s.
+- P4: a link takes 4 to 5 s, so about 70 s. If each wait took all the time that it may, 197 s.
+- All together: 510 s for the tests, 35 s after each one to put the PHY back and end OpenOCD, and 277 s for the end.
+  That is 962 s, less than the 17 minutes (1,020 s) above.
 
 A test whose negative control did not run has failed.
 
@@ -156,16 +205,21 @@ A test whose negative control did not run has failed.
 
 **Pass:** the FPGA is an XC7A35T; the SHA-256 of the file on the Pi is the one above; openFPGALoader ends well; DONE is
 1; the chip says 25 MHz, ID `5112` and SIZE `0102`; its time advances at 25 MHz within 0.5 % over 10 s of the clock of
-the Pi; the routes of the Pi are as before the load, because the link may already be up.
+the Pi; the routes of the Pi are as before the load. That is looked at here and during all the tests that follow,
+because the link may already be up.
 
 ### P1: self-test
 
 `sw/demo_board/selftest.py` with the pins of the chip driven and read through JTAG, the PHY released. **Pass:** 12 of 12
 stages.
 
-Before this plan, its stage `efpga` was changed: it reads the time right after the edge, before `CAP` and not after it.
-`CAP` has 16 bits and comes round in 2.6 ms at 25 MHz, and USB is slower than the JTAG of the Acorn. The window in which
-`CAP` has to be is now shorter, so the stage is stricter.
+**What a link that is too slow means.** The stage `efpga` reads the time of the chip, moves a pin, reads the time again,
+and expects `CAP`, the time of that edge, in between. `CAP` has 16 bits and comes round every 65,536 clocks, 2.62 ms at
+25 MHz. Before, six commands to OpenOCD were between the two times. Now there are four, in one line of Tcl, and OpenOCD
+does not read back the IR meanwhile. If even so the two times are 65,536 clocks or more apart in all of ten tries, that
+check is **not measured**: then P1 is "not measured", unless another check fails, which makes it "failed". The log has
+the shortest and the longest of these spans, also if all is well. On the C++ model of the chip, with the same time for
+each command, the limit is between 0.55 and 0.6 ms; before, it was between 0.3 and 0.4.
 
 ### P2: who is there
 
@@ -190,18 +244,21 @@ pause and asymmetric pause. **Pass:** after a reset it reads `01E1`; all 64 sets
 
 ### P4: eight rounds over the cable
 
-After a reset of the PHY the link has to come by itself. Then eight rounds. In each one the Pi draws a set of the six
-bits with its own source of random numbers, with one mode at least and never the last set again. There is no seed, so
-nobody can know the sets before; the log has them. Our chip writes the set into register 4 and starts a new negotiation
-(bit 9 of register 0).
+After a reset of the PHY the link has to come by itself. If it does not, and the adapter has had no link since the Pi
+started, P4 is "not measured": the cable may not be there. If it had one before, P4 has failed. Then eight rounds. In
+each one the Pi draws a set of the six bits with its own source of random numbers, with one mode at least and never the
+last set again. There is no seed, so nobody can know the sets before; the log has them. Our chip writes the set into
+register 4 and starts a new negotiation (bit 9 of register 0).
 
 **Pass, in each round:**
 
-1. The link goes down and comes back in 15 s at most.
+1. The link comes up once more, in 15 s at most, and `ethtool` knows its speed. It is up before each round, so it goes
+   down first. In the last negotiation, after the empty set, it is down before.
 2. **`ethtool` says that the partner of the Pi advertises exactly the set that our chip wrote.**
 3. Our chip reads register 4 back, equal.
 4. Register 5 has, in the same six bits, what `ethtool` says that the Pi advertises, whatever that is.
-5. Register 1 says link and negotiation complete. It is read twice: its link bit remembers a loss until the first read.
+5. Register 1 says link and negotiation complete, in 3 s at most. It is read twice at least: its link bit remembers a
+   loss until the first read, and the PHY may see the link later than the Pi.
 6. The speed that `ethtool` gives is the best one that both offer.
 
 **In which sets the link must come.** The adapter offers the four modes of 10 and 100 Mbit/s. So with one mode at least
@@ -243,14 +300,22 @@ model of the PHY and a small `ethtool` that says what the partner of the model g
 
 - Without a cable P4 stops before its first round, and if the routes change the PHY goes into reset.
 - After the load MDC and MDIO are released, and a wrong level of an address ball is noticed.
-- [`pi/test_host.py`](pi/test_host.py): the texts of `ethtool` for all 64 sets, and four wrong adapters, each one
-  refused.
-- [`pi/test_run.py`](pi/test_run.py): 14 ways for a run to go, without a board. Somebody is there or the adapter is
-  wrong: nothing is done. Another FPGA or another SHA-256: nothing is loaded. After every fail the end comes.
-- [`pi/look.py`](pi/look.py) in a Linux container: an open terminal, an attached tmux, a `tcpdump` and a newer folder of others are each noticed.
-- OpenOCD 0.12 takes the lines for the USB chip of the Arty, and stops because there is none here.
+- [`pi/test_host.py`](pi/test_host.py): the texts of `ethtool` for all 64 sets; four wrong adapters, each one refused;
+  three harmless changes of the routes and four others; six lists of processes with and without visitors; the time in
+  UTC; the archive has only files that git tracks.
+- [`pi/test_run.py`](pi/test_run.py): the whole `run.py` on [a board, a PHY and a Pi without hardware](pi/fake.py), with
+  the proportions of the real times (5 ms for an operation over MDIO, 1.5 s of silence before a negotiation). 23 ways
+  for a run to go; five errors of the script that the review found, put back and noticed; a full disk; a visitor who
+  loads at 155 different moments; and every step that can hang, hanging alone, with all that follow, or just not
+  hanging, 2,436 in all. The end always came.
+- [`pi/test_ocd.py`](pi/test_ocd.py): real processes that hang in the place of OpenOCD. Each one is ended in time.
+- [`sim/test_usb.py`](sim/test_usb.py): the numbers of P1 about a slow link, and a wrong `CAP` is still an error.
+- [`pi/look.py`](pi/look.py) in a Linux container: an open terminal, an attached tmux, a `tcpdump`, a new login by ssh
+  and a newer folder of others are each noticed.
+- With a real OpenOCD 0.12 on the simulation (`OPENOCD=1`): the line of Tcl of P1, and a JPROGRAM that has no effect is
+  seen. It also takes the lines for the USB chip of the Arty, and stops because there is none here.
 
-**Not checked before the run:** JTAG over the USB of the Arty, and its speed; the read of DONE and JPROGRAM on a real
-FPGA; the lines of `ethtool` about the partner on this adapter (we have them from the source of its driver, because
-without a carrier it does not print them); whether the adapter notices a new cable by itself; the routes to the pads,
-which the timing report leaves out.
+**Not checked before the run:** JTAG over the USB of the Arty, and its speed, which decides whether P1 can measure all;
+the read of DONE and JPROGRAM on a real FPGA; the lines of `ethtool` about the partner on this adapter (we have them
+from the source of its driver, because without a carrier it does not print them); whether the adapter notices a new
+cable by itself; the routes to the pads, which the timing report leaves out.

@@ -2,7 +2,7 @@
 
     .venv/bin/python -B fpga/acorn/pi/pack.py [OUT.tar.gz]     with the packages of sw/requirements.txt
 
-The files are those that git knows or would add, so no cache and no build output. commit.txt says from which commit,
+The files are those that git knows: a new one that nobody has added stays out, and so do caches and build output. commit.txt says from which commit,
 and words.json has the eFPGA words, which the Pi cannot compile."""
 import subprocess
 import sys
@@ -32,11 +32,15 @@ def anonymous(info):
     return info
 
 
+def files():
+    names = git("ls-files", "-z", "--cached", "--", *FOLDERS).split("\0")
+    return [name for name in names if name and (words.ROOT / name).is_file()
+            and not name.startswith(("fpga/acorn/sim/", "fpga/arty/sim/"))]
+
+
 def main(arguments):
     out = arguments[0] if arguments else "quartet-acorn.tar.gz"
-    names = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *FOLDERS).split("\0")
-    names = [name for name in names if name and (words.ROOT / name).is_file()
-             and not name.startswith(("fpga/acorn/sim/", "fpga/arty/sim/"))]
+    names = files()
     commit = git("rev-parse", "HEAD").strip()
     if git("status", "--porcelain", "--", *FOLDERS).strip():
         commit += ", with changes that are not committed"

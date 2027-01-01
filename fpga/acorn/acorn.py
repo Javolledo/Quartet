@@ -90,12 +90,16 @@ class Card:
                                % (result["magic"], MAGIC))
         return result
 
-    def _set(self, at, width, value):
+    def _change(self, at, width, value):
+        """The scan of USER2 that changes one field."""
         if self.control is None:                # what another program left stays
             status = self.status()
             self.control = status["control"] | status["flash_on"] << C_FLASH
         self.control = self.control & ~((1 << width) - 1 << at) | value << at
-        self.scan(USER2, self.control | 1 << REG_W - 1, REG_W)
+        return self.control | 1 << REG_W - 1
+
+    def _set(self, at, width, value):
+        self.scan(USER2, self._change(at, width, value), REG_W)
 
     def clear(self):
         """All wires released, virtual drivers off, chip out of reset: the state after the load."""
@@ -200,6 +204,8 @@ def header_gpio_chip():
 class OpenOcd:
     """An OpenOCD that stays up, spoken to over its Tcl port: scan() is irscan and drscan."""
 
+    TIMEOUT = 600                                   # seconds for one answer: the simulation is slow
+
     def __init__(self, port=6666, command=("sudo", "openocd"), adapter=None, group=None,
                  idcode=IDCODE):
         """adapter: the lines of OpenOCD that choose another adapter: the simulation, or the Arty with its idcode.
@@ -216,7 +222,7 @@ class OpenOcd:
         arguments = list(command)
         for line in setup:
             arguments += ["-c", line]
-        self.log = tempfile.NamedTemporaryFile(prefix="openocd-", suffix=".log", delete=False)
+        self.log = self._open_log()
         self.process = subprocess.Popen(arguments, stdout=self.log, stderr=subprocess.STDOUT, process_group=group)
         self.ir, self.answers, self.owed = None, bytearray(), 0
         try:
@@ -226,16 +232,21 @@ class OpenOcd:
             self.process.wait(timeout=10)
             raise
 
+    def _open_log(self):
+        return tempfile.NamedTemporaryFile(prefix="openocd-", suffix=".log", delete=False)
+
     def _connect(self, port):
         for _ in range(100):                        # until it answers: a forwarded port accepts before that
             try:
-                self.socket = socket.create_connection(("127.0.0.1", port), timeout=600)
+                self.socket = socket.create_connection(("127.0.0.1", port), timeout=self.TIMEOUT)
                 try:
                     self.command("version")
                 except (OSError, RuntimeError):
                     self.socket.close()
                     raise
                 break
+            except TimeoutError:
+                raise RuntimeError("openocd does not answer, see %s" % self.log.name) from None
             except (OSError, RuntimeError):
                 if self.process.poll() is not None:
                     raise RuntimeError("openocd ended with status %d, see %s"

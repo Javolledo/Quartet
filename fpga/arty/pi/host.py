@@ -6,6 +6,7 @@ witness of the tests: nothing of ours is between the cable and that text."""
 import glob
 import os
 import re
+import signal
 import subprocess
 import time
 
@@ -27,9 +28,31 @@ def abilities(text, whose):
     return sum(MODES.get(word, 0) for word in found[1].split()) | FRAMES[pause[1]]
 
 
+def bounded(argv, timeout, leave=5):
+    """(exit status, text) of a program, in `timeout` + `leave` seconds at most: it is ended if it takes longer, and left alone
+    if it does not end even so."""
+    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    try:
+        text, _ = child.communicate(timeout=timeout)
+    except BaseException:
+        child.kill()
+        try:
+            child.communicate(timeout=leave)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    return child.returncode, text
+
+
+def way(text):
+    """A line of `ip route` without what changes by itself."""
+    return " ".join(re.sub(r"\b(uid|expires|cache)\b( \S+)?", "", text.strip().split("\n")[0]).split())
+
+
 class Host:
     now = staticmethod(time.monotonic)
     sleep = staticmethod(time.sleep)
+    alarm = staticmethod(signal.alarm)              # seconds until run.py stops a step, 0 for never
 
     def __init__(self, adapter=ADAPTER):
         self.adapter = adapter
@@ -38,8 +61,7 @@ class Host:
     def read(self, *argv):
         if argv[0] not in READS:
             raise ValueError("%s is not one of the commands that only read" % argv[0])
-        return subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                              timeout=20, check=False).stdout
+        return bounded(argv, 10)[1]
 
     def ethtool(self):
         """All that the driver says. "Link detected" has to be in it."""
@@ -48,16 +70,24 @@ class Host:
             raise RuntimeError("ethtool says nothing of %s: %s" % (self.adapter, text.strip()[-200:]))
         return text
 
-    def carrier_changes(self):
-        with open("/sys/class/net/%s/carrier_changes" % self.adapter) as handle:
-            return int(handle.read())
+    def carrier(self):
+        """(how many times the link came up, how many times it went up or down) since the Pi started."""
+        return tuple(int(self.text("/sys/class/net/%s/%s" % (self.adapter, name))) for name in ("carrier_up_count", "carrier_changes"))
+
+    def text(self, path):
+        with open(path) as handle:
+            return handle.read()
+
+    def serial_ports(self):
+        return [name for name in ("/dev/ttyUSB0", "/dev/ttyUSB1") if os.path.exists(name)]
 
     def network(self):
-        """What must not move during the run: the routes, and where the root file system comes from."""
-        routes = sorted(line for line in self.read("ip", "-4", "route").splitlines() if "169.254." not in line)
-        with open("/proc/mounts") as handle:
-            files = [line.split()[0] for line in handle if line.split()[2].startswith("nfs")]
-        return routes, files
+        """What must not move during the run: the default routes, the way to the computer with the files of the Pi, and where its file
+        systems come from. Other routes may come with a link and change nothing for it."""
+        files = sorted({line.split()[0] for line in self.text("/proc/mounts").splitlines() if line.split()[2].startswith("nfs")})
+        servers = sorted({name.split(":")[0] for name in files if ":" in name})
+        ways = [way(self.read("ip", "-4", "route", "get", server)) for server in servers]
+        return sorted(map(way, self.read("ip", "-4", "route", "show", "default").splitlines())), ways, files
 
     def wrong_adapter(self):
         """Reasons why this adapter could be the one that the Pi needs, or cannot be a witness. None of them may be there."""
@@ -65,13 +95,11 @@ class Host:
         base = "/sys/class/net/" + self.adapter
         if not os.path.isdir(base):
             return ["there is no %s" % self.adapter]
-        routes, files = self.network()
-        servers = {name.split(":")[0] for name in files if ":" in name}
-        ways = routes + [self.read("ip", "-4", "route", "get", server) for server in servers]
-        if any("dev %s" % self.adapter in way for way in ways):
+        routes, ways, files = self.network()
+        if any("dev %s" % self.adapter in line for line in routes + ways):
             found.append("a route goes through it")
-        if not files or not routes:
-            found.append("no file system of the network or no route was seen: this check proves nothing")
+        if not files or not routes or not ways or not all(" dev " in line for line in routes + ways):
+            found.append("no file system of the network or no way to it was seen: this check proves nothing")
         address = self.read("ip", "-o", "-4", "addr", "show", "dev", self.adapter)
         if re.search(r"inet (?!169\.254\.)", address):
             found.append("it has an address")
