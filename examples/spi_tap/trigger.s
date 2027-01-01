@@ -19,7 +19,10 @@
 ;   11 OPCODE   opcode / 2 in the low byte    12 SLOT  address of the time of the bit in the first byte
 .equ OPCODE_FAST, 4
 .equ START, 1               ; MAIL0: the address is at A9
-.equ LOG_SPEED, 9           ; clocks of six bits: the host has to know if the clock was too fast for a true log
+.equ LOG_A7, 9              ; times of four bits, for the host: if the clock was too fast for a true log, and which bit was the last one
+.equ LOG_A1, 10
+.equ LOG_A0, 5              ; these two words are of the partner when there is data. It writes them later
+.equ LOG_D7, 6
 .equ TIMES, 56              ; to 63: the times of the bits of the first byte. The host keeps its tables out of here
 
         jmp   idle
@@ -67,14 +70,17 @@ start:  ld    r5, PAIR.3            ; COUNT
         waite LU.EV0
         ld    r2, PAIR.2            ; LOG
         waite LU.EV0
+        st    r1, [r2+LOG_A7]
         waite LU.EV0                ; A1
         ld    r3, LU.CAP
-        sub   r3, r1                ; six bits
-        st    r3, [r2+LOG_SPEED]
+        st    r3, [r2+LOG_A1]
         waite LU.EV0
+        ld    r3, LU.CAP
+        st    r3, [r2+LOG_A0]
         waite LU.EV0                ; D7
         ld    r1, LU.CAP
         st    r1, [TIMES]
+        st    r1, [r2+LOG_D7]
         waite LU.EV0
         ld    r1, LU.CAP
         st    r1, [TIMES+1]

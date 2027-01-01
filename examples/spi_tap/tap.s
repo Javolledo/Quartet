@@ -1,6 +1,7 @@
 ; Follows what the controller reads, and gives the line unit the bytes to change. Its partner runs trigger.s.
 ;
-; The receiver gives a word every four bits. The words end at bits A1 of the address, and at D5 and D1 of every byte (see spi_tap.v).
+; The receiver gives a word every four bits, but the third one of a command has only three: A23 to A21. So from there on the words end at
+; bit A1 of the address, and at D5 and D1 of every byte.
 ; This thread reads every word, also those of the data that it does not need. So a word that gets lost is an error in ERR2, and
 ; the host knows that the clock was too fast, or the select too short.
 ;
@@ -26,6 +27,9 @@
 .equ FIRST, 6               ; for the partner: the words of the first two bytes of a read
 .equ SECOND, 9
 .equ OPCODE, 11             ; for the partner: opcode / 2 in the low byte
+.equ FOUR_BITS, 13          ; LU.CTRL with this size of a word
+.equ THREE_BITS, 14
+.equ BEGUN, 15              ; mask for LU.STAT: a word has begun, or the select is high
 
 .equ BYTES, 16
 .equ RUNS, 17
@@ -38,10 +42,13 @@
 .equ LOG_END_LEFT, 6
 .equ NO_CHANGE, 64
 .equ LOG_KIND, 7            ; high half of the last line, or one of these two in the high byte
-.equ NO_DATA, 0x80          ; low byte: words received
+.equ NO_DATA, 0x80          ; low byte: words received, or r7 if A1 came
 .equ FIRST_BYTE, 0x90       ; the command ended in the first byte. Low byte: r7
-.equ LOG_NEXT, 8            ; address of the next entry: the host writes the ring. The partner writes one word more, the speed
+.equ LOG_NEXT, 8            ; address of the next entry: the host writes the ring
+.equ LOG_A1, 10             ; time of A1. The partner writes it, and the ones of A7, A0 and D7. NOT_FOLLOWED: it gave a pulse
+.equ LOG_LAST, 11           ; time of the last bit, if the command ended near A0
 
+.equ NOT_FOLLOWED, 4
 .equ EV_SELECT, 8           ; LU.EV1 in the mask of waite: the select rose
 .equ RECEIVED, 2            ; LU.RXF
 .equ OPCODE_FAST, 4         ; the bit of [OPCODE] that tells 0Bh from 03h
@@ -55,11 +62,24 @@
 
 ; The end of a command, in each place where it can come. From here to the next command every instruction counts: it adds to the
 ; time that the select has to stay high. So the host does the arithmetic. The longest way goes straight on.
+short_0:
+        ldi   r4, 0                 ; words received
+        jmp   head
+short_1:
+        ldi   r4, 1
+        jmp   head
+short_2:
+        ldi   r4, 2
+        jmp   head
+short_3:
+        ldi   r4, 3
+head:   ld    r6, LU.RXS
+        st    r5, LU.CTRL           ; the next command begins with four bits, wherever this one ended
+        jmp   short
 short_a5:
-        addi  r4, 1
+        ldi   r4, 6
 short:  st    r6, [r2+LOG_LINE]     ; the last 16 bits
         st    r7, [r2+LOG_OFFSET]   ; if one more word came together with the end, the host counts it
-        sub   r4, r3
 kind:   ldih  r4, NO_DATA
         st    r4, [r2+LOG_KIND]
         jmp   finish
@@ -69,8 +89,11 @@ cut:    tsti  r7, RECEIVED
         jmp   kind
 nodata: ld    r3, LU.RXS            ; A15..A0
         st    r3, [r2+LOG_OFFSET]
-        ldi   r4, 8
-        jmp   kind
+        ld    r3, LU.CAP
+        st    r3, [r2+LOG_LAST]
+        ldih  r7, NO_DATA           ; its low byte is 8 or more, for EV_SELECT is in it
+        st    r7, [r2+LOG_KIND]
+        jmp   finish
 half:   swap  r7, r7                ; the select rose after D5. The high byte tells it to the host, and if the word of D1 came too.
         or    r4, r7                ; With 32 words left, r6 is not yet the new line
         or    r0, r0
@@ -96,17 +119,60 @@ idle:   waitp CS, 0
         nowh  r1
         st    r0, [r2+LOG_TIME]
         st    r1, [r2+LOG_TIME+1]
+        ldi   r4, NOT_FOLLOWED
+        st    r4, [r2+LOG_A1]
+        ld    r6, [BEGUN]
+        ld    r3, [THREE_BITS]
+        ld    r5, [FOUR_BITS]
+        waite LU.RXF | LU.EV1, get  ; the first half of the opcode
+        ld    r1, LU.RXD
+        tsti  r7, EV_SELECT
+        bnz   short_0
+; A word takes its size with its first bit. So the size of the third word goes to LU.CTRL when the second one has begun, and back when the
+; third one has. That leaves the time of three bits or more. The first step of the walk is here too: no time for a loop until A17.
+second: ld    r0, LU.STAT
+        and   r0, r6
+        bz    second
+        st    r3, LU.CTRL
         ld    r0, [ROOT]
         st    r0, [BUSY]
-        ldi   r4, 4
-        mov   r3, r4
-        call  walk
+        add   r1, r0
+        ld    r0, [r1]
+        waite LU.RXF | LU.EV1, get  ; the second half
+        ld    r1, LU.RXD
+        tsti  r7, EV_SELECT
+        bnz   short_1
+third:  ld    r7, LU.STAT
+        and   r7, r6
+        bz    third
+        st    r5, LU.CTRL
+        add   r1, r0
+        ld    r0, [r1]
+        waite LU.RXF | LU.EV1, get  ; A21
+        ld    r1, LU.RXD
+        tsti  r7, EV_SELECT
+        bnz   short_2
+        add   r1, r0
+        ld    r0, [r1]
+        waite LU.RXF | LU.EV1, get  ; A17
+        ld    r6, LU.RXS
+        ld    r1, LU.RXD
+        tsti  r7, EV_SELECT
+        bnz   short_3
+        add   r1, r0
+        ld    r0, [r1]
         st    r6, [r2+LOG_HEAD]     ; opcode, A23..A17
         swap  r1, r6
         st    r1, [OPCODE]
+        ldi   r4, 4                 ; words received
+        waite LU.RXF | LU.EV1, get  ; A13
+        ld    r6, LU.RXS
+        ld    r1, LU.RXD
+        tsti  r7, EV_SELECT
+        bnz   short
+        add   r1, r0
+        ld    r0, [r1]
         ldi   r4, 5
-        ldi   r3, 1
-        call  walk
         waite LU.RXF | LU.EV1, get  ; the word ends at A9
         signal PAIR0                ; the partner counts bits from here,
         teste LU.EV0                ; and not this one
@@ -252,14 +318,3 @@ fast:   waite LU.RXF | LU.EV1, get
         addi  r4, -1
         ld    r1, [r0+BYTES]
         jmp   first
-
-; r3 steps from table r0. r6 = the last 16 bits received. r4 - r3 is the count of words so far.
-walk:   waite LU.RXF | LU.EV1, get
-        ld    r6, LU.RXS
-        ld    r1, LU.RXD
-        tsti  r7, EV_SELECT
-        bnz   short
-        add   r1, r0
-        ld    r0, [r1]
-        djnz  r3, walk
-        ret

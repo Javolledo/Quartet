@@ -22,6 +22,7 @@ SEED = int(os.getenv("QUARTET_SEED", "1"))
 PINS = tap.DEFAULT_PINS
 PIN_MAP = {"ui5": 0, "ui3": 1, "ui4": 2, "ui6": 3, "uio0": 4, "uo4": 5}
 CLOCK = 1000 / 60                       # ns
+SHORT_SELECT = 5                        # ns from the select to the clock, and back. The flash needs 5 and 3
 FAST = 240                              # ns per bit: the fastest clock for a table with changes, 4.2 MHz
 
 NOISY_ASM = """
@@ -38,7 +39,7 @@ def controller_side(period):
 
 @asynccontextmanager
 async def wired(dut, *, period=300, mode=0, pages=2, ppm=0, controller_ppm=0, cut=True, noisy=False, table=None, seed=0,
-                flash_delay=6, attached=True, idle=1500):
+                flash_delay=6, attached=True, idle=1500, lead=None, lag=None):
     """Controller, tap and flash. cut=False: the MISO of the flash goes straight to the controller."""
     board = Board()
     sources = tap.add(board, pages=pages)
@@ -54,7 +55,8 @@ async def wired(dut, *, period=300, mode=0, pages=2, ppm=0, controller_ppm=0, cu
         near = [*(chip.wire(n, 1) for n in bus), chip.wire(to_controller)]
         far = [*(chip.wire(n) for n in bus), chip.wire(to_flash, 2)]
         fmt = Format(mode)
-        controller = Controller(near, Timebase(ppm=controller_ppm), fmt, period=period, lead=period / 2, lag=period / 2, idle=idle)
+        controller = Controller(near, Timebase(ppm=controller_ppm), fmt, period=period, lead=lead or period / 2, lag=lag or period / 2,
+                                idle=idle)
         await delay(100)
         await chip.load(board, sources)
         flash = Flash(far, Timebase(), fmt=fmt, delay=flash_delay, disable=3, program_ns=20_000)
@@ -415,6 +417,81 @@ async def test_trigger_after_erase(dut):
             await w.controller.transfer([op, 0, 1, 0])
             assert await pulse_clocks(w, 0x100, 7, 0x100, 2) == (600, 60), hex(op)
         await w.chip.host(lambda _: w.host.check())
+
+
+@cocotb.test()
+async def test_short_lead(dut):
+    """The select falls 5 ns before the first clock: both edges come in the same clock of the chip for some phases."""
+    for mode in (0,) if RTL else (0, 3):
+        async with wired(dut, period=FAST, mode=mode, lead=SHORT_SELECT, table=[(0x100, b"\x12\x34\x56\x78")]) as w:
+            for n in range(6 if RTL else 40):
+                start, count, opcode = 0xFF + n % 3, 6, (tap.READ, tap.FAST_READ)[n % 2]
+                assert await w.read(start, count, opcode) == w.seen(start, count), (mode, n)
+                await delay(500)
+                assert [e[1:] for e in (await w.chip.host(lambda _: w.host.log()))[0]] == [(opcode, start, count)], (mode, n)
+            await w.chip.host(lambda _: w.host.check())
+
+
+@cocotb.test()
+async def test_short_lag(dut):
+    """The select rises 5 ns after the last clock. The last bit counts: for the pulse, for the address and for the length."""
+    async with wired(dut, period=FAST, mode=3, lag=SHORT_SELECT, table=[(0x100, b"\x12\x34\x56\x78")]) as w:
+        watch_trigger(w.chip)
+        await w.chip.host(lambda _: w.host.log())
+        await w.chip.host(lambda _: w.host.trigger(0x101, 0, 100, 20))
+        for n in range(4 if RTL else 40):
+            assert await pulse_clocks(w, 0x101, 0, 0x100 + n % 2, 2 - n % 2) == (100, 20), n
+            commands = [(tap.READ, 0x100 + n % 2, 2 - n % 2), (0x20, 0x300, 0), (0x06, None, 0), (0x9F, None, 3)]
+            for opcode, address, count in commands[1:]:
+                w.flash.wel = False
+                w.controller.idle = SELECT_HIGH + w.random.random() * CLOCK
+                await w.controller.transfer([opcode, *(() if address is None else address.to_bytes(3, "big"))] + [0] * count)
+            await delay(500)
+            entries, lost = await w.chip.host(lambda _: w.host.log())
+            assert [e[1:] for e in entries] == commands and not lost, (n, entries)
+        await w.chip.host(lambda _: w.host.check())
+
+
+@cocotb.test()
+async def test_cut_after_address(dut):
+    """Cut at 31 to 36 bits, at addresses that look the same when they move by one bit or two. Only the time of the last bit tells."""
+    async with wired(dut, period=FAST) as w:
+        watch_trigger(w.chip)
+        addresses = (0,) if RTL else (0, 1, 0xFFFF, 0xFFFE, 0x5555, 0xAAAA)
+        cases = [(a, bits, first) for a in addresses for bits in range(31, 37) for first in ((0x80,) if RTL else (0, 0x50, 0xA0, 0xF0))]
+        for address, bits, first in cases:
+            w.controller.idle = SELECT_HIGH + w.random.random() * CLOCK
+            words = [w.random.choice((tap.READ, 0x20)), *address.to_bytes(3, "big"), first][:(bits + 7) // 8]
+            await w.controller.transfer(words, truncate=-bits % 8)
+            await delay(500)
+            entries, lost = await w.chip.host(lambda _: w.host.log())
+            expected = (words[0], address, 0) if bits > 31 else (words[0], None, 2)
+            assert [e[1:] for e in entries] == [expected] and not lost, (entries, hex(address), bits, hex(first))
+        # A pulse keeps the partner busy: nobody writes the times. A whole command is right also then
+        await w.chip.host(lambda _: w.host.trigger(0x100, 7, 600, 20_000))
+        await w.read(0x100, 1)
+        for _ in range(3):
+            await w.controller.transfer([0x20, 0, 0, 0])
+        await delay(500)
+        entries, lost = await w.chip.host(lambda _: w.host.log())
+        assert [e[1:] for e in entries] == [(tap.READ, 0x100, 1)] + [(0x20, 0, 0)] * 3, entries
+        assert len(w.chip.trigger_edges) == 1, "the pulse has to last longer than the commands"
+
+
+@cocotb.test()
+async def test_log_after_fast_command(dut):
+    """The times that a fast command left in the log say nothing of the slow one that takes its place, and is cut before A1."""
+    async with wired(dut, period=180) as w:
+        await w.controller.transfer([0x9F, 0, 0, 0])
+        w.controller.pulse = [FAST / 2, FAST / 2]
+        for _ in range(tap.LOG_ENTRIES - 1):
+            await w.controller.transfer([6])
+        await delay(500)
+        await w.chip.host(lambda _: w.host.log())
+        await w.controller.transfer([tap.READ, 0, 1, 0], truncate=4)
+        await delay(500)
+        entries, lost = await w.chip.host(lambda _: w.host.log())
+        assert [e[1:] for e in entries] == [(tap.READ, None, 2)] and not lost, entries
 
 
 @cocotb.test(skip=RTL)

@@ -14,19 +14,23 @@ READ, FAST_READ = 0x03, 0x0B
 WITH_ADDRESS = {0x02, READ, FAST_READ, 0x20, 0x52, 0xD8}
 
 # Words of the page of the first thread, the same as in tap.s and trigger.s
-ROOT, BUSY, LOG, COUNT, HIGH, HIGH_MASK, FIRST, DELAY, WIDTH, SECOND, FROM_D1, OPCODE, SLOT = range(13)
+ROOT, BUSY, LOG, COUNT, HIGH, HIGH_MASK, FIRST, DELAY, WIDTH, SECOND, FROM_D1, OPCODE, SLOT, FOUR_BITS, THREE_BITS, BEGUN = range(16)
 TABLES = 16                             # from here to the end of the page of the partner, without the log
-LOG_RING, LOG_ENTRIES, LOG_WORDS = 64, 7, 10
-LOG_NEXT, LOG_SPEED = 8, 9
+LOG_RING, LOG_ENTRIES, LOG_WORDS = 64, 7, 12
+LOG_NEXT = 8
 TOO_LATE = "no true log: the clock is faster than 4.2 MHz, or the select was high for less than 1.5 us"
-TOO_FAST = 70                            # clocks of six bits. From 195 ns per bit the log is right, and at 190 it is not
+TOO_FAST = 75                           # clocks of six bits. From 211 ns per bit the log is right, and at 207 not always
+NOT_FOLLOWED = 4                        # instead of the time of A1
+RXF = 2                                 # flag of the line unit in r7
 LATER = 1                               # trigger.s: first instruction of its row of waits
 TIMES = isa.PAGE_WORDS + 56             # eight words in the page of the partner
 BYTES, RUNS = 16, 17                    # parts of a record and of a root, as in tap.s
 LINE = 32                               # bytes of flash in a record
 LIST = LINE + 2                         # words of a list
 ALL = 0xFFFF
-STEPS = 7                               # of the walk: one bit without meaning, the opcode and A23 to A5, four bits each
+STEPS = 7                               # of the walk, four bits each: the opcode, a 0 and A23 to A21, A20 to A5
+
+CTRL = isa.CTRL_TXEN | isa.CTRL_RXEN | isa.CTRL_MSB | isa.CTRL_ALIGN | isa.CTRL_FABEN
 
 Command = namedtuple("Command", "time opcode address length")
 Command.__doc__ = "time: clock of the chip at the select. address: None if the command has none. length: bytes after them."
@@ -149,8 +153,8 @@ def build(patches, trigger, empty, nothing, taken=(), size=1 << 23):
         (line & ALL, lists[(line + 1) % lines], line >> 16, a + 4 * ((n + 1) % len(heads))))}, 4 * len(heads))
 
     # The walk: STEPS steps of four bits
-    goal = {extra << 27 | opcode << 19 | line + alias: record for line, record in records.items()
-            for opcode in (READ, FAST_READ) for extra in (0, 1) for alias in range(0, 1 << 19, lines)}
+    goal = {opcode << 20 | line + alias: record for line, record in records.items()
+            for opcode in (READ, FAST_READ) for alias in range(0, 1 << 19, lines)}
     placed = {}
 
     def step(goal, shift):
@@ -188,7 +192,7 @@ def add(board, *, cluster=0, threads=(0, 1), unit=None, group=0, pins=None, size
         raise ValueError(f"from thread {first}, pages is 2 to {isa.N_THREAD - first}")
     unit = first // 2
     p = {**DEFAULT_PINS, **(pins or {})}
-    psel = sum(isa.READ_PINS.index(p[name]) << 4 * i for i, name in enumerate(("cs", "sck", "mosi", "miso_in")))
+    psel = sum(isa.READ_PINS.index(p[name]) << 4 * i for i, name in enumerate(("sck", "mosi", "cs", "miso_in")))
 
     page = isa.data_address(first)
     empty, nothing = empty_table(page, pages)
@@ -196,6 +200,7 @@ def add(board, *, cluster=0, threads=(0, 1), unit=None, group=0, pins=None, size
     data = {a - page: w for table in (empty, first_table) for a, w in table.values().items()}
     data.update({ROOT: root, BUSY: 0, LOG: page + LOG_RING, COUNT: 0, HIGH: 0, HIGH_MASK: (size >> 21) - 1, FIRST: 0, SECOND: 0,
                  DELAY: 0, WIDTH: 1, FROM_D1: second * isa.PAGE_WORDS + LATER, OPCODE: 0, SLOT: page + TIMES})
+    data.update({FOUR_BITS: CTRL | 3 << isa.CTRL_RXNB_SHIFT, THREE_BITS: CTRL | 2 << isa.CTRL_RXNB_SHIFT, BEGUN: 0x0F20})
     entries = [LOG_RING + LOG_WORDS * n for n in range(LOG_ENTRIES)]
     data.update(dict.fromkeys(range(LOG_RING, LOG_RING + LOG_ENTRIES * LOG_WORDS), 0))
     data.update({this + LOG_NEXT: page + after for this, after in zip(entries, entries[1:] + entries[:1])})
@@ -206,7 +211,7 @@ def add(board, *, cluster=0, threads=(0, 1), unit=None, group=0, pins=None, size
     if pages > 2:
         board.memory(page + 512, size=(pages - 2) * isa.PAGE_WORDS, group=group, cluster=cluster)
     board.line_unit(unit, group=group, cluster=cluster, fabric=HERE / "spi_tap.v", div=1, mid=0, psel=psel, txc=0x1F,
-                    ctrl=isa.CTRL_TXEN | isa.CTRL_RXEN | isa.CTRL_MSB | isa.CTRL_ALIGN | isa.CTRL_FABEN | 3 << isa.CTRL_RXNB_SHIFT)
+                    ctrl=CTRL | 3 << isa.CTRL_RXNB_SHIFT)
     board.pin(p["miso_out"], group=group, cluster=cluster, line=(unit, 0), enable="neighbour", idle="z")
     board.pin(p["trigger"], group=group, cluster=cluster, idle=0)
     return programs
@@ -294,35 +299,36 @@ class Tap:
         self.seen = count
         following = (entry - self.page - LOG_RING) // LOG_WORDS
         entries = [words[LOG_WORDS * ((following - n) % LOG_ENTRIES):][:LOG_WORDS] for n in range(kept, 0, -1)]
-        decoded = [self._decode(*e[:LOG_NEXT]) for e in entries]
-        # The address is what goes wrong first. The other commands are right as long as no word is lost
-        fast = [c for c, e in zip(decoded, entries) if c and c.opcode in WITH_ADDRESS and 0 < e[LOG_SPEED] < TOO_FAST
-                and (e[7] & 0xF000 != 0x8000 or e[7] & 15 >= 7)]
-        if fast or None in decoded or self._errors()[1]:
-            for n in range(LOG_ENTRIES):
-                self._write(LOG_RING + LOG_WORDS * n + LOG_SPEED, 0)
+        decoded = [self._decode(*e) for e in entries]
+        if None in decoded or self._errors()[1]:
             raise TapError(TOO_LATE)
         return decoded, new - kept
 
-    def _decode(self, low, high, head, line, offset, end_line, end_left, kind):
+    def _decode(self, low, high, head, line, offset, end_line, end_left, kind, _, a7, a1, last):
+        """The command of one entry. None: the clock was too fast for it."""
         time = high << 16 | low
-        received = kind & 15 if kind & 0xF000 == 0x8000 else 8
-        if received < 7 and offset & 2:         # RXF together with EV1
-            received += 1
-        if received < 4:
-            return Command(time, line & 0xFF if received == 2 else None, None, 0)
+        ended = kind & 0xF000 == 0x8000         # before the data
+        if ended and not kind & 8:              # and before A1
+            received = kind & 15
+            together = received < 7 and offset & RXF != 0       # the last word came together with the end
+            received += together
+            if received < 4:
+                return Command(time, line & 0xFF if received == 2 else None, None, 0)
+            return Command(time, (line if together and received == 4 else head) >> 7 & 0xFF, None, received // 2 - 1)
         opcode = head >> 7 & 0xFF
-        if received < 8:
-            return Command(time, opcode, None, received // 2 - 1)
+        # The address is what goes wrong first. The other commands are right as long as no word is lost
+        followed = a1 != NOT_FOLLOWED
+        fast = followed and (a1 - a7) & 0xFFFF < TOO_FAST
+        if fast and opcode in WITH_ADDRESS:
+            return None
         start = (head >> 4 & 7) << 21 | line << 5
         dummy = opcode & 8 != 0                 # the program takes it as a fast read, and its first byte not as data
         address = start + ((offset + dummy) & 0xFFFF)
-        if kind & 0xF000 == 0x8000:             # the command ended with the address, or what is in its place
-            # The last 16 bits. Some may come after A0, and the line tells how many: A15 to A5 are in both
-            later = next((n for n in (0, 1, 2) if (offset >> n ^ line << 5) & 0xFFFF >> n & ~31 == 0), None)
-            if later is None and (offset >> 4 ^ line) & 0xFFF:
-                return None                     # the line is wrong: the program read it too late
-            if later is None:                   # A0 did not come
+        if ended:                               # with the address, or what is in its place
+            later = self._after_a0(line, offset, kind, followed and not fast and {a1: -1, end_line: 0, end_left: 1}, last)
+            if later is None:
+                return None
+            if later < 0:
                 return Command(time, opcode, None, 2)
             address, length, dummy = start + (offset >> later & 31), 0, 0
         elif kind & 0x8000:                     # in the first byte
@@ -340,6 +346,19 @@ class Tap:
         if opcode in WITH_ADDRESS:
             return Command(time, opcode, address, length if opcode == FAST_READ else length + dummy)
         return Command(time, opcode, None, 3 + length + dummy)
+
+    @staticmethod
+    def _after_a0(line, offset, flags, times, last):
+        """How many bits came after A0, 0 to 3, or -1 if A0 did not come. None: the line is wrong, the program read it too late.
+
+        `offset` has the last 16 bits. A15 to A5 are also in `line`, but with an address such as 0 they agree in more than one place.
+        So the time of the last bit decides. times: {time: bits}, or nothing if the partner gives a pulse at that moment, or the clock is
+        too fast for it. Then it is the first place that agrees."""
+        places = [n for n in (0, 1, 2, 3, -1) if ((offset << 1 if n < 0 else offset >> n) ^ line << 5) & 0xFFFF >> max(n, 0) & ~31 == 0]
+        if not times:
+            return places[0] if places else None
+        later = times.get(last, 3 if flags & RXF else 2)
+        return later if later in places else None
 
     def check(self):
         """Raises an error if the chip found one: `late` is a delay that was too short, the others a clock that is too fast."""
