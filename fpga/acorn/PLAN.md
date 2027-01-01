@@ -45,8 +45,8 @@ documentation). The four wires have the weak pull-up of the FPGA.
    J2 is then only connected to an input of the chip, or to an open-drain pin after the UART is unbound (rule 3).
 2. The PCIe endpoint is removed before every load (a load with it present reboots the Pi).
 3. To use GPIO14 and 15 for something else than `uart0`:
-   `echo 1f00030000.serial | sudo tee /sys/bus/amba/drivers/uart-pl011/unbind`, and `bind` afterwards.
-   **Not tried**; the device name is to be read on the Pi.
+   `echo 1f00030000.serial | sudo tee /sys/bus/platform/drivers/pl011-axi/unbind`, and `bind` afterwards. The names were
+   read on two boards on 1 January 2027. The unbinding itself was not tried. `uart-pl011` has the console: not that one.
 4. T0, T1 and T2 first, in this order. If one fails, no later test runs.
 5. At the end: wires released, overlays removed, UART bound, Reset on the board page (the card's flash image returns).
 6. Random data is `random.Random(seed)`. The log of every run is kept, with the SHA-256 of the bitstream and the
