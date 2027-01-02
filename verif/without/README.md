@@ -1,6 +1,6 @@
 # What does the eFPGA give?
 
-**Its logic receives UART at 20 Mbaud, where wires reach 7.5 and a thread alone 6. It takes any SPI clock up to 5.1 MHz, where a thread takes 2.58. In 10BASE-T it checks the CRC. It leaves the thread more time: 28 % against 8 % on a full CAN bus, 66 % against 33 % in a USB transfer. It gives no speed in UART send, I2S receive, CAN or 10BASE-T: there the same eFPGA used only as wires is at least as fast.**
+**Its logic receives UART at 20 Mbaud, where wires reach 7.5 and a thread alone 6. It takes any SPI clock up to 5.1 MHz, where a thread takes 2.58. In 10BASE-T it checks the CRC. It leaves the thread more time: 32 % against 8 % on a full CAN bus, 66 % against 33 % in a USB transfer. It gives no speed in UART send, I2S receive, CAN or 10BASE-T: there the same eFPGA used only as wires is at least as fast.**
 
 All the cases of a protocol have the same device models, busy neighbours, both clocks at the limits of the standard, and several phases:
 
@@ -33,7 +33,7 @@ Measured with real work (`spare.py`): steps of three instructions that add to a 
 |---|---|---|---|---|
 | UART receive, 5 Mbaud | 10 % | 20 % | **77 %** | 44 % |
 | UART send, 5 Mbaud | 39 % | **77 %** | | 43 % |
-| CAN, frames without a pause | 8 % | 23 % | | **28 %** |
+| CAN, frames without a pause | 8 % | 23 % | | **32 %** |
 | CAN, nobody sends | 43 % | 60 % | | **75 %** |
 | USB, a control transfer | 33 % | 30 % | | **66 %** |
 | USB, only keep-alives | 66 % | 59 % | | **93 %** |
