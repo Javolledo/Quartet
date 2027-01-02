@@ -1,0 +1,49 @@
+The flash of the card, read by fpgas-acorn-flash before and after run 9, and the way back without a Reset. Times are UTC, 2 January 2027. The card of runs 6 to 8.
+
+13:29:31  nobody is on the board, and it has no files of anybody. Our two files go to it
+
+$ python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-before.bin && sha256sum quartet-before.bin
+the card is 10ee:7021, 1e24:021f
+33554432 bytes in 53 s, sha256 884fafb1fc22f0062a791c32fc900b4d587885343eb8cdfde23dd4b68c1f3c3e
+RESULT: PASS
+884fafb1fc22f0062a791c32fc900b4d587885343eb8cdfde23dd4b68c1f3c3e  quartet-before.bin
+$ sha256sum quartet-acorn-vivado-rings-d20-base.bit
+320865b95792125b209f3bf320f4c1235368d3269a03e3e8cc1e21c55b17423e  quartet-acorn-vivado-rings-d20-base.bit
+13:30:39
+
+13:30:48  look.py again: nobody is here. Run 9 begins (run9.txt)
+13:33:10  and ends. The log is copied
+13:33:39  look.py: nobody is here
+
+$ PYTHONPATH=sw python3 fpga/acorn/acorn.py release
+the wires and the flash are released: a Reset or a load may come
+13:33:39
+$ openFPGALoader --cable libgpiod --device /dev/gpiochip15 --pins 10:9:11:8 --reset
+exit 0
+$ for p in 8 9 10 11; do sudo pinctrl set $p ip pd; done
+$ sleep 1; echo 1 | sudo tee /sys/bus/pci/rescan
+1
+$ python3 quartet-acorn/fpga/acorn/pi/card_id.py
+the card is 10ee:7021, 1e24:021f
+13:33:41
+
+$ python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-after.bin && sha256sum quartet-before.bin quartet-after.bin
+the card is 10ee:7021, 1e24:021f
+33554432 bytes in 53 s, sha256 884fafb1fc22f0062a791c32fc900b4d587885343eb8cdfde23dd4b68c1f3c3e
+RESULT: PASS
+884fafb1fc22f0062a791c32fc900b4d587885343eb8cdfde23dd4b68c1f3c3e  quartet-before.bin
+884fafb1fc22f0062a791c32fc900b4d587885343eb8cdfde23dd4b68c1f3c3e  quartet-after.bin
+13:34:43
+
+$ sudo rm -r quartet-log
+$ rm -rf quartet-acorn quartet-acorn.tar.gz quartet-acorn-vivado-rings-d20-base.bit quartet-run.out quartet-before.bin quartet-after.bin quartet-used-run9
+rm: cannot remove 'quartet-acorn/sw/quartet/__pycache__/link.cpython-311.pyc': Permission denied
+rm: cannot remove 'quartet-acorn/sw/quartet/__pycache__/isa.cpython-311.pyc': Permission denied
+rm: cannot remove 'quartet-acorn/sw/quartet/__pycache__/__init__.cpython-311.pyc': Permission denied
+rm: cannot remove 'quartet-acorn/sw/demo_board/__pycache__/selftest.cpython-311.pyc': Permission denied
+All else of ours is gone.
+
+After the result was public: nobody is on the board, and the folder has only those four files
+$ sudo rm -r quartet-acorn
+exit 0
+13:36:46  nothing of ours is left

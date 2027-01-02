@@ -317,6 +317,30 @@ async def led_lamps(dut, kind, end):
         await bench.end()
 
 
+@cocotb.test()
+async def led_lamps_restart(dut):
+    """Stop thread 0, send a short burst (1 word + reset: LU.RXF and LU.EV0 set, no ERR2), restart, then send a picture."""
+    kind = lib.WS2812B_V5
+    (high0, low0, high1, low1, reset) = samples.LED_PARTS["ws2812b_v5"]
+    colours = [(0x12, 0x34, 0x56), (0x78, 0x9A, 0xBC)]
+    async with chip_for(dut) as chip:
+        bench = Bench(chip, "uio1", idle=0)
+        port = lib.add_led_lamps(bench.board, 2, kind=kind)
+        await bench.load(lambda link: lib.LedLamps(link, port))
+        await chip.stop(0)
+        # 12 bits + reset -> raises LU.RXF and LU.EV0 without setting ERR2 while stopped
+        short = samples.ws281x([(0xAA, 0xBB, 0xCC)], kind.order, high0[0], low0[0], high1[0], low1[0])[:24]
+        await bench.play("uio1", short + [(0, reset + 10)])
+        assert await chip.read(0, isa.sys_address("ERR"), 2) == [0, 0]
+        await chip.start(0)
+        await delay(5_000)
+        wave = samples.ws281x(colours, kind.order, high0[0], low0[0], high1[0], low1[0])
+        await bench.play("uio1", wave[:-1] + [(0, reset + 10)])
+        found = await bench.run(lambda lamps: lamps.read())
+        assert found == [colours], found
+        await bench.end()
+
+
 @cocotb.test(skip=RTL)
 async def led_strip_longest(dut):
     """128 lamps without a pause: each edge in its place while the words change."""

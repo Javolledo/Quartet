@@ -6,7 +6,13 @@
 .equ TXC_FIRST, 2           ; 16 bits, MORE
 .equ TXC_NEXT, 3            ; the same with tag 1
 .equ SELECT_ROSE, 4         ; LU.EV0 in r7
+.equ CTRL_ON, 0xC5          ; TXEN, MSB, ALIGN, FABEN
 
+        ldi   r0, 0
+        st    r0, LU.CTRL           ; drop any old word and start the eFPGA again
+        teste LU.EV0
+        ldi   r0, CTRL_ON
+        st    r0, LU.CTRL
         ld    r4, [TXC_FIRST]
         ld    r5, [TXC_NEXT]
         st    r5, LU.TXC

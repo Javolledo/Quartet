@@ -50,6 +50,8 @@ silent: ld    r0, [STOPS]
         st    r0, [STOPS]
 fresh:  ldi   r0, 0
         st    r0, LU.CTRL       ; also forgets half a frame
+        ld    r1, LU.RXD        ; drop any old word and clear LU.RXF
+        teste LU.EV0            ; and any old collision
         st    r0, [STATUS]
         st    r0, [RESET]
         st    r0, [CTRL]
@@ -307,8 +309,6 @@ ldptr1: andi  r1, 0xFF
         jr    r6
 
 ; Up to the end of the page.
-        .word 0
-        .word 0
         .word 0
         .word 0
         .word 0

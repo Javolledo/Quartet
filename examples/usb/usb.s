@@ -5,15 +5,15 @@
 
 .pin DM, uio1                   ; D-, high when idle
 
-; ---- state that a bus reset sets again, copied from INIT
-.equ TOK0, 0                    ; token of endpoint 0 at the present address
-.equ NEXT_TOK, 1                ; TOK0 from the end of this control transfer on
-.equ CONFIG, 2
-.equ PROTOCOL, 3
-.equ PID0, 4                    ; SYNC and PID of the next data of endpoint 0
-.equ PID1, 5
-.equ IDLE, 6                    ; repeat the report after this time, unit 4 ms. 0 never
-.equ HALT, 7                    ; endpoint 1: 0 open, 1 halted, negative without a configuration. Last: see `copy`
+; ---- state that a bus reset sets again, copied from INIT (1..8 from 9..16; 1 is copied last)
+.equ HALT, 1                    ; endpoint 1: 0 open, 1 halted, negative without a configuration. Last: see `copy`
+.equ TOK0, 2                    ; token of endpoint 0 at the present address
+.equ NEXT_TOK, 3                ; TOK0 from the end of this control transfer on
+.equ CONFIG, 4
+.equ PROTOCOL, 5
+.equ PID0, 6                    ; SYNC and PID of the next data of endpoint 0
+.equ PID1, 7
+.equ IDLE, 8                    ; repeat the report after this time, unit 4 ms. 0 never
 .equ N_STATE, 8
 .equ INIT, 8
 ; ---- counters and results, read by the host
@@ -43,8 +43,7 @@
 .equ AT_LISTEN, 29              ; return address after a reply
 .equ GOOD, 30                   ; CRC register after good data
 .equ STEP, 31                   ; r6 after a packet: 4 words more, 8 bytes less
-.equ AT_STATE, 16               ; addresses
-.equ AT_TABLE, 17
+.equ AT_TABLE, 17               ; addresses
 .equ AT_TOK_BITS, 18
 .equ SET_REPORT, 20             ; r6 while the data of SET_REPORT have not come
 .equ W_ACK, 55                  ; SYNC and PID
@@ -72,14 +71,15 @@
 ; for its ACK. r5: return address
 ; r6: what is left to send in endpoint 0, page address and bytes << 8. Bit 15: the request is refused
 
-reset:  ld    r1, [AT_STATE]
-        ldi   r2, N_STATE
-copy:   ld    r6, [r1+INIT]     ; the last one is negative, so endpoint 0 refuses until the next SETUP
-        st    r6, [r1]
-        addi  r1, 1
-        djnz  r2, copy
+reset:  ldi   r1, N_STATE
+copy:   own   r2, r1            ; offset 1 (HALT) is last and negative, so endpoint 0 refuses until the next SETUP
+        ld    r6, [r2+INIT]
+        st    r6, [r2]
+        djnz  r1, copy          ; leaves r1 = 0
         notify 2
         waitp DM, 1
+        ld    r2, LU.RXD        ; drop any unread byte from before RUN restart
+        jmp   eop               ; reset receiver, drop old flags, clear r4, and jump to alive (r1 = 0)
 
 ; ---- a keep-alive, or a reset. After the idle time the report goes again. Marked here and not at its token, because until
 ; its ACK comes it has to be the same one, also if the host computer already has a new one: 8.6.4
@@ -286,7 +286,11 @@ acked:  ld    r7, [TOK0]
         not   r6, r7            ; bit 15 is now 1: refused, unless the table has it
         ld    r0, [VALUE]
         ld    r1, [AT_TABLE]
-        ldi   r2, N_REQUESTS
+        ldi   r2, N_REQUESTS - N_CONFIGURED
+        ld    r7, [CONFIG]
+        cmpi  r7, 0
+        bz    find
+        addi  r2, N_CONFIGURED
 find:   ld    r3, [r1]
         ld    r7, [REQUEST]
         cmp   r3, r7
@@ -304,12 +308,7 @@ next:   addi  r1, 4
         djnz  r2, find
         jmp   listen            ; not in the table: refused
 
-found:  cmpi  r2, N_CONFIGURED+1
-        bnn   legal
-        ld    r7, [CONFIG]
-        cmpi  r7, 0
-        bz    listen
-legal:  ld    r6, [r1+3]
+found:  ld    r6, [r1+3]
         swap  r3, r6
         andi  r3, 0xFF
         bz    order

@@ -25,7 +25,7 @@
 .equ LOG_D7, 6
 .equ TIMES, 56              ; to 63: the times of the bits of the first byte. The host keeps its tables out of here
 
-        jmp   idle
+        jmp   init
 ; The host gives the address of the first instruction to run.
 later:  waite LU.EV0
         waite LU.EV0
@@ -49,7 +49,7 @@ fire:   ld    r3, PAIR.7            ; DELAY
         lo    TRIGGER, t
         waitt r3
         notify 1
-        teste MAIL0 | MAIL1         ; a command that started during the pulse is too old to follow
+init:   teste MAIL0 | MAIL1         ; a command that started during the pulse is too old to follow
 
 idle:   waite MAIL0 | MAIL1, get
         tsti  r7, START

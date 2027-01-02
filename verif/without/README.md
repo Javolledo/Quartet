@@ -23,7 +23,7 @@ Each cell: rate, **clocks of the chip for a bit that pass / that fail** (SPI: ns
 | I2S, receive, known clock | 7.6 MHz, 7.87 / 7.8, 125 | | | |
 | CAN, 1 Mbit/s | chip from 56 MHz, 56 / 52, 432 | 52 MHz, 52 / 48, 366 | the example | 60 MHz, 60 / 56, 256 |
 | 10BASE-T, receive | 3.33 Mbit/s, 18.01 / 18, 126. No CRC | 10 Mbit/s, 6 / 5.9, 428. No CRC | the example | 10 Mbit/s, 6, 191. **CRC** |
-| USB low speed | chip from 54 MHz, 36 / 32, 480 | 54 MHz, 36 / 32, 508 | the example | 49.5 MHz, 33 / 32, 256 |
+| USB low speed | chip from 54 MHz, 36 / 32, 480 | 54 MHz, 36 / 32, 508 | the example | 51 MHz, 34 / 33, 256 |
 
 ## Free time of the thread
 

@@ -156,9 +156,10 @@ quiet:  waitt r3
 ; -- mode 2: r2 bits of the word minus one, r6 flags -------------------------------------------------------------------
 words:  ldi r6, 0
         st r6, LU.CTRL
+        ld r6, LU.RXD                   ; of before: clears rfull and LU.RXF
+        teste LU.EV0
         li r6, UNIT
         st r6, LU.CTRL
-        teste LU.RXF|LU.EV0, get        ; of before
 word:   waite LU.RXF|LU.EV0, get
         mov r6, r7
         ldi r7, 0

@@ -21,7 +21,7 @@ for transfer in listener.transfers():               # mosi, miso, and the time o
 - **SPI listen**: both data lines and where each transfer ends. Modes 0 and 3, whole bytes, MSB first. It changes nothing on the bus.
 - **SPI stream**: a device that sends the same words in each transfer. The host changes the address in `WHERE` for the next one.
 
-**Resources**: 1 line unit each. I2S 1 thread, 21 program words, 5 LUTs. Listener 2 threads, 51 words, 7 LUTs. Stream 1 thread, 23 words, 5 LUTs.
+**Resources**: 1 line unit each. I2S 1 thread, 21 program words, 5 LUTs. Listener 2 threads, 51 words, 7 LUTs. Stream 1 thread, 28 words, 5 LUTs.
 
 ## The clock
 
@@ -40,7 +40,7 @@ The eFPGA looks at the clock once in each clock of the chip, so it has to see ev
   18 ns late at 25 MHz. One that changes them right after the rising edge, as I2S allows, does not work here, and does with [i2s](../i2s/README.md).
 - **The pins**: in one tile the pads delay two inputs by [up to 1.6 ns](../../docs/layout.md#outside-the-tile) differently, 3.0 with the worst guesses. Put the
   clock on the lowest `ui` pin of the protocol, as here: then the data come 0.2 ns before to 1.6 ns after it. Each ns that they come earlier is a ns more of hold.
-- **SPI select**: low until 20 ns after the last edge. 0.15 us from its rise to the next edge, and 0.75 us between two ends (only transfers of one or
+- **SPI select**: low from 19 ns before the first edge (with 18 a bit is lost in some phases) until 20 ns after the last one. 0.15 us from its rise to the next edge, and 0.75 us between two ends (only transfers of one or
   two bytes come closer than that at 25 MHz). 100 ns to a clock for another device.
 - **SPI stream**: 9.6 MHz with 5 ns of set-up at the controller and the slow pads. At 10.2 the set-up is too short. Select high for 1.3 us, and 90 ns before the first edge.
 

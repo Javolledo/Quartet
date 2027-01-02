@@ -852,3 +852,204 @@ All of it with the scripts and the RTL of this commit, at 30 and at 60 MHz:
 
 **Not checked before the run** (the result is above): the chip at 60 MHz on any board; the time that OpenOCD needs between the scans of one line, and with it whether `CAP` can be measured;
 the way back of the flash at 30 MHz.
+
+## Run 9, planned: the chip 1.3 answers a clock from outside
+
+**Written on 2 January 2027, before the run and after the trials at its end.** The sources of this bitstream and the scripts of this run are of the chip 1.3 and come into this repository with it; until then only this plan is here.
+
+**What it has to show:** a clock that is not ours moves the chip, and the chip answers in time. In run 8 (T13) the chip only listened. It is a demonstration of what is new in 1.3, and no repetition of run 8.
+
+| | |
+|---|---|
+| Bitstream | `quartet-acorn-vivado-rings-d20-base.bit`, 9,730,774 bytes, 60 MHz, chip ID `5113` |
+| SHA-256 | `320865b95792125b209f3bf320f4c1235368d3269a03e3e8cc1e21c55b17423e` |
+| Tests | T0, T1, T2, T14, T15, in this order. If one of the first three fails nothing else runs |
+| Flash of the card | This design has no way to it: none of its five balls and no `STARTUPE2` in the netlist, before and after the route. It is still dumped before and after, by the tool of the site |
+
+**Pass:** 5 of 5, each negative control noticed, the end as planned, and the flash the same before and after. T0 to T2 have the conditions of before: in T0 the ID has to be the one of 1.3, and in T1 12 of 12 stages.
+
+### The wires
+
+The Pi is the controller, with the PIO of the RP1 at 200 MHz, and the chip is the device. Cluster 0 has two programs of `examples/external_clock_ring`, each on its ring: thread 2 sends a frame of 64 words from its first word in each transfer, and thread 0 listens. The eFPGA of thread 2 is not the one of the library: see the trials.
+
+| Wire | GPIO | Pin of the chip | | Driven by |
+|---|---|---|---|---|
+| H5 | 4 | `ui3` | clock | the PIO |
+| J5 | 3, with the pull-up of 1.8 kΩ | `ui5` | select | the PIO |
+| J2 | 14 | `ui4` | MOSI | the PIO |
+| K2 | 15 | `uio0` | MISO | **the chip, while the select is low** |
+
+GPIO15 is an input before the chip gets K2, and the PIO never makes it an output. The test reads the card and the GPIOs back before it sends anything. At the end, also after an error, the PIO is stopped and freed, the four GPIOs get back what they had, and that is read again.
+If another process has the PIO, the test does not run, and that is a fail.
+
+The listener also takes what the chip itself sends. So there are three comparisons, and an error says where it is: the chip got a wrong bit, sent a wrong one, or the Pi got a wrong one.
+
+### The count of the time
+
+From an edge of the clock at the pad of the Pi until the data of the chip are at the same pad:
+
+| Part | ns | |
+|---|---|---|
+| In the FPGA, ball to ball, H5 to K2 | 18.4 | after the route, slow corner |
+| The two wires | 2 | a guess |
+| The pads of the Pi, out and in | 5 to 8 | a guess |
+| Together | 26 to 29 | the count before any trial |
+| **Measured in trials 6, 7 and 11** | **more than 30, 35 at most** | the sweep of T14. So the guesses were 1 to 9 too low. **Taken as 35** |
+
+The PIO sees its input two clocks late, 10 ns. That is already taken off in the next table, and in the 35 as well: if it is another number, both move together.
+
+| Rate | The chip answers | The sample gets the level of | The answer may need | To spare of it | |
+|---|---|---|---|---|---|
+| 5 MHz | the falling edge | 70 ns after the rising edge | 170 ns | 135 | **has to pass** |
+| 10 MHz | the falling edge | 30 ns after it | 80 ns | 45 | **has to pass** |
+| 14.3 MHz | the falling edge | 15 ns after it | 50 ns | 15 | **has to pass.** At 15 MHz the halves could not be equal |
+| 20 MHz | the rising edge before (`EARLY`) | the rising edge itself | 50 ns | 15 | **has to pass** |
+| 25 MHz | the rising edge before (`EARLY`) | the rising edge itself | 40 ns | **5 or more** | **has to pass** |
+
+- With the answer at the falling edge 20 MHz would have 30 ns and 25 MHz 20: both are too short. So `EARLY`, as the library does above 14.7 MHz.
+- With `EARLY` the answer to one edge must not come before that edge is sampled. It comes 6.5 ns after it or later.
+- **25 MHz is the limit of this pair, and not far from it:** 5 ns to spare, on one card at room temperature. It has to pass all the same.
+
+### T14: both directions, modes 0 and 3, five rates
+
+For each of the ten: 20 captures, seed 14001. A capture is a new random frame in the chip, one transfer that nobody looks at, and four transfers of 4 to 252 bytes of random data. Two of them are longer than the FIFO of the PIO.
+
+**Pass:** in each of the ten not one byte wrong or missing in any of the three comparisons, with the length of each transfer.
+
+**Measured, no condition:** how late the answer is. At 7.1 MHz the sample goes from 0 to 55 ns after the falling edge, in steps of 5, and the first one without an error is the time of the count above, with the real pads and wires. The output is enabled during the whole
+transfer, so this is the way of the data. The slowest way that Vivado gives ends at the enable of the pad, which here only moves with the select.
+
+**Planted errors,** each has to be noticed:
+
+| Error | What has to be seen |
+|---|---|
+| One bit changed on its way to the chip, in each of four transfers | 4 bytes wrong at the chip, none at the Pi |
+| One bit of the frame changed in the chip | as many bytes wrong at the Pi as times that word was sent, the same number in what the chip sent, none at the chip |
+| The sample at the falling edge itself, 0 ns | wrong bytes at the Pi |
+| The clock wire released | more than half of all bytes wrong, in both directions |
+
+### T15: the same while the chip does two other things
+
+At 25 MHz, modes 0 and 3, seed 15001. Cluster 1 has a UART of 9600 baud. Thread 1 of cluster 0, which is in another group than the SPI, has a program that counts, and it is replaced by another one. For each mode 10 replacements. In each:
+
+1. 128 random bytes go to the UART, which are 133 ms on its line: 96 before the replacement and 32 during it, as the chip holds 64 that wait.
+2. The thread is replaced over JTAG, in about 16 commands. Before every second one the Pi makes one SPI transfer of 32 bytes. So there are transfers while the thread is stopped, half written and started again.
+3. The UART has to be still sending after the last transfer.
+
+**Pass:** not one byte of the SPI wrong in any of the three comparisons, not one of the UART wrong, lost or with a framing error, the UART still sending each time, and after each replacement the new program runs.
+
+**Planted errors:** one bit of one UART byte changed on its way has to give one wrong byte. And the same replacement onto thread 2, the one that answers, has to give wrong bytes at the Pi and none at the chip.
+
+**What it does not show:** the UART gets back what it sends inside the chip, as the SPI needs all four wires. And no transfer runs in the same microseconds as a write of JTAG, as they come in turn.
+
+### Rules and commands
+
+[The rules of the run at 60 MHz](#rules-of-this-run), with these changes:
+
+- **No Reset at the end.** Rule 7 had one, which cuts the power of the whole Pi. It is not needed: `openFPGALoader --reset` makes the FPGA load the image of its own flash again and writes nothing, and a rescan brings the card back to the PCIe bus. The site measured this
+  on a CLE-215+ with a Pi 5 ([its page](https://docs.fpgas.online/en/latest/boards/acorn/checks/jtag-and-the-pcie-endpoint.html)). We have not tried it yet.
+- **If the card does not come back,** the second dump is missing and the flash counts as not compared. Only then is a Reset the last way out, and only `fpga/arty/pi/board.py` may press it: if nobody is there, if the name that the Pi says and the one on the page of the button are
+  the same within a minute, and once.
+- **The run has a number,** `run9`. `run.py` refuses one that is in `results/numbers.txt` or that was started on this Pi before, so nothing starts twice by accident.
+- The look and every command go through `board.py` too, which runs nothing on a Pi with another name.
+
+`sudo` only for what is written here:
+
+```sh
+python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-before.bin && sha256sum quartet-before.bin
+sha256sum quartet-acorn-vivado-rings-d20-base.bit
+cd quartet-acorn
+python3 fpga/arty/pi/look.py --acorn --since "DATE TIME"        # in UTC. Only if it ends with "nobody is here":
+sudo setsid python3 fpga/acorn/pi/run.py --number run9 --bit ../quartet-acorn-vivado-rings-d20-base.bit --out ../quartet-log T0 T1 T2 T14 T15 \
+   > ../quartet-run.out 2>&1 < /dev/null &
+# wait for the line "summary", copy the log, then
+python3 fpga/arty/pi/look.py --acorn --since "TIME OF THE LOAD"
+# only if nobody is there:
+PYTHONPATH=sw python3 fpga/acorn/acorn.py release               # and only if it ends with 0, the image of the card again:
+openFPGALoader --cable libgpiod --device "/dev/$(gpiodetect | sed -n 's/ \[pinctrl-rp1\].*//p' | head -1)" --pins 10:9:11:8 --reset
+for p in 8 9 10 11; do sudo pinctrl set $p ip pd; done
+sleep 1; echo 1 | sudo tee /sys/bus/pci/rescan
+cd ..
+python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-after.bin && sha256sum quartet-after.bin
+# copy the dumps' SHA-256, then our files by their names:
+sudo rm -r quartet-log
+rm -rf quartet-acorn quartet-acorn.tar.gz quartet-acorn-vivado-rings-d20-base.bit quartet-run.out quartet-before.bin quartet-after.bin quartet-used-run9
+```
+
+About 3 minutes for the tests, as trial 6 took, and some 5 more with the two dumps, which is an estimate.
+
+### Trials before it
+
+None counts as a run. All on 2 January 2027, on the card of run 8, with nobody there. Their logs come with the chip 1.3 too.
+
+**A mistake of ours:** on 2 January we reset another board of the site twice, without having looked if somebody was there, and since then the script compares the names.
+
+| Trial | UTC | What | What it showed | Changed after it |
+|---|---|---|---|---|
+| 5 | 12:43 to 12:44 | The PIO alone in both directions, no pin taken, no root | The kernel moves words both ways at once, 1 to 56 of them, in about 65 to 330 µs. One instruction put in by the kernel, as for the select, takes 2 to 2.5 ms. A second program of another length failed | The old program is removed with its own length. T15 makes fewer and longer transfers, as 16 of 7 ms did not fit in the time of the UART |
+| 6 | 12:45 to 12:48 | T0, T1, T2, T14, T15 | T0 to T2 passed, 12 of 12 stages. **Mode 0 right at all five rates, and mode 3 wrong at all five.** The word that moves the select also took the clock low for 5 ns, which in mode 3 is one clock too many. An error of our PIO program | The word keeps the clock of the mode. The simulation did not know that an instruction put in moves the clock: now it does, and fails with the old word |
+| 7 | 12:50 to 12:51 | T14 and T15 again | T15 passed. T14: 9 of 10, and **26 wrong bytes in mode 3 at 25 MHz, sent wrong by the chip** | nothing yet |
+| 8, 9 | 12:51 to 12:55 | T14 in parts, only to find that | In both modes, about 1 transfer of 100 at 25 MHz. In all 34 that were kept whole, some 20 bits are 0 and then the frame begins again, and what the chip received is right | nothing |
+| 10 | 12:56 to 12:58 | The same, with a second line unit that counts the rises of the select | **Each of the 55 wrong transfers has a rise of the select that is not ours, and no right one has any.** See below | The eFPGA that answers |
+| 11 | 13:00 | T14 and T15 with it, and 1,600 more transfers at 25 MHz | **Both passed. In the 1,600: 25 such rises seen by the chip, and not one of 131,252 bytes wrong** | nothing |
+| 12 | 13:02 | T14 and T15 once more, with the same scripts. **Not intended:** our script was started a second time by mistake. It had looked before, and nobody was there | Both passed | nothing |
+
+**The select of this card has noise.** It rises for less than one clock in the middle of a transfer. Wrong transfers of trial 10, of 800 (the first line, of 1,200):
+
+| | Wrong |
+|---|---|
+| 25 MHz, mode 0, halves of 20 and 20 ns | 8 |
+| The same, mode 3 | 20 |
+| 25 MHz, clock high for 25 ns and low for 15, or 15 and 25 | 0 and 0 |
+| 20 MHz | 1 |
+| 14.3 MHz | 0 |
+
+So it needs the falling edge of the clock and the change of MISO at the same moment. Weaker pads for the select do not take it away (5 of 800), and stronger ones make it much worse (187 of 600). It is on the card, the wires or the Pi; where, we did not measure.
+
+**What the chip did was right by its specification:** a select that is high when the clock of the chip looks is the end of a transfer. The program of the library begins the frame again. On this card that is not what we want, so T14 and T15 have another eFPGA, `spi_stream_quiet.v`:
+a rise of the select counts only when it has lasted for two clocks. It is one flip-flop more, the end of a transfer is seen 16.7 ns later, and the start as before. We did not make the clock uneven, which would also have hidden it. The log of each rate says how many such rises the chip saw. That is no condition.
+
+### Result: run 9
+
+**5 of 5, each planted error noticed, the end as planned and the flash the same: the run has passed.** A clock that is not ours moves the chip, and the chip answers it in time, at each of the five rates up to 25 MHz and in both modes.
+Once, 2 January 2027, 13:30:48 to 13:33:10 UTC, the card of runs 6 to 8, with nobody there. The plan as published in commit `a0eb84e`. The scripts are commit `c26f5ff` of the branch of chip 1.3, which is not public yet. Log: [`run9.txt`](results/run9.txt), and the
+flash before and after: [`run9-dumps.txt`](results/run9-dumps.txt), both times `884fafb1…3c3e`.
+
+| Test | Result |
+|---|---|
+| T0 | passed: ID `5113`, 60,002,534 Hz over 10 s of the Pi, TCK about 300 kHz. The load took 93 s |
+| T1 | passed: 12 of 12 stages, `CAP` measured with 38 edges |
+| T2 | passed: the four wires, in both directions, as open drain and released |
+| **T14** | passed: **0 of 65,344 bytes wrong in each of the three comparisons**, at the chip, at the Pi and as the chip sent them |
+| **T15** | passed: **0 of 5,280 bytes of the SPI wrong in each of the three, and 0 of 2,560 of the UART**, while a thread was replaced 20 times. The new program ran 20 of 20 times |
+
+T14 by rate, 20 captures in each mode. The length of each transfer counts as one byte:
+
+| | 5 MHz | 10 MHz | 14.3 MHz | 20 MHz | 25 MHz |
+|---|---|---|---|---|---|
+| Bytes wrong, mode 0 | 0 of 6,536 | 0 of 6,600 | 0 of 6,544 | 0 of 6,644 | 0 of 6,464 |
+| Bytes wrong, mode 3 | 0 of 6,480 | 0 of 6,532 | 0 of 6,472 | 0 of 6,476 | 0 of 6,596 |
+| Rises of the select that are not ours, mode 0 and 3 | 0, 0 | 0, 0 | 0, 0 | 0, 0 | 2, 2 |
+
+- **The answer is at the Pi more than 30 and at most 35 ns after the edge**, as in the trials. With the sample at 30 ns 1,233 bytes were wrong, and from 35 to 55 ns none.
+- **Planted errors of T14:** the sample at the edge itself, 1,272 bytes wrong. One bit changed in each of 4 transfers, 4 bytes wrong at the chip and 0 at the Pi. One bit of the frame, 6 wrong of 6 expected. The clock released, 320 and 316 of 320 wrong.
+- **Planted errors of T15:** one byte of the UART changed, 1 wrong. The thread that answers replaced, 124 of 264 bytes wrong at the Pi and 0 at the chip.
+- **The noise of the select was there in this run too:** 4 rises in T14 and 2 in T15, all at 25 MHz. With `spi_stream_quiet.v` none of them did anything. With the eFPGA of the library we would expect wrong transfers, from trial 10. This run does not test that.
+- **The card came back without a Reset:** two seconds after the release it was on the bus again with the image of its flash.
+
+**What was left on the Pi:** the folder `quartet-acorn` with four cache files of Python (`.pyc`). Root wrote them, as a program that `run.py` starts did not have the switch against them, and our `rm` was not root. The plan had no command for it, so they stay until this is published. After this is published, once,
+if nobody is there and the folder has nothing but those four files:
+
+```sh
+sudo rm -r quartet-acorn
+```
+
+Done at 13:36:46 UTC, after the result was public. Nothing of ours is left there.
+
+**What it does not say:**
+
+- **How much is to spare at 25 MHz.** The budget is 40 ns and the answer needs 35 at most, so 5 or more by our count. The steps of the sweep are 5 ns, and it was measured at 7.1 MHz, not at 25.
+- One card, one Pi, at room temperature, for about two minutes. T14 and T15 together compared 18,340 bytes at 25 MHz in each direction. That is no error rate, and no promise for another card or a warm one.
+- Where the noise of the select comes from: the card, the wires or the Pi.
+- Whether the chip answers a controller that is not a Pi. The five rates are those that the PIO can make with equal halves, and 15 MHz is not one of them.
+- No transfer ran in the same microseconds as a write of JTAG, and the UART got back inside the chip what it sent, as the plan says.

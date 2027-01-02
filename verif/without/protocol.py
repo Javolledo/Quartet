@@ -743,7 +743,7 @@ TABLE = {
                                             "logic": ((2.95,), (2.92,)), "example": ((9.2,), (9.15,))}),
     "can": (can_rate, can_talk, {"thread": ((56, 16), (52, 16)), "wires": ((52, 16), (48, 16)), "example": ((60,), (56,))}),
     "eth10_receive": (eth_rate, eth_receive, {"thread": ((18.01,), (18,)), "wires": ((6,), (5.9,)), "example": ((6,), None)}),
-    "usb_low_speed": (usb_rate, usb_talk, {"thread": ((36,), (32,)), "wires": ((36,), (32,)), "example": ((33,), (32,))}),
+    "usb_low_speed": (usb_rate, usb_talk, {"thread": ((36,), (32,)), "wires": ((36,), (32,)), "example": ((34,), (33,))}),
 }
 
 
