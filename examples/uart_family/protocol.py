@@ -447,6 +447,82 @@ async def modbus_client_spoilt(dut):
     await modbus_client_run(dut, spoil=True)
 
 
+MODBUS_ANSWERS = dict(ok=(True, "06 0000 dead"), other_server=(True, "06 0000 dead"), echo=(False, "06 0001 dead"),
+                      echo_many=(False, "10 0000 0001"), short=(False, "03 02 1234"), long_count=(False, "03 04 1234"),
+                      bits=(False, "01 01 05"))
+
+
+@cocotb.test(skip=RTL)
+@cocotb.parametrize(case=list(MODBUS_ANSWERS))
+async def modbus_client_checks(dut, case):
+    """A good frame that is no answer to the request. Of another server: the client waits on, and the right one comes
+    2.6 ms later. The echo of a write or the byte count of a read does not fit: ModbusError."""
+    right, answer = MODBUS_ANSWERS[case]
+    answer = bytes.fromhex(answer)
+    function = answer[0]
+    request = bytes.fromhex({1: "01 0000 000a", 3: "03 0000 0002", 6: "06 0000 dead",
+                             16: "10 0000 0002 04 0001 0002"}[function])
+    async with chip_for(dut) as chip:
+        bench = await modbus_bench(chip, 0, lib.ModbusClient)
+
+        async def server():
+            good(await bench.listener.receive_n(len(request) + 3, timeout_ns=100e6), adu(1, request))
+            for who in (2, 1) if case == "other_server" else (1,):
+                await delay(2_600_000)
+                await bench.peer.send_bytes(adu(who, answer))
+
+        def ask(client):
+            call = {1: lambda: client.read_coils(1, 0, 10), 3: lambda: client.read_holding_registers(1, 0, 2),
+                    6: lambda: client.write_register(1, 0, 0xDEAD), 16: lambda: client.write_registers(1, 0, [1, 2])}
+            try:
+                call[function]()
+            except lib.ModbusError as error:
+                return str(error)
+        task = chip.spawn(server())
+        text = await bench.run(ask)
+        assert (text is None) == right, text
+        await task
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+async def modbus_client_deadline(dut):
+    """Another server never stops. The time for the answer goes on: the client gives up all the same."""
+    async with chip_for(dut) as chip:
+        bench = await modbus_bench(chip, 0, lib.ModbusClient)
+
+        async def others():
+            while True:
+                await bench.peer.send_bytes(adu(2, b"\x06\0\0\0\1"))
+                await delay(2_600_000)
+        chip.spawn(others())
+
+        def ask(client):
+            client.line.patience = 40
+            try:
+                client.write_register(1, 0, 1)
+            except lib.ModbusError as error:
+                return str(error)
+        before = get_sim_time("ns")
+        text = await bench.run(ask)
+        assert "does not answer" in text and get_sim_time("ns") - before < 60e6, text
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+@cocotb.parametrize(silence_us=[1_940, 1_975])
+async def modbus_server_noise(dut, silence_us):
+    """A byte of noise before a good write. 3.5 characters are 2,005 us, and the chip cuts at 1,953: see README.md."""
+    async with chip_for(dut) as chip:
+        bench = await modbus_bench(chip, 0, lambda link, port: lib.ModbusServer(link, port, 1, holding=[0]))
+        await bench.peer.send_bytes(b"\x55")
+        await delay(silence_us * 1_000)
+        await bench.peer.send_bytes(adu(1, b"\x06\0\0\xDE\xAD"))
+        await delay(3_000_000)
+        got = await bench.run(lambda server: (server.poll(), server.holding))
+        assert got == ((1, [0xDEAD]) if silence_us > 1_953 else (0, [0])), got
+
+
 # -- NMEA 0183 ------------------------------------------------------------------------------------------------------
 def sentence(body):
     return b"$%s*%02X\r\n" % (body.encode(), lib.nmea_checksum(body.encode()))

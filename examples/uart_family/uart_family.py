@@ -278,24 +278,41 @@ class ModbusClient:
         self.line = um.Messages(link, port)
 
     def request(self, server, pdu):
-        """Sends a request and returns the answer without address and CRC. None for a broadcast (server 0)."""
+        """Sends a request and returns the answer without address and CRC. None for a broadcast (server 0).
+
+        A good frame of another server does not end the wait, and does not make it longer."""
         self.line.receive()                             # what came before is no answer to this
         self.line.send(bytes((server,)) + pdu)
         if not server:
             return None
+        found = []
+
+        def answered():
+            found.extend(m for m in self.line.receive() if _spoilt(m) or m.data[0] == server)
+            return found
         try:
-            reply, = self.line.receive(1)
+            self.line._wait(answered, "no answer")
         except TimeoutError:
             raise ModbusError("server %d does not answer" % server) from None
-        data = reply.data
-        if _spoilt(reply) or len(data) < 5 or data[0] != server or data[1] & 0x7F != pdu[0]:
+        data = found[0].data
+        if _spoilt(found[0]) or len(data) < 5 or data[1] & 0x7F != pdu[0]:
             raise ModbusError("a bad answer: %s" % data.hex())
         if data[1] & 0x80:
             raise ModbusError("exception %d" % data[2], data[2])
         return data[1:-2]
 
     def _read(self, function, server, address, count):
-        return self.request(server, bytes((function,)) + _bytes_of((address, count)))[2:]
+        pdu = self.request(server, bytes((function,)) + _bytes_of((address, count)))
+        size = (count + 7) // 8 if function < 3 else 2 * count
+        if pdu[1] != size or len(pdu) != 2 + size:
+            raise ModbusError("%d bytes of data were asked for, and the answer is %s" % (size, pdu.hex()))
+        return pdu[2:]
+
+    def _write(self, server, pdu, echo):
+        """echo: how many bytes of the request the answer repeats."""
+        reply = self.request(server, pdu)
+        if server and reply != pdu[:echo]:
+            raise ModbusError("the answer is not the echo of the request: %s" % reply.hex())
 
     def read_coils(self, server, address, count):
         data = self._read(1, server, address, count)
@@ -312,14 +329,14 @@ class ModbusClient:
         return _registers(self._read(4, server, address, count))
 
     def write_coil(self, server, address, value):
-        self.request(server, b"\x05" + _bytes_of((address, 0xFF00 if value else 0)))
+        self._write(server, b"\x05" + _bytes_of((address, 0xFF00 if value else 0)), 5)
 
     def write_register(self, server, address, value):
-        self.request(server, b"\x06" + _bytes_of((address, value)))
+        self._write(server, b"\x06" + _bytes_of((address, value)), 5)
 
     def write_registers(self, server, address, values):
         head = b"\x10" + _bytes_of((address, len(values))) + bytes((2 * len(values),))
-        self.request(server, head + _bytes_of(values))
+        self._write(server, head + _bytes_of(values), 5)
 
 
 class ModbusServer:
