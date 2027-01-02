@@ -313,6 +313,18 @@ class Monitor:
         elif len(self.refs) == 1:
             self.base, self.full = (head, self.ref.received), False
 
+    def empty(self):
+        """The host has read all frames. So a reference that still has one is wrong, or the ring was full when it came. From here on they all
+        count the frames from the same number again."""
+        if len(self.refs) < 2 or any(e.kind == "received" and e.when[0] > ns() - 30 * self.rig.bit for r in self.refs for e in r.events):
+            return                                              # the chip needs some bits until a frame is in the ring
+        left = lambda ref: any(e.kind == "received" and "taken" not in e.info for e in ref.events)
+        if not self.full:
+            self.refs = [r for r in self.refs if not left(r)] or self.refs
+        for ref in self.refs:
+            ref.received = self.ref.received
+        self.base = None
+
     def counted(self, *chip):
         """These are TEC, REC and the errors of the chip."""
         good = [r for r in self.refs if r.counters() == list(chip) or r.state == "unsure"]
@@ -691,6 +703,7 @@ class Rig:
     async def take_one(self):
         got = await self.host("receive")
         if got is None:
+            self.monitor.empty()
             return False
         got = (got.identifier, got.data, got.extended, got.remote, got.dlc)
         self.taken.append(ns())
