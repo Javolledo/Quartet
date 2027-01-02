@@ -14,7 +14,7 @@
 .equ COUNT, 3               ; thread: bytes that the controller has written into registers
 .equ REGISTERS, 128         ; 128 words
 
-.equ LISTEN, 0x07C5         ; CTRL: only START and STOP
+.equ LISTEN, 0x07C4         ; CTRL: only START and STOP (TXEN=0 drops any byte from before a stop)
 .equ BYTES, 0x07C7          ; CTRL: bytes of eight bits are received
 .equ NINES, 0x08C7          ; CTRL: while sending, nine bits: the last one is the answer of the controller
 .equ ACKNOWLEDGE, 0x10      ; TXC: one bit, tag 1
@@ -29,8 +29,9 @@
         st r0, [HELD]               ; RUN keeps the page, but the old write cannot continue
         ldi r4, 0
 
-idle:   li r1, LISTEN
+        li r1, LISTEN
         st r1, LU.CTRL
+        teste LU.EV0 | LU.EV1 | LU.RXF      ; throw away flags raised while the thread was stopped
 sleep:  waite LU.EV0 | LU.EV1, get
         tsti r7, START
         bz sleep
@@ -60,7 +61,7 @@ addressed:                          ; bytes are being received already
         ld r1, LU.RXD
         xor r1, r3
         andi r1, 0xFE
-        bnz idle
+        bnz stopped
         st r4, LU.TXD               ; acknowledge: the line unit drives it while SCL is low
         ld r1, LU.RXD
         tsti r1, 1

@@ -28,7 +28,7 @@
 .equ RTC_ACTIVE_OFF,  0x60      ; 0x260: 0x00 (buf A) or 0x40 (buf B)
 .equ RTC_DIRTY_OFF,   0x61      ; 0x261: dirty mask handed off to Thread 2
 
-.equ LISTEN,          0x07C5    ; CTRL: START and STOP only
+.equ LISTEN,          0x07C4    ; CTRL: START and STOP only (TXEN=0 drops any byte from before a stop)
 .equ BYTES,           0x07C7    ; CTRL: 8-bit RX
 .equ NINES,           0x08C7    ; CTRL: 9-bit RX while sending (9th bit is controller ACK/NACK)
 .equ ACKNOWLEDGE,     0x10      ; TXC: 1 bit, tag 1
@@ -47,6 +47,7 @@
 
         li r1, LISTEN
         st r1, LU.CTRL
+        teste LU.EV0 | LU.EV1 | LU.RXF      ; throw away flags raised while the thread was stopped
 sleep:  waite LU.EV0 | LU.EV1, get
         tsti r7, START
         bz sleep

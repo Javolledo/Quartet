@@ -1328,6 +1328,27 @@ async def target_stop_with_high_byte(dut, mode):
 
 
 @cocotb.test()
+async def target_unit_stale_start(dut):
+    """A START while the line-unit thread is stopped must not wake it after restart in the middle of a transfer."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, "fast_plus", rise_ns=0, check=False, registers=bytes(range(16)))
+        await bench.load()
+        master = bench.master
+        master.clocks = 0
+        await chip.stop(0)
+        await master._start()
+        await master._clock(0)
+        await chip.start(0)
+        await delay(2_000)
+        for k in range(8):
+            await master._clock((SENSOR << 1) >> (7 - k) & 1)
+        await master._stop()
+        assert bench.sda.read() == 1, "SDA stays low after STOP"
+        r = await bench.transfer(SENSOR, [2], read=2)
+        assert r.acks == [True] * 3 and bytes(r.data) == bytes([2, 3]), r
+
+
+@cocotb.test()
 async def target_short_answer(dut):
     """The controller releases its acknowledge at the fall, even after an odd register."""
     content = bytes([0xA5, 1, 0x3C, 0x96])

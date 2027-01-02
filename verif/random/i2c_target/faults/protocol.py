@@ -331,3 +331,46 @@ async def high_byte_kept_over_a_stop(dut):
         if changed:
             wrong.append(f"{version}, after {text}: registers that nobody wrote changed, {changed}")
     assert not wrong, f"the registers 0 to 11 held {before.hex()}. " + "; ".join(wrong)
+
+
+@cocotb.test()
+async def stale_start_over_a_stop(dut):
+    """The host stops the line-unit thread and starts it again while a transfer runs:
+    - A START came while the thread stood still, leaving EV0 raised: on restart `sleep:` wakes mid-transfer, takes the
+      next eight clocks for our address and holds SDA low when the controller makes its STOP.
+    - The thread restarts during a read while a queued byte sits in the transmitter: LISTEN kept TXEN=1 with RXEN=0, so
+      rx_last never fired on the controller's NACK and the queued byte held SDA low at the STOP.
+
+    Cause (program): target_unit.s kept TXEN=1 in LISTEN and entered `sleep:` without throwing away old EV0, EV1, RXF."""
+    async with Chip(dut, {"uio2": 0, "uio4": 1}) as chip:
+        bus = await bench(dut, chip, "line unit", "fast_plus", bytes([0x00, 0x00, 0x00, 0x00] + list(range(4, 16))))
+        limits = target.device.MODES["fast_plus"]
+        bus.t = dict(low=limits.low + 300, high=limits.high + 300, hold=100, hd_sta=limits.hd_sta + 300,
+                     su_sta=limits.su_sta + 300, su_sto=limits.su_sto + 300, buf=limits.buf + 300)
+        # Case 1: stale EV0 from a START while stopped
+        await chip.stop(0, 0)
+        await bus.start()
+        await bus.bit(0)
+        await chip.start(0, 0)
+        await delay(2_000)
+        for k in range(8):
+            await bus.bit((ADDRESS << 1) >> (7 - k) & 1)
+        await bus.condition("stop")
+        assert await write(bus, [4, 0x5A]), "the transfer after a stale START was not acknowledged"
+        await bus.condition("stop")
+        # Case 2: restart during a read while the next byte (0x00) is queued in TXD
+        await bus.start()
+        for k in range(8):
+            await bus.bit((ADDRESS << 1 | 1) >> (7 - k) & 1)
+        assert not (await bus.bit(1))[0], "the read address was not acknowledged"
+        for k in range(8):
+            await bus.bit(1)
+        await chip.stop(0, 0)
+        await delay(2_000)
+        await chip.start(0, 0)
+        await delay(2_000)
+        await bus.bit(1)                    # NACK of the byte in flight
+        await bus.condition("stop")
+        assert await write(bus, [5, 0xA5]), "the transfer after a restart in a read was not acknowledged"
+        await bus.condition("stop")
+        await delay(3_000)
