@@ -420,7 +420,8 @@ async def session(dut, s):
             only the registers of the select of the stop may have changed."""
             # README: "A stop in the microsecond after a written byte can leave that register different for the host
             # and the wire, until the next write." The stop takes effect somewhere between `asked` and `stopped`
-            near_stop = {register for register, time in seen["written at"].items() if asked - 1_200 <= time <= stopped + 200}
+            near_stop = {register for register, times in seen["written at"].items()
+                         if any(asked - 1_200 <= time <= stopped + 200 for time in times)}
             seen["spans"].append((asked, over + 100))
             seen["stops"] += 1
             seen["hold"] = True
@@ -437,6 +438,8 @@ async def session(dut, s):
             at_host, counted = await chip.host(lambda link: (sensor.read_regs(0, 64), sensor.transactions()))
             for register in range(64):
                 want = model.now(model.wire, register) | seen["maybe"].get(register, set())
+                if register in seen["apart"]:
+                    want |= model.now(model.host, register)
                 assert on_wire[register] in want, (
                     f"after the stop register 0x{register:02X} reads 0x{on_wire[register]:02X} on the wire and "
                     f"0x{at_host[register]:02X} for the host, and it holds {[hex(v) for v in sorted(want)]}. "
@@ -508,7 +511,8 @@ async def session(dut, s):
                     seen["selects"] += 1                # the thread counts a select when its first byte is whole
                 if stopping and kind == "write" and index and register != WHO_AM_I:
                     seen["maybe"].setdefault(register, set()).add(data[index - 1])  # a thread that stands still may miss it
-                    seen["written at"][register] = time
+                    # A write without increment puts many bytes into one register
+                    seen["written at"].setdefault(register, []).append(time)
                 elif kind == "write" and index and register != WHO_AM_I:
                     seen["apart"].discard(register)
                     seen["wire writes"].append((register, time, data[index - 1]))
@@ -580,6 +584,10 @@ async def session(dut, s):
                 byte = sum(bit << (7 - i) for i, bit in enumerate(got[8 * k:8 * k + 8]))
                 # The thread takes a byte from its page up to three bytes before it goes to the wire
                 want = model.possible(model.wire, register, ends[max(k - 3, 0)], ends[k - 1])
+                if register in seen["apart"]:
+                    # The page holds a register three times: for the host, and in two pairs for the wire. A stop
+                    # between the three stores leaves them different, and the form of the read picks the pair
+                    want = want | model.possible(model.host, register, ends[max(k - 3, 0)], ends[k - 1])
                 assert byte in want, (f"select {number}, byte {k}: the read of register 0x{register:02X} gives 0x{byte:02X}, "
                                       f"and it holds {[hex(v) for v in sorted(want)]}")
                 for written, entry in seen["writes"]:
@@ -619,6 +627,8 @@ async def session(dut, s):
         at_host, count = await chip.host(look)
         for register in range(64):
             want = model.now(model.wire, register)
+            if register in seen["apart"]:
+                want = want | model.now(model.host, register)
             assert on_wire[register] in want, (f"at the end register 0x{register:02X} reads 0x{on_wire[register]:02X} on "
                                                f"the wire, and it holds {[hex(v) for v in sorted(want)]}")
             if register in seen["apart"]:

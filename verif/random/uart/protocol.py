@@ -263,6 +263,39 @@ class Port:
         self.sends.append(get_sim_time("ns"))
         await self.host("send", data)
 
+    async def chase(self, data, last):
+        """Sends `data`, and then the byte `last` at the moment when the wire comes to rest.
+
+        A frame that begins a fraction of a bit after the stop bit of the one before needs this aim: the ring is
+        empty when the stop bit ends, and the next byte comes a moment later. Left to chance it happens at the low
+        rates only, where a bit is long against a call of the host. The line must be at rest when this begins."""
+        tx, s = self.chip.wire(self.cfg["tx"]), self.s
+
+        async def falls():
+            return await tx.wait_level(0, 50 * self.frame_ns + 1e6) and get_sim_time("ns")
+
+        # How long one byte takes from send() to its start bit
+        watch, asked = self.chip.spawn(falls()), get_sim_time("ns")
+        await self.send(data[:1])
+        fell = await watch
+        if not fell:
+            return
+        took = fell - asked
+        await self.host("flush")
+        watch = self.chip.spawn(falls())
+        await self.send(data[1:])
+        fell = await watch
+        if not fell:
+            return
+        # The loop of the thread is 2 us, so at the high rates only some of the tries land in the bit after the stop bit
+        at = fell + (len(data) - 1) * self.frame_ns - took + s.rng.uniform(0.05, 1) * 1e9 / self.cfg["real"]
+        if 1e9 / self.cfg["real"] < 2_000:
+            at += s.rng.uniform(-1_000, 1_000)
+        s.note(f"a send aimed at the end of a frame: a byte takes {took:.0f} ns to the wire, and there are "
+               f"{at - get_sim_time('ns'):.0f} ns left")
+        await delay(max(at - get_sim_time("ns"), 0))
+        await self.send([last])
+
     async def receive(self, count=None):
         start, before = get_sim_time("ns"), len(self.got)
         self.got += await self.host("receive", count)
@@ -481,6 +514,7 @@ async def part(s, port, budget):
     sleep_until = get_sim_time("ns") + (s.rng.uniform(0.5, 1.2) * arriving * port.frame_ns if late else 0)
     flushes, stopped = [], []
     stops = s.choice((0, 0, 0, 0, 1, 2))
+    aimed = False
     while to_peer or not sender.done():
         choices = ["pause", "waiting", "lost"]
         if to_peer:
@@ -489,6 +523,10 @@ async def part(s, port, budget):
             choices += ["receive"] * 2
         if port.sent and not to_peer:
             choices += ["flush"]
+        # Enough frames for the call of the host that comes at their end: it takes some 20 us
+        chased = 2 + min(50, math.ceil(60_000 / port.frame_ns))
+        if len(to_peer) > chased and not aimed and s.chance(0.2):
+            choices, aimed = ["chase"], True        # once in a part: at the low rates it costs many frame times
         if s.chance(0.03):
             choices = ["open"]
         elif stops and s.chance(0.15):
@@ -503,6 +541,17 @@ async def part(s, port, budget):
             del to_peer[:count]
             if pause != "none":
                 await delay(port.frame_ns * (s.rng.uniform(0.05, 2) if pause == "short" else s.rng.uniform(2, 12)))
+        elif what == "chase":
+            asked = get_sim_time("ns")
+            await port.host("flush")
+            flushes.append((asked, get_sim_time("ns")))
+            count = chased
+            for index, byte in enumerate(to_peer[:count + 1]):
+                s.cover(SENT, burst=count - 1 if 0 < index < count else 1, pause="long" if index == count else "short",
+                        data=byte & port.mask)
+            await port.chase(to_peer[:count], to_peer[count])
+            del to_peer[:count + 1]
+            await delay(port.frame_ns * s.rng.uniform(2, 3))
         elif what == "receive":
             await port.receive()
         elif what == "flush":
@@ -614,4 +663,4 @@ async def session(dut, s):
 
 @cocotb.test()
 async def random_sessions(dut):
-    await sessions.run(dut, "uart", session)
+    await sessions.run(dut, "uart", session, limit_ms=300)
