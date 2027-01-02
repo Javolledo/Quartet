@@ -472,6 +472,8 @@ class Rig:
                 return answer
             if answer[0] not in DATA:
                 return answer
+            if endpoint:                                            # the reference has looked at it. After a request that was left open there are two
+                toggle = DATA.index(answer[0])
             if rng.random() < self.c["errors"] and lost["host"] < 3:
                 lost["host"] += 1
                 last = stage == "in" and self.ref.ended

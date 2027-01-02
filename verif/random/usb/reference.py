@@ -116,9 +116,11 @@ class Device:
         self.repeats = False                            # what was sent is the last report again
         self.tolerated = ()                             # names of OPEN
         self.slack = 0                                  # things since then that look like one
+        self.idle = 0
         self.reset()
 
     def reset(self):
+        self.due |= bool(self.idle) and self.frames + self.slack - self.since >= 4 * self.idle
         self.address = self.config = 0
         self.token = self.open = None                   # a token that waits for its data; our data that wait for their ACK
         self.stage, self.key, self.rest, self.toggle = "none", None, b"", 1
