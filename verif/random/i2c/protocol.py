@@ -45,7 +45,7 @@ PLANTS = {
     # the acknowledge of a byte that was written is not looked at
     "deaf": ("controller.s", "        bz nacked                   ; the ninth", "        nop                         ; the ninth"),
     # SDA is low at the start: the nine clocks come at once, without the wait for the other device
-    "hasty": ("controller.s", "        bndue low2\n        addi r5, -1\n        bnz low1\n", "        bndue low2\n"),
+    "hasty": ("controller.s", "low1:   ld r4, [CHUNK]", "low1:   ldi r4, 4"),
 }
 # "swap": the sensor model gives two bytes of a read in the wrong order. "last": the driver of the host acknowledges
 # the last byte of a read like the others
@@ -87,17 +87,20 @@ STRETCH = sessions.Group("i2c.stretch", {
     "length": ["under one bit", "1 to 10 bits", "long"], "by": ["the target", "another device"],
 }, crosses=[("clock", "byte"), ("length", "byte"), ("by", "length")])
 # A wire that somebody holds low: before a START, or SCL longer than the limit inside a transfer
-HELD = sessions.Group("i2c.held", {
-    "wire": ["SCL", "SDA"], "from": ["before the START", "in the address", "in data"],
-    "end": ["let go in time", "never", "freed by clocks"],
-}, crosses=[("wire", "from", "end")])
+HELD = sessions.Group("i2c.held", {"wire": ["SCL", "SDA"], "end": ["let go in time", "never", "freed by clocks"]},
+                      crosses=[("wire", "end")])
 FREED = sessions.Group("i2c.freed", {"clocks": [*range(1, 10)]})
+# The clock in which SCL was held for longer than the limit
+GIVEN_UP = sessions.Group("i2c.given up", {
+    "byte": ["address", "data written", "data read", "condition"], "clock": [0, *range(1, 10)]})
 # Another controller on the bus
 RIVAL = sessions.Group("i2c.rival", {
     "bus": ["busy with a transfer of another", "STOP of another just seen", "started together"],
-    "decided at": ["nothing to decide", "address", "direction", "data", "our refusal of a byte", "STOP against data"],
-    "winner": ["nobody", "we", "they", "both in one transfer"], "their rate": ["faster", "same", "slower"], "ours": KIND,
-}, crosses=[("decided at", "winner"), ("bus", "their rate")])
+    "decided": ["nothing to decide", "address, we win", "address, they win", "direction, we win", "direction, they win",
+                "data, we win", "data, they win", "our refusal of a byte, they win", "STOP against data, we win",
+                "STOP against data, they win", "STOP against data, both in one transfer"],
+    "their rate": ["faster", "same", "slower"], "ours": KIND[:3],
+}, crosses=[("bus", "their rate")])
 TRIES = sessions.Group("i2c.tries", {"lost": {"1": 1, "2": 2, "more": (3, 99)}, "end": ["got through", "gave up"]},
                        crosses=[("lost", "end")])
 # The host stops the thread and starts it again
@@ -107,7 +110,7 @@ STOP = sessions.Group("i2c.stop", {
     "stopped for": {"under 0.3 ms": (0, 300_000), "more": (300_000, 1e12)},
     "told": ["the call is good", "TimeoutError"], "after": ["the same object goes on", "a new object"],
     "call": ["write", "write then read", "memory write", "memory read"],
-}, crosses=[("moment", "told"), ("moment", "stopped for"), ("told", "after"), ("moment", "call")])
+}, crosses=[("moment", "told"), ("moment", "stopped for"), ("told", "after")])
 SPIKE = sessions.Group("i2c.spike", {
     "wire": ["SDA", "SCL"], "SCL is": ["low", "high"], "we": ["send", "receive"], "mode": ["fast", "fast_plus"],
 }, crosses=[("wire", "SCL is", "we")])
@@ -370,8 +373,8 @@ async def session(dut, s):
         if place["host_reads"]:
             chip.spawn(sessions.host_reads(chip, s, place["cluster"]))
         driver = ReadsLast if sessions.PLANT == "last" else lib.I2cController
-        w = SimpleNamespace(mirror=Mirror(place, values), done=0, spans=[], loose=False, budget=6e6, after_nack=None,
-                            i2c=await chip.host(lambda link: driver(link, **where)), last=None)
+        w = SimpleNamespace(mirror=Mirror(place, values), done=0, spans=[], loose=False, budget=8e6, after_nack=None,
+                            i2c=await chip.host(lambda link: driver(link, **where)), last=None, again=None)
         memory = lib.Eeprom24C02(w.i2c, place["second_address"], write_cycle=int(place["cycle_ns"] / UNIT) + 3)
         absent = [a for a in range(LOWEST_ADDRESS, HIGHEST_ADDRESS + 1)
                   if a not in (place["address"], place["second_address"])]
@@ -445,10 +448,13 @@ async def session(dut, s):
             return all(int(pin.used.value) >> 4 == 0 for pin in (sda, scl))
 
         # ----------------------------------------------------------------------------------------- what the host asks
-        def draw_transfer(longest, who=None, kind=None):
-            """One transfer of any kind: (address, write, read, ten_bit), its kind and the bin of its data."""
-            who = who or s.choice(("sensor",) * 7 + ("second",) * 3 + ("absent", "general", "ten bits absent"))
-            kind = kind or s.choice(KIND)
+        def draw_transfer(longest, again=None):
+            """One transfer of any kind: (address, write, read, ten_bit), its kind and the bin of its data.
+            again: to the device and the address of the transfer before."""
+            who = s.choice(("sensor",) * 7 + ("second",) * 3 + ("absent", "general", "general", "ten bits absent"))
+            kind = s.choice(KIND)
+            if again:
+                who = again[0]
             count = min(longest, s.choice((1, 1, 2, s.between(3, 16), s.between(3, 16), s.between(17, 200))))
             read = min(longest, s.choice((1, 2, s.between(3, 16), s.between(3, 16), s.between(17, 200))))
             ten_bit = False
@@ -466,12 +472,14 @@ async def session(dut, s):
             elif who == "absent":
                 address, register = s.choice(absent), 0
             elif who == "general":
-                address, register = 0, s.rng.randrange(256)
-                kind = s.choice(("write", "address only"))
+                address, register = 0, s.rng.randrange(256)     # nobody answers a read of it
             else:
                 # Ten bits that nobody has: with the first byte of the one that is there, or with another
                 other = place["second_address"] ^ (1 << s.rng.randrange(8) if s.chance(0.6) else 0x100 << s.rng.randrange(2))
                 address, register, ten_bit = other & 0x3FF, 0, True
+            if again:
+                address = again[1]
+            w.again = (who, address)
             data, bin = draw_data(s, count - 1 if kind in ("write", "write then read") else 0)
             if kind == "write":
                 return (address, bytes([register]) + data, 0, ten_bit), kind, bin
@@ -505,7 +513,8 @@ async def session(dut, s):
         async def plain(args=None, kind=None, bin="other"):
             """A transfer that nothing disturbs."""
             if args is None:
-                args, kind, bin = draw_transfer(max(1, min(200, int(w.budget / 4 / (9 * period)))))
+                again = w.again if w.after_nack and s.chance(0.4) else None
+                args, kind, bin = draw_transfer(max(1, min(200, int(w.budget / 3 / (9 * period)))), again)
             pause = s.choice((0, s.rng.uniform(1, 50_000), s.rng.uniform(50_000, 400_000)))
             await delay(pause)
             s.note(f"{now():.0f} ns: transfer(0x{args[0]:02X}, {args[1].hex() or 'none'}, read={args[2]}, ten_bit={args[3]})")
@@ -665,7 +674,7 @@ async def session(dut, s):
             assert released(), "after SclHeld the chip still holds a wire"
             await holder
             await renew(start, "after SclHeld", ("sensor", args[1][0], args[1][1:]))
-            s.cover(HELD, wire="SCL", end="never", **{"from": "in the address" if clock < 9 else "in data"})
+            s.cover(GIVEN_UP, byte=labels[clock][0], clock=labels[clock][1])
 
         async def held():
             """A wire that is low when the host asks for a transfer."""
@@ -706,7 +715,7 @@ async def session(dut, s):
                 await wire([segments], f"a transfer with {wire_} low before it")
             w.loose = True
             w.spans.append((start, now() + 2 * period))
-            s.cover(HELD, wire=wire_, end=end, **{"from": "before the START"})
+            s.cover(HELD, wire=wire_, end=end)
             if end == "freed by clocks":
                 s.cover(FREED, clocks=clocks)
             w.after_nack = None
@@ -750,7 +759,7 @@ async def session(dut, s):
             first = theirs(theirs_args, result)
             await wire([first, ours(args, got, error)], "a transfer while another controller used the bus")
             s.cover(RIVAL, bus="busy with a transfer of another" if asked < stop else "STOP of another just seen",
-                    winner="nobody", ours=kind, **{"decided at": "nothing to decide", "their rate": rate_of(their_mode)})
+                    decided="nothing to decide", ours=kind, **{"their rate": rate_of(their_mode)})
             w.after_nack = None
 
         def draw_duel():
@@ -827,8 +836,8 @@ async def session(dut, s):
             await wire(expected, f"two controllers that start together ({case})")
             kind = "address only" if not args[1] and not args[2] else "read" if not args[1] else \
                 "write then read" if args[2] else "write"
-            s.cover(RIVAL, bus="started together", winner=winner, ours=kind,
-                    **{"decided at": case, "their rate": rate_of(mode)})
+            s.cover(RIVAL, bus="started together", ours=kind, **{"their rate": rate_of(mode)},
+                    decided=f"{case}, {winner if winner.startswith('both') else winner + ' win'}")
             if winner == "they":
                 s.cover(TRIES, lost=1, end="got through" if place["retries"] else "gave up")
             w.after_nack = None

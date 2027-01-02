@@ -1,0 +1,10 @@
+# Bins of the I2C controller that stay empty, and why. One line: item | bin | reason. `*` stands for any text.
+i2c.held.wire x end | SCL x freed by clocks | cannot happen: the clocks that free a bus are clocks of SCL
+i2c.rival.bus x their rate | started together x slower | not tested: the controller model holds its START for its own time and does not follow SCL, so a slower one cannot start with the chip
+i2c.stop.moment x told | at rest x TimeoutError | cannot happen: no call runs when the stop comes
+i2c.stop.moment x told | before the call x the call is good | cannot happen: the session ends the call with the thread still stopped
+i2c.stop.moment x told | in the address x the call is good | cannot happen: the thread starts again at its first instruction and the list is dropped
+i2c.stop.moment x told | in data x the call is good | cannot happen: the thread starts again at its first instruction and the list is dropped
+i2c.stop.moment x told | while stretched x the call is good | cannot happen: the thread starts again at its first instruction and the list is dropped
+i2c.stop.moment x stopped for | before the call x under 0.3 ms | cannot happen: the call gives up after 3 units of 1.1 ms, and the thread stands still all that time
+i2c.stop.told x after | the call is good x a new object | cannot happen: a call that ends well has seen its list done
