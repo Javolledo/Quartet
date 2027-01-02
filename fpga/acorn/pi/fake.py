@@ -58,6 +58,7 @@ FAULTS = {
     "pio-taken": ("T13", "another program has a state machine: nothing changes"),
     "pio-open": ("T13", "another program has the PIO open: nothing changes"),
     "wire-held": ("T13", "a wire stays on an output of the chip: the PIO must not take it"),
+    "pio-no-pins": ("T13", "the PIO runs, but its pins are not connected to it"),
     "pio-bit": ("T13", "one bit is wrong at 10 MHz"),
     "pio-deaf": ("T13", "the chip says that it has received everything with the clock wire released"),
     "pio-dies": ("T13", "the kernel gives an error in the middle of a transfer"),
@@ -188,6 +189,8 @@ class FakePio:
         self.rate, self.on = pio.CLOCK_HZ / (2 * half * div), False
 
     def take_pins(self):
+        if self.pi.fault("pio-no-pins"):
+            return
         for gpio in pio.PINS:
             self.pi.pins[gpio][:2] = ["a7", None]
             self.pi.chip.wires.check()
@@ -738,14 +741,18 @@ class FakePi:
             raise RuntimeError("openocd does not open its Tcl port")
         self.dead = False
         self.card_open = True
+        jtag = {gpio: list(self.pins[gpio]) for gpio in (8, 9, 10, 11)}
+        self.pins.update({8: ["op", "dh", "pn"], 9: ["ip", None, "pn"], 10: ["op", "dl", "pn"], 11: ["op", "dl", "pn"]})     # as OpenOCD does
         try:
             self.changed()
         except BaseException:                       # acorn.OpenOcd ends its process if the start is cut off
             self.card_open = False
+            self.pins.update(jtag)
             raise
 
         def close():
             self.card_open = False
+            self.pins.update(jtag)
             self.changed()
 
         return Card(self.chip.scan), close

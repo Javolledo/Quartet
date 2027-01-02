@@ -132,9 +132,25 @@ def only_inputs(rig):
             raise Failed("rule 1: %s is on %s, so the PIO does not take the wires" % (wire, pin))
 
 
+def four(rig):
+    """The GPIOs of the wires. Those of JTAG are of OpenOCD, which changes them while it runs."""
+    state = rig.pins()
+    return {gpio: state[gpio] for gpio in sorted(pio.PINS)}
+
+
+def taken(rig):
+    """The PIO has the wires and drives them: clock low, select high, data low. The pull-ups alone would give four ones."""
+    state, want = four(rig), {gpio: int(gpio == pio.SELECT) for gpio in sorted(pio.PINS)}
+    levels = {gpio: rig.level(gpio) for gpio in want}
+    good = rig.check(all(one["function"] == "a%d" % pio.FUNCTION for one in state.values()) and levels == want,
+              "the PIO has the four wires, with the clock low and the select high", "%s, levels %s" % ([one["function"] for one in state.values()], levels))
+    if not good:
+        raise Failed("without the wires the rates say nothing")
+
+
 def as_found(rig, before):
     """The end of the test, whatever happened before."""
-    now = rig.pins()
+    now = four(rig)
     rig.info("the four GPIOs at the end", now)
     rig.check(now == before, "function, direction and pull of the four GPIOs are as before T13")
 
@@ -180,14 +196,14 @@ def controls(rig, program, out, rng):
         wrong = capture(program, out, message)
     finally:
         out.send = real
-    rig.control(wrong[0] > 0 and not wrong[2], "%s: one bit changed on its way" % program.name, "%d of %d words wrong" % wrong[:2])
+    rig.control(0 < wrong[0] <= 4 and not wrong[2], "%s: one bit changed on its way, in each transfer" % program.name, "%d of %d words wrong" % wrong[:2])
     rig.release("H5")
     silent = capture(program, out, message)
     rig.control(silent[0] > silent[1] // 2, "%s: with the clock wire released nothing arrives" % program.name, "%d of %d words wrong" % silent[:2])
 
 
 def test(rig):
-    before = rig.pins()
+    before = four(rig)
     rig.info("the four GPIOs before T13", before)
     rig.undo(as_found, rig, before)
     others = rig.pi.holders(pio.DEVICE)
@@ -212,6 +228,7 @@ def test(rig):
         rig.undo(give_back, rig, out)
         out.setup(*RATES[0][1:])
         out.take_pins()
+        taken(rig)
         program, rng = kind(rig.card.link), random.Random(13001 + number)
         steps(rig, program, out, rng)
         controls(rig, program, out, rng)

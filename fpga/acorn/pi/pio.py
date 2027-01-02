@@ -21,6 +21,7 @@ MAGIC, IN, INOUT = 102, 1, 3
 ORIGIN_ANY = 0xFFFF
 OUT_2, NOP, SIDE = 0x6002, 0xA042, 0x1000
 SET_PINS = 0xE000
+FUNCTION = 7                                    # of a GPIO, for the PIO: RP1_GPIO_FUNC_PIO. pinctrl calls it a7
 TO_SM, MACHINES, FIFO = 0, 4, 8
 
 
@@ -86,7 +87,7 @@ class Pio:
         self._call(35, "2H2I", self.sm, 0, 1 << SELECT, mask)
         self._call(36, "2H2I", self.sm, 0, mask, mask)
         for pin in PINS:
-            self._call(50, "H", pin)
+            self._call(51, "2H", pin, FUNCTION)
 
     def enable(self, on):
         self._call(37, "H2B", 1 << self.sm, on, 0)

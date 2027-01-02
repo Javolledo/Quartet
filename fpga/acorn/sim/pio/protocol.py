@@ -31,8 +31,8 @@ PROGRAMS = {program.kind: program for program in t13.PROGRAMS}
 class SimPio(pio.Pio):
     """The methods of pio.Pio, and behind them a state machine in place of the kernel. It knows only the instructions that the program has."""
 
-    def __init__(self, chip, program, later=0, jitter=0, seed=1):
-        self.chip, self.later, self.jitter, self.rng = chip, later, jitter, random.Random(seed)
+    def __init__(self, chip, program, later=0, jitter=0, gaps=0, seed=1):
+        self.chip, self.later, self.jitter, self.gaps, self.rng = chip, later, jitter, gaps, random.Random(seed)
         gpio = {t13.GPIO[wire]: pin for wire, pin in program.wires.items()}
         self.wires = {n: chip.wire(pin, 0) for n, pin in gpio.items()}
         self.levels, self.taken, self.on = {n: 0 for n in pio.PINS}, False, False
@@ -89,6 +89,10 @@ class SimPio(pio.Pio):
                         await Timer(LAST, "ps")         # this edge has the same place on the grid as the others
                         self._drive(changes)
                         break
+                    if self.rng.random() < self.gaps:   # Linux is late: `out` waits, and the clock is low already
+                        await Timer(LAST, "ps")
+                        self._drive(changes)
+                        await Timer(self.rng.randrange(1, 60_000) * STEP, "ps")
                     shift, left = words.pop(0), 32
                 pair, shift, left = shift >> 30 & 3, shift << 2 & 0xFFFFFFFF, left - 2
                 changes.update({self.out: pair & 1, self.out + 1: pair >> 1})
@@ -104,13 +108,13 @@ class SimPio(pio.Pio):
         await Timer(3, "us")
 
 
-async def listen(dut, kind, half, div, *, later=0, jitter=0, ppm=0, seed=1, captures=2, slow=False):
+async def listen(dut, kind, half, div, *, later=0, jitter=0, gaps=0, ppm=0, seed=1, captures=2, slow=False):
     """Words wrong of each capture."""
     program = PROGRAMS[kind]
     async with Chip(dut, {pin: n for n, pin in enumerate(program.wires.values())}, hz=HZ, clusters=2 if MODEL else 1, ppm=ppm) as chip:
         board = Board(2 if MODEL else 1)
         program.add(board)
-        out, rng = SimPio(chip, program, later, jitter, seed), random.Random(seed)
+        out, rng = SimPio(chip, program, later, jitter, gaps, seed), random.Random(seed)
         await chip.host(board.plan().apply)
         found = []
 
@@ -136,6 +140,14 @@ async def every_rate(dut, kind, rate):
     for ppm, later in ((-100, 0), (100, 1000)) if MODEL else ((0, 0),):
         found = await listen(dut, kind, half, div, ppm=ppm, later=later, captures=(2 if MODEL and rate else 1), seed=rate + 1)
         assert not any(found), (kind, half, div, ppm, later, found)
+
+
+@cocotb.test(skip=not MODEL)
+@cocotb.parametrize(kind=list(PROGRAMS), half=(4, 5))
+async def a_late_linux_changes_nothing(dut, kind, half):
+    """The FIFO runs empty now and then, for up to 0.3 ms, as on the board in trial 3: the clock waits low, and no bit is lost."""
+    found = await listen(dut, kind, half, 1, gaps=0.05, ppm=100, seed=half)
+    assert not any(found), (kind, half, found)
 
 
 @cocotb.test(skip=not MODEL)
