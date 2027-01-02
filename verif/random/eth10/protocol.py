@@ -249,7 +249,7 @@ class Rig:
         if not item.fault:
             self.waiting.append([item.frame, sure])
             self.cover(ROOM, what="buffer free" if sure else "maybe")
-        elif item.fault == "half a bit" and item.place == "preamble":
+        elif item.fault == "half a bit" and item.place in ("preamble", "start pattern"):
             self.waiting.append([item.frame, False])            # a receiver may find its clock again before the start pattern, and all the rest is good
         await line.send(item)
         before, self.before = self.before, "bad" if item.fault else "good"
@@ -347,11 +347,13 @@ class Rig:
         return True
 
     # ---- host to chip to line
-    async def give(self, rng):
+    async def give(self, rng, size=None):
         longest = self.c["longest_send"] - 4
+        given = size
         size = min(longest, rng.choice((rng.randrange(14), rng.randrange(14, 60), 59, 60, 61, longest, longest, longest - 1, rng.randrange(min(61, longest), longest + 1), rng.randrange(60, 64))))
         if self.c["brief"]:
             size = min(size, rng.randrange(60, 200))
+        size = size if given is None else min(given, longest)
         content = rng.choice(CONTENT[:-1])
         frame = body(rng, size, content, rng.randbytes(12) + b"\x88\xb5")       # a type that the checker does not look into
         raw = frame.ljust(60, b"\0")
@@ -424,7 +426,7 @@ def make(rng, c):
                                start + n - rng.randrange(8, 33)))
         item.place, item.dribble = where(item.cut), 0
     elif fault == "half a bit":
-        item.wrong_half = rng.choice((rng.randrange(2, 2 * item.preamble), rng.randrange(2 * start, 2 * start + 224), rng.randrange(2 * start, 2 * (start + n)), 2 * (start + n) - rng.randrange(1, 65)))
+        item.wrong_half = rng.choice((rng.randrange(2, 2 * item.preamble), rng.randrange(2 * item.preamble, 2 * start), rng.randrange(2 * start, 2 * start + 224), rng.randrange(2 * start, 2 * (start + n)), 2 * (start + n) - rng.randrange(1, 65)))
         item.place = where(item.wrong_half // 2)
     elif fault == "start pattern":
         item.bits[item.preamble + rng.randrange(8)] ^= 1
@@ -454,8 +456,8 @@ def settings(s):
     rng = s.rng
     while True:
         thread, pages = rng.randrange(4), rng.randrange(4)
-        c = dict(thread=thread, pages=pages, longest_send=rng.choice((64, 128, 1518, rng.randrange(65, 1518))),
-                 longest_receive=rng.choice((64, 128, 1518, 1518, rng.randrange(65, 1518))))
+        c = dict(thread=thread, pages=pages, longest_send=rng.choice((64, 128, 1518, 1518, rng.randrange(65, 1518))),
+                 longest_receive=rng.choice((64, 128, 1516, 1517, 1518, 1518, 1518, rng.randrange(65, 1518))))
         try:
             eth10.add(Board(), threads=(thread,), **{k: c[k] for k in ("pages", "longest_send", "longest_receive")})
             break
@@ -472,7 +474,7 @@ async def incoming(rig, rng):
     c = rig.c
     total = 0
     for _ in range(c["items"]):
-        if rng.random() < c["noise"]:
+        while rng.random() < c["noise"]:
             await rig.noise_burst(rng)
         item = make(rng, c)
         await rig.send(item)
@@ -489,6 +491,10 @@ async def computer(rig, rng, done):
         if sends and what < .5:
             await rig.give(rng)
             sends -= 1
+            if sends and rng.random() < .4:                     # a long one, and a shorter one that is ready before the long one has ended
+                await rig.give(rng, rng.choice((1514, 600)))
+                await rig.give(rng, rng.choice((rng.randrange(14), rng.randrange(14, 60), 60, rng.randrange(61, 300))))
+                sends -= 1
         elif what < .9:
             while await rig.receive() and rng.random() < .7:
                 pass
