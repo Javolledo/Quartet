@@ -18,6 +18,9 @@ Afterwards: Reset on the board page.
 
 The pack brings `words.json`, the eFPGA words: the Pi has no Yosys and no python-sat.
 
+The tests take the clock from the card. Which bitstreams they know, with the SHA-256 and the clock of each, is in
+[`bitstreams.py`](bitstreams.py): T0 loads no other, and none that is held there.
+
 T9 to T12 use the flash of the card and run only if they are named, with the bitstream that has a way to it and with
 what another tool has read from it. The commands are in [`../PLAN.md`](../PLAN.md), "The run".
 
@@ -33,13 +36,16 @@ One difference with the plan: `openFPGALoader --device` names the GPIO chip, ins
 | Command | Shows |
 |---|---|
 | `.venv/bin/python -B fpga/acorn/pi/dry.py` | all tests pass on a fake Pi, and each fault of `fake.FAULTS` fails its test |
+| `... dry.py --mhz 60` | the same with the bitstream of 60 MHz ([`../60MHZ.md`](../60MHZ.md)). Without it, 30 |
 | `... dry.py --only faults --tests T9 T10` | the same for some tests |
+| `HZ=60000000 .venv/bin/python -B fpga/acorn/sim/run.py` | the simulations of `top.sv` at 60 MHz. Without `HZ`, 30 |
 | `python3 fpga/acorn/proof/guard.py` | the guard of the flash lets only reads through |
-| `python3 fpga/acorn/proof/built.py NETLIST` | the same for the guard inside the netlist of a bitstream |
+| `python3 fpga/acorn/proof/built.py NETLIST` | the same for the guard inside the netlist of a bitstream, of Yosys or of Vivado |
+| `python3 fpga/acorn/proof/built.py --copies FOLDER` | the spoiled guards are still rejected after the synthesis of Vivado. First [`vivado_copies.tcl`](../proof/vivado_copies.tcl) |
 | `... dry.py --sweep 1` | after an error or a Ctrl-C at every change, the Pi is as before |
 | `python3 fpga/acorn/pi/linux_check.py` (Linux) | the parts of `rpi.py` that need no hardware |
 | `OPENOCD=1 .venv/bin/python -B fpga/acorn/sim/run.py test_cli` | `acorn.py id` and `selftest host`, `acorn.link()` and 1,024 words, with a real OpenOCD on the simulation of `top.sv` |
-| `.venv/bin/python -B verif/bench/run.py fpga/acorn/sim/at30` | the programs of T7 built for 30 MHz work with models of the drivers; with `BUILT_HZ=60000000` they fail |
+| `.venv/bin/python -B verif/bench/run.py fpga/acorn/sim/at30` | the programs of T7 built for 30 MHz work with models of the drivers; with `BUILT_HZ=60000000` they fail. With `HZ=60000000` the chip is the one of 60 MHz, and `BUILT_HZ=30000000` fails |
 
 The fake runs no program of the chip. Its times, its TCK (600 kHz) and its pull resistors are assumptions.
 

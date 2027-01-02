@@ -121,6 +121,7 @@ def look(host, since):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--since", required=True, help="date and time in UTC")
+    parser.add_argument("--acorn", action="store_true", help="on a Pi with an Acorn: without the question about the network adapter")
     args = parser.parse_args()
     print("here it is " + clock())
     try:
@@ -129,9 +130,10 @@ def main():
         parser.error(str(error))
     host = Host()
     reasons, notes = look(host, since)
-    reasons += ["the adapter: " + reason for reason in host.wrong_adapter()]
+    if not args.acorn:
+        reasons += ["the adapter: " + reason for reason in host.wrong_adapter()]
     print("\n".join(notes))
-    print("\n".join("LEAVE: " + reason for reason in reasons) or "nobody is here, and the adapter is the right one")
+    print("\n".join("LEAVE: " + reason for reason in reasons) or "nobody is here" + ", and the adapter is the right one" * (not args.acorn))
     return int(bool(reasons))
 
 

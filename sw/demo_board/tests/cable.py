@@ -13,16 +13,16 @@ import time
 import tty
 from pathlib import Path
 
-from quartet import usb
+from quartet import isa, usb
 
 HERE = Path(__file__).resolve().parent
 
 
 class Zeros:
-    """A chip that takes no time: what is left is the link."""
+    """A chip that takes no time: what is left is the link. It has an ID, for the start."""
 
     def transfer(self, data):
-        return bytes(len(data))
+        return bytes(4) + isa.ID_VALUE.to_bytes(2, "big") if data == bytes((0x70, 0, 0, 0, 0, 0)) else bytes(len(data))
 
 
 class FakeBoard:
@@ -111,7 +111,7 @@ class FakeBoard:
                 head = exactly(6)
                 data = exactly(head[4] << 8 | head[5])
                 self.commands.append(data)
-                os.write(write, head[:4] + self.chip.transfer(data))
+                os.write(write, head + self.chip.transfer(data))
         except (EOFError, OSError):
             pass
 

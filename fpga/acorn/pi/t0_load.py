@@ -3,21 +3,13 @@ import hashlib
 import random
 import re
 
+import bitstreams
 from quartet import isa
 from rig import ROOT, Failed
 
 LIMIT = 300                                     # seconds; the load of 10 MB takes about 100
 PCIE = "/sys/bus/pci/devices/0001:01:00.0"
-HZ = 30_000_000
 PYTHONPATH = ":".join(str(ROOT / folder) for folder in ("sw", "sw/demo_board", "fpga/acorn"))
-
-
-def planned_digests():
-    """What PLAN.md gives as SHA-256 of a bitstream."""
-    found = re.findall(r"SHA-256:\s*`([0-9a-f]+)`", (ROOT / "fpga/acorn/PLAN.md").read_text())
-    if not found:
-        raise Failed("PLAN.md gives no SHA-256")
-    return found
 
 
 def acorn_id(rig):
@@ -51,8 +43,11 @@ def test(rig, bitstream):
     if not rig.passed:
         raise Failed("the card answers already: press Reset on the board page, then start again")
     digest = hashlib.sha256(bitstream.read_bytes()).hexdigest()
-    if not rig.check(digest in planned_digests(), "the SHA-256 of the file on the Pi is one of PLAN.md", digest):
-        raise Failed("this is not the bitstream of PLAN.md: nothing is loaded")
+    known = bitstreams.find(digest)
+    if not rig.check(known, "the SHA-256 of the file on the Pi is in pi/bitstreams.py", digest):
+        raise Failed("nobody knows this bitstream: nothing is loaded")
+    if not rig.check(not known.held, "nothing holds %s" % known.name, known.held or None):
+        raise Failed("this bitstream must not be loaded yet: nothing is loaded")
     start = rig.pi.now()
     load(rig, bitstream)
     rig.info("time of the load, s", round(rig.pi.now() - start, 1))
@@ -61,7 +56,7 @@ def test(rig, bitstream):
     card = rig.card
     hz = card.hz
     identity, size = (card.link.read_word(isa.CHIP, at) for at in (isa.CHIP_ID, isa.CHIP_SIZE))
-    rig.check(hz == HZ, "id: the clock is %d Hz" % HZ, hz)
+    rig.check(hz == known.hz, "id: the clock is %d Hz" % known.hz, hz)
     rig.check(identity == 0x5112, "id: ID is 0x5112", hex(identity))
     rig.check(size == 0x0102, "id: SIZE is 0x0102", hex(size))
 
@@ -72,7 +67,8 @@ def test(rig, bitstream):
 
     (t0, c0), _, (t1, c1) = moment(), rig.pi.sleep(10), moment()
     rate = (c1 - c0 & 0xFFFFFFFF) / (t1 - t0)
-    rig.check(abs(rate / HZ - 1) <= 0.005, "TIME advances at 30 MHz within 0.5 %, over 10 s of the Pi", round(rate))
+    rig.check(abs(rate / known.hz - 1) <= 0.005,
+              "TIME advances at %g MHz within 0.5 %%, over 10 s of the Pi" % (known.hz / 1e6), round(rate))
 
     for cluster in (0, 1):
         rng = random.Random(100)

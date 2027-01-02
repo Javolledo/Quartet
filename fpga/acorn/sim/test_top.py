@@ -28,6 +28,7 @@ from quartet.board import Board
 from uart import Uart
 from uart import add as add_uart
 
+HZ = int(os.getenv("HZ", "30000000"))      # clock of the chip: run.py builds top.sv for it
 J2, K2, J5, H5 = range(4)                  # numbers of the wires: GPIO14, GPIO15, GPIO3, GPIO4
 
 
@@ -270,7 +271,7 @@ async def test_replace_one(dut):
     baud = 9600
     old = Board()
     hz = await bridge(lambda: card.hz)()
-    assert hz == 30_000_000
+    assert hz == HZ
     uart_and_sensor(old, baud, hz)
     new = old.copy()
     new.drop_thread(2)
@@ -319,6 +320,7 @@ async def bitbang(dut, server, deaf=False):
     """The TAP of the simulation behind the remote_bitbang adapter of one OpenOCD, until it leaves. deaf: an error on
     purpose, TDO is always 0."""
     connection, _ = server.accept()
+    connection.settimeout(900)                  # an OpenOCD that nobody speaks to would stop the test for good
     running = True
     while running:
         for char in connection.recv(4096).decode() or "Q":
@@ -354,7 +356,7 @@ async def test_openocd(dut):
             command = ("docker", "run", "--rm", "-p", "127.0.0.1:%d:%d" % (port, port), "quartet-openocd:1", "openocd")
             ocd = acorn.OpenOcd(port=port, command=command, adapter=adapter)
             try:
-                card = acorn.Card(ocd.scan)
+                card = acorn.Card(ocd.scan, ocd.scans)
                 card.status()
                 card.clear()
                 assert card.link.read_word(isa.CHIP, isa.CHIP_ID) == isa.ID_VALUE
@@ -362,7 +364,11 @@ async def test_openocd(dut):
                 card.link.write(1, isa.data_address(0), words)
                 assert card.link.read(1, isa.data_address(0), 40) == words
                 card.wire("K2", "uo0")
-                assert card.status()["control"] >> acorn.C_ON == 2 and card.hz == 30_000_000
+                assert card.status()["control"] >> acorn.C_ON == 2 and card.hz == HZ
+                start = card.link.time(0)           # the self-test needs both readings in one line of Tcl
+                before, after = card.pins.timed_drive("ui3", 1)
+                assert start < before < after < card.link.time(0), (start, before, after)
+                assert card.status()["control"] >> acorn.C_LEVEL + 8 & 1 == 1
                 seen.append(True)
             finally:
                 ocd.close()
@@ -437,7 +443,7 @@ async def test_cli(dut):
 
         command = str(ACORN / "acorn.py")
         text = await run(command, "id")
-        assert text.startswith("clock 30000000 Hz, chip ID 0x5112, SIZE 0x0102, control "), text     # wires may be left
+        assert text.startswith("clock %d Hz, chip ID 0x5112, SIZE 0x0102, control " % HZ), text     # wires may be left
         assert "ID 0x5112" in await run("-c", LINK, QUARTET_WIRES="K2=uo0,J2=ui3")
         wired = control(await run(command, "id")) >> acorn.C_ON & 15
         assert wired == 0b0011, "QUARTET_WIRES connected %s" % bin(wired)          # J2 is bit 0, K2 bit 1

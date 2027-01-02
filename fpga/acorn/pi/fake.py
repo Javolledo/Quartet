@@ -11,6 +11,7 @@ import signal
 import threading
 import time
 
+import bitstreams
 import board as lb
 from acorn import Card, GPIO
 from fakechip import FakeChip
@@ -19,12 +20,15 @@ from quartet import isa
 # name of the fault: (test that it has to make fail, what is wrong)
 FAULTS = {
     "already-loaded": ("T0", "the card answers before the load"),
-    "wrong-file": ("T0", "the bitstream is not the one of PLAN.md"),
+    "wrong-file": ("T0", "the bitstream is not in the table"),
+    "held": ("T0", "the table says that the bitstream must not be loaded yet"),
+    "other-clock": ("T0", "the chip runs at another clock than the table says"),
     "no-done": ("T0", "the loader ends with done 0"),
-    "slow-clock": ("T0", "TIME advances at 29 MHz"),
+    "slow-clock": ("T0", "TIME advances 1 MHz too slowly"),
     "wrong-bit": ("T0", "one bit of the data memory of cluster 1 is wrong"),
     "selftest": ("T1", "one stage of the self-test fails"),
-    "selftest-deaf": ("T1", "deadline passes although the clock is said to be 60 MHz"),
+    "selftest-deaf": ("T1", "deadline passes although the clock is said to be twice as fast"),
+    "visitor": ("T2", "somebody else loads a design after T1"),
     "stuck-wire": ("T2", "H5 is stuck at 0"),
     "pin-stuck": ("T2", "GPIO14 stays a transmitter whatever pinctrl sets"),
     "no-release": ("T2", "a wire that is released stays connected"),
@@ -46,6 +50,7 @@ FAULTS = {
     "card-flash-wel": ("T9", "a write is allowed in the flash of the card before we come"),
     "card-flash-wip": ("T9", "a write goes on in the flash of the card when we come"),
     "card-flash-id": ("T9", "the flash of the card gives another identity"),
+    "card-flash-late": ("T9", "the data of the flash comes back 20 ns later than it may"),
     "card-flash-on": ("T9", "the flash answers with the pads released"),
     "card-flash-bit": ("T10", "one bit of one block is wrong"),
     "card-flash-easy": ("T10", "the early sample reads right data"),
@@ -55,6 +60,7 @@ FAULTS = {
     "somebody": (None, "another openocd runs: nothing starts"),
     "no-tool": (None, "openFPGALoader is not installed: nothing starts"),
 }
+LATE = "selftest-late"                          # not a fault of a test: JTAG is too slow for the check of CAP
 CARD_FLASH = random.Random(9000).randbytes(0x400000 + 2_281_320)    # what the flash of the card holds here
 FUNCTIONS = {14: "TXD0", 15: "RXD0"}
 # As read on a free board of welland on 1 January 2027.
@@ -101,9 +107,9 @@ class FakePi:
     TTY = "/dev/ttyAMA0"
     kernel = "6.12.119+rpt-rpi-v8"
 
-    def __init__(self, faults=(), stop_at=None, stop_with=Injected):
+    def __init__(self, faults=(), stop_at=None, stop_with=Injected, hz=30_000_000):
         """stop_at: the n-th change of the state of the Pi raises stop_with, after the change."""
-        unknown = set(faults) - set(FAULTS)
+        unknown = set(faults) - set({*FAULTS, LATE})
         if unknown:
             raise ValueError("no fault %s" % " ".join(unknown))
         self.faults, self.stop_at, self.stop_with = set(faults), stop_at, stop_with
@@ -119,7 +125,7 @@ class FakePi:
         self.rtc = None                                     # (seconds set, clock of the Pi then)
         self.counted = {}
         self.reference = CARD_FLASH
-        self.chip = FakeChip(self)
+        self.chip = FakeChip(self, hz)
         if "already-loaded" in faults:
             self.chip.loaded = True
 
@@ -158,13 +164,14 @@ class FakePi:
         return ["openocd runs, process 812"] if self.fault("somebody") else []
 
     def bitstream(self, folder):
-        """A file that has the SHA-256 of PLAN.md as far as the dry run can: T0 compares with its own digest."""
-        import t0_load
+        """A file that is in the table as far as the dry run can: the table has this one and nothing else."""
         path = folder / "fake.bit"
         path.write_bytes(b"fake bitstream\n")
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         planned = "0" * 64 if self.fault("wrong-file") else digest
-        t0_load.planned_digests = lambda: [planned]
+        hz = self.chip.hz // 2 if self.fault("other-clock") else self.chip.hz
+        held = "a reason" if self.fault("held") else ""
+        bitstreams.TABLE = (bitstreams.Bitstream(path.name, planned, hz, held),)
         return path
 
     # -- time ---------------------------------------------------------------
@@ -272,12 +279,12 @@ class FakePi:
     def python(self, argv, env):
         if argv[1].endswith("acorn.py") and argv[2] == "id":
             if self.chip.loaded:
-                return 0, "clock 30000000 Hz, chip ID 0x5112, SIZE 0x0102\n"
+                return 0, "clock %d Hz, chip ID 0x5112, SIZE 0x0102\n" % self.chip.hz
             return 1, "RuntimeError: USER2 answers 0x0000 instead of 0xAC07: is the bitstream loaded?\n"
         if argv[1].endswith("acorn.py"):
-            good = 11 if self.fault("selftest") else 12
+            good = 11 if self.fault("selftest") or self.fault(LATE) else 12
             self.advance(60)
-            return int(good < 12), "%d of 12 stages passed\n" % good
+            return 3 if self.fault(LATE) else int(good < 12), "%d of 12 stages passed\n" % good
         assert argv[1].endswith("check_at_hz.py")
         self.advance(20)
         self.overlays.append("w1-gpio")                     # a program that leaves something: restore() has to see it
@@ -287,8 +294,10 @@ class FakePi:
 
     def selftest(self, card, chip_hz, stages, log):
         deaf = self.fault("selftest-deaf")
+        if self.fault("visitor"):
+            self.chip.loaded = False
         return {"host": {"ok": True, "errors": []},
-                "deadline": {"ok": chip_hz == 30_000_000 or deaf, "errors": [] if deaf else ["the period is twice"]}}
+                "deadline": {"ok": chip_hz == self.chip.hz or deaf, "errors": [] if deaf else ["the period is twice"]}}
 
     def dtoverlay(self, argv):
         words = argv[1:]

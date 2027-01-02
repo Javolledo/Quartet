@@ -1,9 +1,10 @@
 """Proves that flash_guard.sv lets no order reach the flash but identity, status and read.
 
     python fpga/acorn/proof/guard.py        # Yosys with its ABC, and Icarus
+    python fpga/acorn/proof/guard.py --write DIR    # only writes the spoiled copies, for vivado_copies.tcl
 
 1. The rules of flash_rules.sv, for any inputs and any number of clocks (property directed reachability of ABC).
-2. All 256 first bytes in simulation (guard_tb.sv), and once each through the netlist for the FPGA.
+2. All 256 first bytes in simulation (guard_tb.sv) with the chip at 30 and at 60 MHz, and once each through the netlist for the FPGA.
 3. Spoiled copies of the guard: the proof has to reject each one, by the rule that it breaks."""
 import re
 import subprocess
@@ -16,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 GUARD = HERE.parent / "flash_guard.sv"
 RULES = ("only 9F, 05 and 03", "data stable around a clock", "CS apart from a clock", "closed for ever",
          "released only with CS high", "spare clocks spent", "CS high for 4 clocks", "released until the program asks")
+CLOCKS = {30: "16.667", 60: "8.333"}            # MHz of the chip: half a clock in ns
 # What is spoiled, the text, what replaces it, the rule that has to notice, and whether the simulation has to notice too.
 # None: no rule can, because there a reset lasts whole clocks.
 BROKEN = [
@@ -66,11 +68,11 @@ def prove(files, rule, work, bound=None):
     return "broken after %s clocks" % broken[1] if broken else "no answer: " + text.strip()[-300:]
 
 
-def simulate(guard, first=0, last=255, *options):
+def simulate(guard, first=0, last=255, *options, mhz=30):
     """What guard_tb.sv says of these first bytes. It stops at the first error. options: more for Icarus."""
     with tempfile.TemporaryDirectory() as work:
         out = Path(work, "tb")
-        status, text = command("iverilog", "-g2012", "-o", out, *options, guard, HERE / "guard_tb.sv")
+        status, text = command("iverilog", "-g2012", "-DHALF_NS=" + CLOCKS[mhz], "-o", out, *options, guard, HERE / "guard_tb.sv")
         if status:
             raise SystemExit("Icarus: " + text[-600:])
         said = command("vvp", "-n", out, "+first=%d" % first, "+last=%d" % last)[1]
@@ -92,37 +94,55 @@ def netlist():
         return sum("ok:" in command("vvp", "-n", out, "+first=%d" % n)[1] for n in range(256))
 
 
-def spoiled(case):
-    what, old, new, rule, in_simulation = case
+def spoil(case):
+    """The text of a spoiled copy."""
+    what, old, new = case[:3]
     text = GUARD.read_text()
     assert text.count(old) == 1, (what, text.count(old))
+    return text.replace(old, new)
+
+
+def spoiled(case):
+    rule, in_simulation = case[3:]
     with tempfile.TemporaryDirectory() as work:
         copy = Path(work, "flash_guard.sv")
-        copy.write_text(text.replace(old, new))
-        return prove_rule(copy, rule, work) if rule is not None else None, simulate(copy) if in_simulation else None
+        copy.write_text(spoil(case))
+        return (prove_rule(copy, rule, work) if rule is not None else None,
+                [simulate(copy, mhz=mhz) for mhz in CLOCKS] if in_simulation else [])
+
+
+def write_copies(folder):
+    """good.sv and 01.sv to 15.sv, in the order of BROKEN."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "good.sv").write_text(GUARD.read_text())
+    for number, case in enumerate(BROKEN, 1):
+        (folder / ("%02d.sv" % number)).write_text(spoil(case))
 
 
 def main():
     good = True
     with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(4) as pool:
-        quarters = [pool.submit(simulate, GUARD, first, first + 63) for first in range(0, 256, 64)]
+        quarters = [(mhz, pool.submit(simulate, GUARD, first, first + 63, mhz=mhz))
+                    for mhz in CLOCKS for first in range(0, 256, 64)]
         for rule, answer in zip(RULES, pool.map(lambda n: prove_rule(GUARD, n, work), range(len(RULES)))):
             good &= answer == "proved"
             print("%-11s %s %s" % ("proved" if answer == "proved" else "FAILED", rule, "" if answer == "proved" else answer),
                   flush=True)
-        for quarter in quarters:
+        for mhz, quarter in quarters:
             good &= quarter.result().startswith("ok:")
-            print("simulation  " + quarter.result(), flush=True)
+            print("simulation  %d MHz, %s" % (mhz, quarter.result()), flush=True)
         right = netlist()
         good &= right == 256
         print("netlist     %d of 256 first bytes go through or are stopped as they should" % right, flush=True)
-        for (what, _, _, rule, _), (answer, line) in zip(BROKEN, pool.map(spoiled, BROKEN)):
-            seen = (answer or "broken").startswith("broken") and (line or "FAILED").startswith("FAILED")
+        for (what, _, _, rule, _), (answer, lines) in zip(BROKEN, pool.map(spoiled, BROKEN)):
+            seen = (answer or "broken").startswith("broken") and all(line.startswith("FAILED") for line in lines)
             good &= seen
-            said = (["%s: %s" % (RULES[rule], answer)] if answer else []) + (["simulation " + line] if line else [])
+            said = (["%s: %s" % (RULES[rule], answer)] if answer else []) + (["simulation at 30 and 60 MHz: " + ", ".join(lines)] if lines else [])
             print("%-11s spoiled: %-42s %s" % ("rejected" if seen else "NOT NOTICED", what, "; ".join(said)), flush=True)
     return not good
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--write"] and len(sys.argv) == 3:
+        sys.exit(write_copies(Path(sys.argv[2])))
     sys.exit(main())

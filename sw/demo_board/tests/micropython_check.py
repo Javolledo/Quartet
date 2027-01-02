@@ -75,6 +75,11 @@ class SPI:
     def write_readinto(self, data, answer):
         words = [data[i] << 8 | data[i + 1] for i in range(0, len(data), 2)]
         cluster, address = words[0] >> 12 & 7, words[0] & 0xFFF
+        if SPI.calls is None:                       # start() reads the ID
+            assert words == [0x7000, 0, 0], words
+            events.append(("id",))
+            answer[4:] = b"\x51\x12"
+            return
         if words[0] & 0x8000:
             recorded = SPI.calls.calls[SPI.calls.at][1]
             # quartet.link takes a word or a list: the record keeps which of the two
@@ -110,12 +115,13 @@ class Recorded:
 
 
 machine = Stand()
-machine.Pin, machine.PWM, machine.SPI, machine.SoftSPI = Pin, PWM, SPI, SPI
+machine.Pin, machine.PWM, machine.SPI, machine.SoftSPI, machine.UART = Pin, PWM, SPI, SPI, Stand
 machine.freq = lambda hz: events.append(("freq", hz))
 sys.modules["machine"] = machine
 
 design, board = Stand(), Stand()
-design.enable = lambda: events.append(("enable",))
+design.enable = lambda: events.append(("enable", board.apply_configs))
+board.apply_configs = True
 board.shuttle = Stand()
 board.shuttle.tt_um_javolledo_quartet = design
 board.clock_project_stop = lambda: events.append(("sdk clock off",))
@@ -131,7 +137,9 @@ import transport
 with open(sys.argv[1]) as handle:
     trace = json.load(handle)
 link, pins = transport.start()
-assert events[0] == ("enable",), events[:3]
+order = [events.index(event) for event in (("pin", 14, 1, 0), ("pwm", 16, 60000000, 32768), ("enable", False),
+                                           ("level", 14, 1), ("id",))]
+assert order == sorted(order) and board.apply_configs, events     # sw/tests/test_demo_board.py has the whole of it
 assert ("freq", 120000000) in events and ("pwm", 16, 60000000, 32768) in events
 assert ("spi", 0, 18, 19, 36, 8000000) in events
 assert [e for e in events if e[0] == "level" and e[1] == 14] == [("level", 14, 1)]

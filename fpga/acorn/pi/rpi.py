@@ -197,7 +197,7 @@ class Pi:
         """(acorn.Card, close). Its own process group: Ctrl-C must not kill OpenOCD before the wires are released."""
         ocd = acorn.OpenOcd(command=("openocd",), group=0)
         ocd.socket.settimeout(30)
-        return acorn.Card(ocd.scan), ocd.close
+        return acorn.Card(ocd.scan, ocd.scans), ocd.close
 
     def selftest(self, card, chip_hz, stages, log):
         import selftest                             # sw/demo_board

@@ -8,7 +8,7 @@ Verilog: [`line_unit(u, fabric="spi.v")`](FABRIC.md). `python -m quartet.timing 
 
 <!-- file: uart_tx.s -->
 ```asm
-.pin   TX, uo4             ; to the USB bridge
+.pin   TX, uo4             ; to the microcontroller
 .equ   BIT, 520            ; 115,385 bit/s at 60 MHz
 
         li     r0, BIT
@@ -58,6 +58,10 @@ while not link.read_word(0, isa.sys_address("HEV")) & 1:
     pass
 link.write(0, isa.sys_address("HEV"), 1)       # writing 1 clears
 ```
+
+**Before you connect anything:** only a reset releases the pins. Until the ID reads `0x5112`, nothing may drive a pin
+of the chip or listen to one. [The order](demo_board/README.md#before-you-connect-anything). MISO is always driven,
+also with select high: no other device on that wire.
 
 ## Language
 
@@ -115,7 +119,8 @@ dictionary.
 
 ## Watch out
 
-- Registers and memory start unknown: set what you read.
+- Registers and memory start unknown: set what you read. A reset keeps no memory: load again with `plan()`, without
+  `previous`.
 - Finish with `jmp` or `ret`.
 - Halting keeps the line unit and data. Programs begin with `LU.CTRL` and ring pointers.
 - Rings: check room for a whole frame, move the pointer after its last word.
