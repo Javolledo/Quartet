@@ -1,20 +1,20 @@
 # Devices on a clock and data wires
 
 The chip as a device that a board has, and as the one that talks to it. The controllers are `examples/spi` and
-`examples/i2c` with other settings. NES pad, SSI encoder, AD7920 and MAX7219 are one program (`shift.s`, 53 words) with
+`examples/i2c` with other settings. NES pad, SSI encoder, AD7920 and MAX7219 are one program (`shift.s`, 54 words) with
 other tables, and one eFPGA configuration (`shift.v`, 7 of 16 LUTs), which the SD card uses too. MAX7219 has its own,
 `max7219.v` (4 LUTs), because its bits do not depend on LOAD.
 Own lines: code lines (no comments) that only this protocol has. Resources: threads / line units / LUTs / program words.
 
 | Protocol | Role | Rates judged | Judge (sigrok) | Own lines | Resources |
 |---|---|---|---|---|---|
-| NES gamepad | pad | 83 kHz, 1 MHz | spi + nes_gamepad | 11 | 1/1/7/53 |
+| NES gamepad | pad | 83 kHz, 1 MHz | spi + nes_gamepad | 11 | 1/1/7/54 |
 | | console | 83 kHz | spi + nes_gamepad | 5 | 1/1/6/214 |
-| SSI, 8-31 bits | encoder | 100 kHz, 1 MHz | spi, 26-bit words | 23, and 28 in `shift.s` | 1/1/7/53 |
+| SSI, 8-31 bits | encoder | 100 kHz, 1 MHz | spi, 26-bit words | 23, and 28 in `shift.s` | 1/1/7/54 |
 | | reader | 500 kHz | spi, 26-bit words | 15 | 1/1/6/214 |
-| AD7920 | converter | 2, 4 MHz | spi + ad79x0 | 10 | 1/1/7/53 |
+| AD7920 | converter | 2, 4 MHz | spi + ad79x0 | 10 | 1/1/7/54 |
 | | reader | 2 MHz | spi + ad79x0 | 13 | 1/1/6/214 |
-| MAX7219 | display | 1, 4 MHz | spi + max7219 | 21 | 1/1/4/53 |
+| MAX7219 | display | 1, 4 MHz | spi + max7219 | 21 | 1/1/4/54 |
 | | driver | 1 MHz | spi + max7219 | 8 | 1/1/6/214 |
 | SD card, SPI mode | card | 0.4, 2 MHz | spi + sdcard_spi | 321 (new program) | 1/1/7/253 |
 | | host | 2 MHz | spi + sdcard_spi | 99 | 1/1/6/214 |
@@ -25,7 +25,7 @@ Own lines: code lines (no comments) that only this protocol has. Resources: thre
 | SMBus with PEC | device | 100 kHz | i2c, PEC by crccheck | 181 (new program) | 1/0/0/144 |
 | | controller | 100 kHz | i2c, PEC by crccheck | 19 | 1/0/0/256 |
 
-Shared by the shift devices: `ShiftDevice` (46 lines), `shift.s` (63) and `shift.v` (12). By the SPI controllers:
+Shared by the shift devices: `ShiftDevice` (46 lines), `shift.s` (64) and `shift.v` (12). By the SPI controllers:
 `SpiRole` (8). The tests run with two busy neighbours, except five short ones of errors, and with the chip at +100 ppm
 and the other side at -100 ppm (except SD host to SD card: both are this chip). On the RTL: at least one test of each
 role but the EDID reader.

@@ -30,6 +30,7 @@
         ld    r5, [r4+SLOT]
         ld    r0, [r5]
         st    r0, LU.TXD
+        teste LU.EV0                ; drop any old selection end from before a stop
 armed:  waite LU.EV0                ; the end of the selection
         ld    r1, LU.RXS            ; first these: the next selection may be coming
         ld    r5, [r4+SLOT]

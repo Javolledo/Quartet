@@ -1141,3 +1141,37 @@ async def smbus_controller_stretch(dut):
             got = await chip.host(work)
             assert got == expected, (held, got)
             await delay(10_000_000 if got == "SclHeld" else 10_000)
+
+
+@cocotb.test()
+async def shift_restart_old_ev0(dut):
+    """A selection while stopped leaves LU.EV0 set; restart must drop it rather than double-loading TXD and counting a frame."""
+    board = Board()
+    bus.NesGamepad.add(board)
+    async with new_chip(dut, wires("uio0", "uio1", "uio3")) as chip:
+        latch, clock = chip.wire("uio0", 0), chip.wire("uio1", 0)
+        latch.drive(0)
+        clock.drive(1)
+        await chip.load(board)
+        data, time = chip.wire("uio3"), Timebase(ppm=-PPM, jitter_ns=2)
+        await delay(5_000)
+        await chip.host(lambda link: bus.NesGamepad(link).press("A", "Start"))
+        await console_reads(latch, clock, data, time, 500)
+        frames_before = await chip.host(lambda link: bus.NesGamepad(link).frames())
+
+        await chip.stop(0)
+        await console_reads(latch, clock, data, time, 500)
+        flags = await chip.read(0, isa.sys_address("FLAGS"))
+        assert flags & 0x0400, f"expected LU.EV0 set, FLAGS={flags:04x}"
+        await chip.start(0)
+        await delay(5_000)
+        frames_after = await chip.host(lambda link: bus.NesGamepad(link).frames())
+        err2 = await chip.read(0, isa.sys_address("ERR2"))
+        assert frames_after == frames_before, f"spurious frame from old LU.EV0: {frames_before} -> {frames_after}"
+        assert err2 == 0, f"double TXD write from old LU.EV0 raised ERR2={err2:x}"
+
+        await chip.host(lambda link: bus.NesGamepad(link).press("B", "Up"))
+        await console_reads(latch, clock, data, time, 500)       # shifts out preloaded word, loads B+Up
+        value, after = await console_reads(latch, clock, data, time, 500)
+        held = {name for i, name in enumerate(bus.NesGamepad.BUTTONS) if not value & 0x80 >> i}
+        assert held == {"B", "Up"} and after == 0, (held, after)
