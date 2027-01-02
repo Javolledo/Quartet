@@ -30,9 +30,8 @@ stopped:                            ; SDA has just been high: the next START may
         bz idle
 
 started:
-        ldi osr, 0xFF               ; nothing but released bits
-        ldih osr, 0xFF
         ldi isr, 0
+        not osr, isr                ; nothing but released bits
         ldi r4, 8
         call from_low               ; SCL falls, or it is a STOP; then seven bits
         mov r1, isr
@@ -189,8 +188,8 @@ from_high:                          ; a fall of SDA would be a START
         bnz from_high
         tstp SCL, 1                 ; the two were read apart: SDA counts only if SCL is still high
         bz fell_high
-        ldi r4, 0
-        jmp condition
+        call flush
+        jmp started
 fell_high:
         tstp SCL, 0                 ; high again: a spike
         bz from_high
@@ -206,8 +205,8 @@ from_low:                           ; a rise of SDA would be a STOP
         bnz from_low
         tstp SCL, 1
         bz fell_low
-        ldi r4, 1
-        jmp condition
+        call flush
+        jmp stopped
 fell_low:
         tstp SCL, 0
         bz from_low
@@ -215,18 +214,16 @@ fell_low:
         djnz r4, rest
         ret
 
-; r4: 0 after a START, 1 after a STOP. A high byte that waits for its low byte is written now.
-condition:
-        ld r1, [HELD]
+; A START or STOP ends the write. Return straight to the right path: after a START we have only 600 ns of
+; hold and 1300 ns of SCL low to store the high byte and see SCL low twice.
+flush:  ld r1, [HELD]
         cmpi r1, 0
         bz held_done
-        ld r5, [r2]
-        andi r5, 0xFF
-        or r5, r3
-        st r5, [r2]
+        ld r4, [r2]
+        andi r4, 0xFF
+        or r4, r3
+        st r4, [r2]
         ldi r1, 0
         st r1, [HELD]
 held_done:
-        cmpi r4, 0
-        bnz stopped
-        jmp started
+        ret

@@ -1297,6 +1297,20 @@ async def target_short_answer(dut):
 
 
 @cocotb.test()
+async def target_restart_with_high_byte(dut):
+    """Only the high byte was written. Store it and catch the first clock of the new address."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, "fast", rise_ns=0, registers=bytes([0, 0x96]))
+        await bench.load()
+        for setup in range(601, 880, 22):
+            times = device.I2cErrorInjection(low=1301, high=1199, hold=0, su_sta=setup, hd_sta=601)
+            result = await bench.transfer(SENSOR, [0, 0xAB], read=1, inject=times)
+            assert result.acks == [True] * 4 and result.data == [0x96], (setup, result)
+        assert await bench.host("read", 0, 2) == bytes([0xAB, 0x96])
+        chip.report.clean()
+
+
+@cocotb.test()
 @cocotb.parametrize(mode=["standard", "fast", "fast_plus"] if MODEL else ["fast", "fast_plus"])
 async def target_use(dut, mode):
     """Case 1, the other role: a controller writes registers, reads them with a repeated START and without a register
