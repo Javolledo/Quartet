@@ -206,10 +206,6 @@ in0:    or    r6, r6
         ldi   r4, PID0
         ld    r0, [PID0]
         jmp   reply
-bad:    ld    r7, [BAD]
-        addi  r7, 1
-        st    r7, [BAD]
-        jmp   listen
 
 ; ---- ACK of our data. r2 is what was open
 other:  cmpi  r0, ACK
@@ -270,6 +266,11 @@ nak:    ld    r0, [W_NAK]
         jmp   reply
 stall:  ld    r0, [W_STALL]
         jmp   reply
+
+bad:    ld    r7, [BAD]
+        addi  r7, 1
+        st    r7, [BAD]
+        jmp   listen
 
 ; ---- a request. After the ACK there are 45 bits of time until the next PID has to be read
 setup:  cmpi  r0, DATA0
