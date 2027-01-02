@@ -2,7 +2,8 @@
 
 The whole chip, two clusters, closes at **60 MHz** on the xc7a200tfbg484-3 with Vivado 2025.2 and its default strategy. The
 open tools reach 44.58 MHz. The flash guard is proved on Vivado's netlist, and a second reader has read that proof: it may be loaded, under
-[three conditions](#the-second-reader). **On 2 January 2027 it has not been loaded anywhere yet.**
+[three conditions](#the-second-reader). **It has run once on a card, on 2 January 2027: 13 of 14 tests passed, with the flash of the card read at 30 MHz.** One read
+of the 1-Wire thermometer gave an old value, and the cause is not proved ([run 6](PLAN.md#result-run-6)).
 
 ## The bitstream
 
@@ -88,24 +89,31 @@ The guard in the netlist: 27 flip-flops, 70 cells of logic and 8 inputs, from th
 
 | What | Result |
 |---|---|
-| The eight rules, for any inputs, any number of clocks and a reset at any moment (Yosys, `pdr` of ABC) | 8 of 8 proved |
+| The nine rules, for any inputs, any number of clocks and a reset at any moment (Yosys, `pdr` of ABC) | 9 of 9 proved |
 | The pads do in every clock what `flash_guard.sv` does, for any number of clocks | proved |
 | The whole bench with all 256 first bytes, at 30 and at 60 MHz | 52,450 runs at each, no wrong order reaches the flash |
 | That netlist with one LUT inverted, one at a time | the comparison rejects 69 of 69, and each rule at least one |
-| The 15 spoiled sources of `guard.py`, each through the synthesis of Vivado | 15 of 15 rejected, each by the rule or the bench that rejects its source |
-| The good source in the same way | 8 of 8 proved, and the bench passes at both clocks |
+| The first 15 spoiled sources of `guard.py`, each through the synthesis of Vivado | 15 of 15 rejected, each by the rule or the bench that rejects its source |
+| The good source in the same way | the eight rules of then proved, and the bench passes at both clocks |
 
 **What it does not cover:** how Vivado turns that netlist into the bits; the models of the primitives (those of Yosys);
 a fault in the FPGA; the analogue shape of the signals; and JTAG, through which another tool can write the flash. And what the second reader
 found, all of it in the checks and none in the design:
 
-| Limit | What is known without it | To close, after the run |
-|---|---|---|
-| **After the pad buffers.** `built.py` starts at the inputs of the four buffers and of STARTUPE2. Two buffers with their ports exchanged, a second driver on a port, or a pull the other way give the same proof | read by hand in the netlist of this `.bit`: one buffer for each of the four ports, the right one, with the right pull, and no other cell there. The balls: condition 2 below | `built.py` checks the ports and the pulls, and `vivado.tcl` the balls against a list of its own |
-| **The clock.** In the proof every flip-flop moves at the same step. One on the falling edge, or on TCK, is not seen by the rules, and the release on the falling edge not by the bench either | read by hand: the 27 flip-flops have the clock of the chip, on the rising edge | `built.py` checks the clock and the edge of each |
-| **The wait for EOS,** the end of the start of the FPGA. No rule names it, and the bench has it at 1 from the start. Without it STARTUPE2 could swallow the first three clocks of an order | the source waits, and the netlist does the same as the source. The flash is asked for over JTAG, long after EOS | a ninth rule, EOS low at the start of the bench, and a spoiled copy without the wait |
-| **A reset in the middle of a clock,** if the MMCM loses its lock during an order. The rules hold for whole clocks | at worst the eighth bit of an order is another one, with CS already high: nothing that the flash carries out | it stays: this reset is what raises CS when the clock stops |
-| **A load or a Reset in the middle of an order.** The pads go off together, and the guard cannot raise CS first | the same worst case | condition 3 below |
+| Limit of then | Closed after the run, on 2 January 2027 |
+|---|---|
+| **After the pad buffers.** `built.py` began at the inputs of the four buffers and of STARTUPE2 | it checks that each of the four ports has its own buffer, the right pull and nothing else. `vivado.tcl` compares 13 balls with a list of its own before it writes a bitstream |
+| **The clock.** In the proof every flip-flop moves at the same step, so a falling edge or another clock was not seen | it checks that the 27 flip-flops, and the 8 that feed them, take the rising edge of the clock of the chip |
+| **The wait for EOS,** the end of the start of the FPGA. No rule named it, and the bench had it at 1 from the start | a ninth rule: the pads are off until EOS has come. In the bench EOS comes after the program has asked for the flash. A source that does not wait fails both |
+
+On the netlist of this `.bit` all of it is right. Nine changes of that netlist, among them those that the second reader had planted, are now rejected: exchanged ports, a
+second buffer, another pull, TCK as the clock, falling edges. The check of the balls ran only under `tclsh`, with the balls of `acorn.xdc` and three wrong lists: no
+Vivado has run it yet. The sixteenth spoiled source, the one without the wait, has not been through the synthesis of Vivado either.
+
+| Limit that stays | What is known |
+|---|---|
+| **A reset in the middle of a clock,** if the MMCM loses its lock during an order. The rules hold for whole clocks | at worst the eighth bit of an order is another one, with CS already high: nothing that the flash carries out. This reset is what raises CS when the clock stops |
+| **A load or a Reset in the middle of an order.** The pads go off together, and the guard cannot raise CS first | the same worst case, and condition 3 below |
 
 ### The second reader
 
@@ -157,14 +165,14 @@ counts in clocks. LED 0 beats at 0.9 Hz and not at 0.45. `CLK_DIV = 40` stays th
 
 | What | 30 MHz | 60 MHz |
 |---|---|---|
-| `proof/guard.py`: eight rules, 52,450 runs at each clock, 15 spoiled copies | passes | passes |
+| `proof/guard.py`: nine rules, 52,450 runs at each clock, 16 spoiled copies | passes | passes |
 | `pi/dry.py --mhz`: T0 to T12 on the fake Pi, and 42 planted faults | passes, all noticed | passes, all noticed |
 | `sim/run.py`: the 13 tests on `top.sv` | 13 pass | 13 pass |
 | The `CAP` part of stage `efpga`, over JTAG, in the four line units | passes, window of 7,123 clocks of 65,536 with a TCK of 1.5 MHz | passes, window of 14,248 |
 | `sim/at30`: the programs of T7 with models of the drivers | passes | passes |
 | The same, with programs built for the other clock | fails, as it has to | fails, as it has to |
 
-`proof/built.py` still passes on a netlist of Yosys too: eight rules, the comparison, and 60 of 60 spoiled copies. With the new order of the two reads
+`proof/built.py` still passes on a netlist of Yosys too: nine rules, the comparison, the ports and the clock with eight changes rejected, and 60 of 60 copies with a LUT inverted. With the new order of the two reads
 in `sw/demo_board/selftest.py`, its tests pass on the model and, for stage `efpga`, on the RTL, and `cover.py` notices every planted error.
 
 `sim/run.py` now gives each test a simulation of its own. Before, all in one went wrong, also at 30 MHz with the old files: a test closes the guard
@@ -173,4 +181,4 @@ on purpose, and only a load opens it.
 With a real OpenOCD 0.12 (`OPENOCD=1`, on another computer, which has Docker) the chip at 60 MHz passes `test_openocd`, also with the four scans in one
 line of Tcl, and `test_cli`.
 
-**Not checked:** the whole stage `efpga` through JTAG in simulation (it takes hours; it ran on the boards at 30 MHz), and anything on a board at 60 MHz.
+**Not checked:** the whole stage `efpga` through JTAG in simulation (it takes hours; it ran on the boards at 30 MHz). On a board: [run 6](PLAN.md#result-run-6).

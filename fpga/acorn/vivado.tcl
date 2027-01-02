@@ -109,6 +109,22 @@ check [expr {[llength $found] == 0}] "check_timing finds nothing: [join $found {
 set drivers [lsort [get_property NAME [get_ports -filter {DIRECTION != IN}]]]
 check [expr {[llength $drivers] == 12}] "[llength $drivers] balls can drive: $drivers"
 
+# The balls, from a list of its own: an error in acorn.xdc may not pass here too. First those of the flash, which the guard protects.
+set balls {
+   flash_cs_n_o T19  flash_mosi_o P22  flash_miso_i R22  flash_wp_n_o P21  flash_hold_n_o R21
+   pi_io[0] J2  pi_io[1] K2  pi_io[2] J5  pi_io[3] H5  led_o[0] G3  led_o[1] H3  led_o[2] G4  led_o[3] H4
+}
+set astray {}
+foreach {port ball} $balls {
+   set is [get_property PACKAGE_PIN [get_ports $port]]
+   if {$is ne $ball} { lappend astray "$port is on $is and not on $ball" }
+}
+foreach port [get_property NAME [get_ports]] {
+   set is [get_property PACKAGE_PIN [get_ports $port]]
+   if {![dict exists $balls $port] && $is in [dict values $balls]} { lappend astray "$port is on $is" }
+}
+check [expr {[llength $astray] == 0}] "13 balls as in the list, and nothing else on them: [join $astray {, }]"
+
 # report_cdc looks only at sources with a clock. So here, in the routed netlist: where each asynchronous source ends, and
 # whether the two flip-flops of each synchroniser are alone, marked, and in one slice.
 set strays {}

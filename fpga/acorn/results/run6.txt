@@ -1,0 +1,250 @@
+03:19:33      -   header    commit  [bcb866dc5f81c0cc24ca8b084c955b70adcc9fa2]
+03:19:33      -   header    SHA-256 of the bitstream  [1ea74a464bb140de956c2439738b19a2d9aa977fe1dfd095dd87a468c575d76f]
+03:19:33      -   header    kernel  [6.12.119+rpt-rpi-v8]
+03:19:33      -   header    seeds  [100, 2001-2002, 3001-3005, 4001-4011, 5001-5002, 6001, 8001-8003, 9001]
+03:19:33      -   header    started  [2027-01-02 03:19:33 +0000]
+03:19:33      -   header    dry run  [False]
+03:19:33      T0  start     T0: load the bitstream and try the host port. Negative control: `acorn.py id` before the load must fail.  [limit 300 s]
+03:19:33 PASS T0  control   acorn.py id before the load fails: noticed  [RuntimeError: USER2 answers 0x0000 instead of 0xAC07: is the bitstream loaded?]
+03:19:33 PASS T0  condition the SHA-256 of the file on the Pi is in pi/bitstreams.py  [1ea74a464bb140de956c2439738b19a2d9aa977fe1dfd095dd87a468c575d76f]
+03:19:33 PASS T0  condition nothing holds quartet-acorn-vivado-d20-base.bit
+03:21:06 PASS T0  condition the loader ends with done 1  [ir: 1 isc_done 1 isc_ena 0 init 1 done 1]
+03:21:06      T0  info      time of the load, s  [92.5]
+03:21:06 PASS T0  condition id: the clock is 60000000 Hz  [60000000]
+03:21:06 PASS T0  condition id: ID is 0x5112  [0x5112]
+03:21:06 PASS T0  condition id: SIZE is 0x0102  [0x102]
+03:21:16 PASS T0  condition TIME advances at 60 MHz within 0.5 %, over 10 s of the Pi  [59999792]
+03:21:16 PASS T0  condition cluster 0: 1,024 words of seed 100 read back equal  [0 wrong]
+03:21:16      T0  info      cluster 0: write 81 ms, read 51 ms, so TCK is about kHz  [249]
+03:21:16 PASS T0  condition cluster 1: 1,024 words of seed 100 read back equal  [0 wrong]
+03:21:16      T0  info      cluster 1: write 68 ms, read 45 ms, so TCK is about kHz  [290]
+03:21:16 PASS T0  condition cluster 0 keeps its first word after the write to 1 (not in PLAN.md)
+03:21:16 PASS T0  condition HERR stays 0  [0]
+03:21:16 PASS T0  condition its negative control ran
+03:21:16 PASS T0  end       passed  [104 s]
+03:21:16      T1  start     T1: the self-test of the chip, through the virtual pins. Negative control: told that the clock is  [limit 420 s]
+03:21:28      T1  info      PASS host      8 checks (2 clusters)
+03:21:28      T1  info      PASS registers 48 checks
+03:21:28      T1  info      PASS memory    8 checks
+03:21:28      T1  info      PASS sum       2 checks
+03:21:28      T1  info      PASS threads   388 checks
+03:21:28      T1  info      PASS paths     120 checks
+03:21:28      T1  info      PASS deadline  12 checks
+03:21:28      T1  info      PASS pins      326 checks
+03:21:28      T1  info      PASS mail      25 checks
+03:21:28      T1  info      PASS lines     248 checks
+03:21:28      T1  info           efpga     36 edges for CAP: the link took 40356 to 43364 clocks around one, 61 to 66 % of a turn of CAP; a wrong CAP would pass with a chance of 0.015
+03:21:28      T1  info      PASS efpga     3148 checks
+03:21:28      T1  info      PASS groups    44 checks
+03:21:28      T1  info      12 of 12 stages passed
+03:21:28 PASS T1  condition all 12 stages of the self-test pass  [12 of 12, exit 0]
+03:21:28      T1  info      PASS host      8 checks (2 clusters)
+03:21:28      T1  info      FAIL deadline  cluster 0: 20 periods of the wave take 20000 us instead of 10000: clock of the chip? (and 1 more)
+03:21:28      T1  info      1 of 2 stages passed
+03:21:28 PASS T1  control   chip_hz=120 MHz fails in deadline: noticed  [cluster 0: 20 periods of the wave take 20000 us instead of 10000: clock of the chip?]
+03:21:29 PASS T1  condition its negative control ran
+03:21:29 PASS T1  end       passed  [12 s]
+03:21:29      T2  start     T2: the four wires, driven by the chip, by the Pi, as open drain, and released.  [limit 150 s]
+03:21:29 PASS T2  condition J2 (a) the chip drives, the Pi reads, seed 2001  [0 of 64 bits wrong]
+03:21:30 PASS T2  control   J2 (a) with the wire not connected fails: noticed  [36 of 64 bits wrong]
+03:21:30 PASS T2  condition J2 (b) the Pi drives, the chip reads, seed 2002  [0 of 64 bits wrong]
+03:21:31 PASS T2  condition J2 (c) open drain pulls low and releases  [0 of 128 bits wrong]
+03:21:31 PASS T2  condition J2 (d) reads 0 connected to a pin at 0, and 1 once released  [[0, 1]]
+03:21:31      T2  info      J2 released, with the pull-down of the Pi against the pull-up of the FPGA  [1]
+03:21:32 PASS T2  condition K2 (a) the chip drives, the Pi reads, seed 2001  [0 of 64 bits wrong]
+03:21:32 PASS T2  control   K2 (a) with the wire not connected fails: noticed  [36 of 64 bits wrong]
+03:21:33 PASS T2  condition K2 (b) the Pi drives, the chip reads, seed 2002  [0 of 64 bits wrong]
+03:21:34 PASS T2  condition K2 (c) open drain pulls low and releases  [0 of 128 bits wrong]
+03:21:34 PASS T2  condition K2 (d) reads 0 connected to a pin at 0, and 1 once released  [[0, 1]]
+03:21:34      T2  info      K2 released, with the pull-down of the Pi against the pull-up of the FPGA  [1]
+03:21:34 PASS T2  condition J5 (a) the chip drives, the Pi reads, seed 2001  [0 of 64 bits wrong]
+03:21:35 PASS T2  control   J5 (a) with the wire not connected fails: noticed  [36 of 64 bits wrong]
+03:21:35 PASS T2  condition J5 (b) the Pi drives, the chip reads, seed 2002  [0 of 64 bits wrong]
+03:21:36 PASS T2  condition J5 (c) open drain pulls low and releases  [0 of 128 bits wrong]
+03:21:36 PASS T2  condition J5 (d) reads 0 connected to a pin at 0, and 1 once released  [[0, 1]]
+03:21:36      T2  info      J5 released, with the pull-down of the Pi against the pull-up of the FPGA  [1]
+03:21:37 PASS T2  condition H5 (a) the chip drives, the Pi reads, seed 2001  [0 of 64 bits wrong]
+03:21:37 PASS T2  control   H5 (a) with the wire not connected fails: noticed  [36 of 64 bits wrong]
+03:21:38 PASS T2  condition H5 (b) the Pi drives, the chip reads, seed 2002  [0 of 64 bits wrong]
+03:21:39 PASS T2  condition H5 (c) open drain pulls low and releases  [0 of 128 bits wrong]
+03:21:39 PASS T2  condition H5 (d) reads 0 connected to a pin at 0, and 1 once released  [[0, 1]]
+03:21:39      T2  info      H5 released, with the pull-down of the Pi against the pull-up of the FPGA  [1]
+03:21:39 PASS T2  condition its negative control ran
+03:21:39 PASS T2  end       passed  [11 s]
+03:21:39      T3  start     T3: examples/uart against the Pi's pl011 at four rates. Negative control: the Pi at half the rate.  [limit 200 s]
+03:21:44 PASS T3  condition 9600 baud, seed 3001: 4096 bytes Pi to chip equal  [4096 arrived]
+03:21:44 PASS T3  condition 9600 baud, seed 3001: 4096 bytes chip to Pi equal  [4096 arrived]
+03:21:44 PASS T3  condition 9600 baud: no framing, parity or lost in the chip  [0 flags, lost (0, False)]
+03:21:44 PASS T3  condition 9600 baud: the error counters of the Pi's port do not move  [{}]
+03:21:44      T3  info      9600 baud, time in s  [4.7]
+03:21:45 PASS T3  condition 115200 baud, seed 3002: 4096 bytes Pi to chip equal  [4096 arrived]
+03:21:45 PASS T3  condition 115200 baud, seed 3002: 4096 bytes chip to Pi equal  [4096 arrived]
+03:21:45 PASS T3  condition 115200 baud: no framing, parity or lost in the chip  [0 flags, lost (0, False)]
+03:21:45 PASS T3  condition 115200 baud: the error counters of the Pi's port do not move  [{}]
+03:21:45      T3  info      115200 baud, time in s  [0.7]
+03:21:45 PASS T3  condition 460800 baud, seed 3003: 4096 bytes Pi to chip equal  [4096 arrived]
+03:21:45 PASS T3  condition 460800 baud, seed 3003: 4096 bytes chip to Pi equal  [4096 arrived]
+03:21:45 PASS T3  condition 460800 baud: no framing, parity or lost in the chip  [0 flags, lost (0, False)]
+03:21:45 PASS T3  condition 460800 baud: the error counters of the Pi's port do not move  [{}]
+03:21:45      T3  info      460800 baud, time in s  [0.5]
+03:21:46 PASS T3  condition 921600 baud, seed 3004: 4096 bytes Pi to chip equal  [4096 arrived]
+03:21:46 PASS T3  condition 921600 baud, seed 3004: 4096 bytes chip to Pi equal  [4096 arrived]
+03:21:46 PASS T3  condition 921600 baud: no framing, parity or lost in the chip  [0 flags, lost (0, False)]
+03:21:46 PASS T3  condition 921600 baud: the error counters of the Pi's port do not move  [{}]
+03:21:46      T3  info      921600 baud, time in s  [0.5]
+03:21:47 PASS T3  control   the Pi at 57600 and the chip at 115200 do not get the bytes: noticed  [16 and 33 bytes came]
+03:21:47 PASS T3  condition its negative control ran
+03:21:47 PASS T3  end       passed  [8 s]
+03:21:47      T4  start     T4: the I2C target of examples/i2c under the drivers lm75 (T4a) and at24 (T4b). Negative control: address 0x51.  [limit 300 s]
+03:23:59 PASS T4  condition T4a, seed 4001: 64 temperatures equal in temp1_input  [64 equal ]
+03:24:02 PASS T4  condition T4b, seeds 4002 on: 256 bytes equal by the driver and by the host, 10 times  [10 times]
+03:24:02 PASS T4  control   a read of address 0x51 fails: noticed  [[Errno 6] No such device or address]
+03:24:02 PASS T4  condition its negative control ran
+03:24:02 PASS T4  end       passed  [135 s]
+03:24:02      T5  start     T5: examples/spi_flash under spi-gpio and the stock spi-nor driver. Negative control: with the thread stopped no  [limit 150 s]
+03:24:03 PASS T5  condition spi-nor found the flash with ID ef4017  [{'jedec_id': 'ef4017', 'partname': 's25fl064k'}]
+03:24:03 PASS T5  condition the first 1,024 bytes of the MTD device equal the image of seed 5001  [10 of 10]
+03:24:03      T5  info      erase size  [4096]
+03:24:03 PASS T5  condition after the erase MTD reads 0xFF  [0 bytes are not]
+03:24:03 PASS T5  condition after the write of seed 5002 MTD reads it back
+03:24:03 PASS T5  condition and so does the host
+03:24:06 PASS T5  control   with the thread stopped the probe finds no flash: noticed  [[]]
+03:24:07 PASS T5  condition its negative control ran
+03:24:07 PASS T5  end       passed  [4 s]
+03:24:07      T6  start     T6: the 1-Wire thermometer alone, under w1-gpio and w1_therm. Negative control (not in PLAN.md): the wire  [limit 200 s]
+03:24:07 PASS T6  condition one device 28-* appears  [['28-ab8967452301']]
+03:25:27 PASS T6  condition 100 reads of w1_slave with CRC YES and 29.75 degrees  [100 of 100]
+03:25:27 PASS T6  control   with the wire released the read fails: noticed
+03:25:28 PASS T6  condition its negative control ran
+03:25:28 PASS T6  end       passed  [81 s]
+03:25:28      T7  start     T7: six stock drivers at once. First examples/linux_board/pi/check.py, then the counts of PLAN.md.  [limit 420 s]
+03:25:38      T7  info      check.py: ir-keytable is not installed: the scancodes of the live swap are read from /dev/lirc
+03:25:38      T7  info      check.py: seed=6001 bus=i2c-3 sda=GPIO14 scl=GPIO15 w1=GPIO3 slot=GPIO4
+03:25:38      T7  info      check.py: PASS  at24: 64 B write/read matched
+03:25:38      T7  info      check.py: PASS  lm75: temp=(24.5, -10.5) C, max/hyst verified
+03:25:38      T7  info      check.py: PASS  rtc-ds1307: /dev/rtc1 ticked +3 s in 3.1 s
+03:25:38      T7  info      check.py: PASS  w1_therm: 28-ab8967452301 temp=(23.25, -10.125) C, CRC YES
+03:25:38      T7  info      check.py: PASS  dht11: 55%/23C and 48%/27C matched
+03:25:38      T7  info      check.py: PASS  live-swap: to_ir=33.3 ms, to_dht11=27.8 ms, bg_i2c=116, bg_w1=1, 0 errors
+03:25:38      T7  info      check.py: SUMMARY: 6/6 passed, 0 failed
+03:25:38 PASS T7  condition examples/linux_board/pi/check.py exits 0  [exit 0]
+03:25:38 PASS T7  condition and it leaves the overlays as they were (not in PLAN.md)  [['fpgas-cam-lens']]
+03:27:01 PASS T7  condition the DS1307 advances 60 s within 2 s  [60]
+03:27:01 PASS T7  condition 100 of 100 reads of the memory are correct  [100]
+03:27:01 PASS T7  condition 100 of 100 reads of the temperature are correct  [100]
+03:27:01 PASS T7  condition 100 of 100 reads of the 1-Wire thermometer are correct  [100]
+03:27:01 PASS T7  condition of 20 reads of the DHT11 at least 18 succeed and none is wrong  [20 good, 0 failed, wrong []]
+03:27:01 PASS T7  condition no I2C or 1-Wire error in the kernel log  [[]]
+03:27:05 PASS T7  control   with H5 released the reads fail for the DHT11 only: noticed  [{'memory': True, 'temperature': True, '1-Wire': True, 'DHT11': False}]
+03:27:05 PASS T7  condition its negative control ran
+03:27:05 PASS T7  end       passed  [97 s]
+03:27:05      T8a start     T8a: DHT11 and infrared receiver replaced 10 times while Linux reads the other drivers.  [limit 240 s]
+03:27:15 PASS T8a condition after each swap the infrared driver gets the value of the host  [10 of 10]
+03:27:15 PASS T8a condition after each swap the DHT11 driver gets the value of the host  [10 of 10]
+03:27:15 PASS T8a condition no read of the memory fails or is wrong  [102 reads, bad []]
+03:27:15 PASS T8a condition no read of the temperature fails or is wrong  [206 reads, bad []]
+03:27:15 FAIL T8a condition no read of the thermometer fails or is wrong  [11 reads, bad ['23250']]
+03:27:17 PASS T8a control   with H5 released no scancode arrives: noticed
+03:27:17 PASS T8a condition its negative control ran
+03:27:17 FAIL T8a end       FAILED  [12 s]
+03:27:17      T8b start     T8b: a UART stream both ways while the I2C sensor beside it is replaced 20 times.  [limit 400 s]
+03:27:18      T8b info      TCK is about 318 kHz, so the stream runs at baud  [57600]
+03:27:20 PASS T8b condition after each of 20 replacements the new address answers and the old one does not  [20 of 20]
+03:27:20 PASS T8b condition bytes moved in both directions during every replacement  [20 of 20]
+03:27:20 PASS T8b condition seed 8002: not one UART byte from the Pi lost or wrong  [14336 sent, 14336 arrived]
+03:27:20 PASS T8b condition seed 8002: not one UART byte to the Pi lost or wrong  [13576 sent, 13576 arrived {}]
+03:27:20      T8b info      Pi to chip, bytes per second of 5760  [5753]
+03:27:20      T8b info      chip to Pi, bytes per second of 5760  [5448]
+03:27:21 PASS T8b control   with K2 released the bytes to the Pi are missed: noticed  [0 of 48 arrived]
+03:27:21 PASS T8b condition its negative control ran
+03:27:21 PASS T8b end       passed  [3 s]
+03:27:21      T9  start     T9: the status of the flash of the card, and its identity, read by the chip at each rate. Negative control: with the  [limit 120 s]
+03:27:21      T9  info      the first order goes out at  [1.00 MHz (DIV 60, late 1: sample after 983.3 ns)]
+03:27:21 PASS T9  condition the status says, before any other order: no write goes on, none is allowed  [0x00]
+03:27:21 PASS T9  condition 1.00 MHz (DIV 60, late 1: sample after 983.3 ns): the identity is 01 02 19  [20 of 20, the last one 01 02 19]
+03:27:21 PASS T9  condition 3.75 MHz (DIV 16, late 1: sample after 250.0 ns): the identity is 01 02 19  [20 of 20, the last one 01 02 19]
+03:27:21 PASS T9  condition 7.50 MHz (DIV 8, late 1: sample after 116.7 ns): the identity is 01 02 19  [20 of 20, the last one 01 02 19]
+03:27:21 PASS T9  condition 10.00 MHz (DIV 6, late 1: sample after 83.3 ns): the identity is 01 02 19  [20 of 20, the last one 01 02 19]
+03:27:21 PASS T9  condition 15.00 MHz (DIV 4, late 1: sample after 50.0 ns): the identity is 01 02 19  [20 of 20, the last one 01 02 19]
+03:27:21 PASS T9  condition 20.00 MHz (DIV 3, late 1: sample after 33.3 ns): the identity is 01 02 19  [20 of 20, the last one 01 02 19]
+03:27:21 PASS T9  condition 30.00 MHz (DIV 2, late 2: sample after 33.3 ns): the identity is 01 02 19  [20 of 20, the last one 01 02 19]
+03:27:21      T9  info      the first 8 bytes of the identity  [01 02 19 4d 01 80 32 30]
+03:27:21 PASS T9  condition the status says, at the end: no write goes on, none is allowed  [0x00]
+03:27:21 PASS T9  condition the guard is open: no wrong order so far
+03:27:21 PASS T9  control   with the pads released the identity does not come: noticed  [00 00 00]
+03:27:22 PASS T9  condition its negative control ran
+03:27:22 PASS T9  end       passed  [1 s]
+03:27:22      T10 start     T10: blocks of the flash of the card at each rate, twice each, against the reading of another tool. Negative control:  [limit 300 s]
+03:27:22 PASS T10 condition 0x000000: the other tool has read this block, and it is not blank  [df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc]
+03:27:22 PASS T10 condition 0x000000 at 1.00 MHz (DIV 60, late 1: sample after 983.3 ns): both reads equal that one  [df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc]
+03:27:23 PASS T10 condition 0x000000 at 3.75 MHz (DIV 16, late 1: sample after 250.0 ns): both reads equal that one  [df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc]
+03:27:23 PASS T10 condition 0x000000 at 7.50 MHz (DIV 8, late 1: sample after 116.7 ns): both reads equal that one  [df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc]
+03:27:23 PASS T10 condition 0x000000 at 10.00 MHz (DIV 6, late 1: sample after 83.3 ns): both reads equal that one  [df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc]
+03:27:24 PASS T10 condition 0x000000 at 15.00 MHz (DIV 4, late 1: sample after 50.0 ns): both reads equal that one  [df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc]
+03:27:24 PASS T10 condition 0x000000 at 20.00 MHz (DIV 3, late 1: sample after 33.3 ns): both reads equal that one  [df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc]
+03:27:25 PASS T10 condition 0x000000 at 30.00 MHz (DIV 2, late 2: sample after 33.3 ns): both reads equal that one  [df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc df4d32e8eec4329950c2a3a474cb12986266372f579f9766c6448cd892365edc]
+03:27:25 PASS T10 condition 0x400000: the other tool has read this block, and it is not blank  [3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81]
+03:27:25 PASS T10 condition 0x400000 at 1.00 MHz (DIV 60, late 1: sample after 983.3 ns): both reads equal that one  [3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81 3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81]
+03:27:25 PASS T10 condition 0x400000 at 3.75 MHz (DIV 16, late 1: sample after 250.0 ns): both reads equal that one  [3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81 3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81]
+03:27:26 PASS T10 condition 0x400000 at 7.50 MHz (DIV 8, late 1: sample after 116.7 ns): both reads equal that one  [3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81 3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81]
+03:27:26 PASS T10 condition 0x400000 at 10.00 MHz (DIV 6, late 1: sample after 83.3 ns): both reads equal that one  [3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81 3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81]
+03:27:27 PASS T10 condition 0x400000 at 15.00 MHz (DIV 4, late 1: sample after 50.0 ns): both reads equal that one  [3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81 3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81]
+03:27:27 PASS T10 condition 0x400000 at 20.00 MHz (DIV 3, late 1: sample after 33.3 ns): both reads equal that one  [3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81 3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81]
+03:27:27 PASS T10 condition 0x400000 at 30.00 MHz (DIV 2, late 2: sample after 33.3 ns): both reads equal that one  [3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81 3ac19b6cd824c614d4f4538976822585f9225355ec45dfc2fce81238dad1db81]
+03:27:27 PASS T10 condition 0x012FE1: the other tool has read this block, and it is not blank  [f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589]
+03:27:28 PASS T10 condition 0x012FE1 at 1.00 MHz (DIV 60, late 1: sample after 983.3 ns): both reads equal that one  [f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589 f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589]
+03:27:28 PASS T10 condition 0x012FE1 at 3.75 MHz (DIV 16, late 1: sample after 250.0 ns): both reads equal that one  [f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589 f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589]
+03:27:29 PASS T10 condition 0x012FE1 at 7.50 MHz (DIV 8, late 1: sample after 116.7 ns): both reads equal that one  [f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589 f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589]
+03:27:29 PASS T10 condition 0x012FE1 at 10.00 MHz (DIV 6, late 1: sample after 83.3 ns): both reads equal that one  [f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589 f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589]
+03:27:30 PASS T10 condition 0x012FE1 at 15.00 MHz (DIV 4, late 1: sample after 50.0 ns): both reads equal that one  [f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589 f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589]
+03:27:30 PASS T10 condition 0x012FE1 at 20.00 MHz (DIV 3, late 1: sample after 33.3 ns): both reads equal that one  [f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589 f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589]
+03:27:30 PASS T10 condition 0x012FE1 at 30.00 MHz (DIV 2, late 2: sample after 33.3 ns): both reads equal that one  [f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589 f01af00988d500b2d50290e6814d756c64282da9621c1e3b1de6a04dd075d589]
+03:27:30 PASS T10 condition 0x534F98: the other tool has read this block, and it is not blank  [0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054]
+03:27:31 PASS T10 condition 0x534F98 at 1.00 MHz (DIV 60, late 1: sample after 983.3 ns): both reads equal that one  [0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054 0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054]
+03:27:31 PASS T10 condition 0x534F98 at 3.75 MHz (DIV 16, late 1: sample after 250.0 ns): both reads equal that one  [0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054 0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054]
+03:27:32 PASS T10 condition 0x534F98 at 7.50 MHz (DIV 8, late 1: sample after 116.7 ns): both reads equal that one  [0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054 0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054]
+03:27:32 PASS T10 condition 0x534F98 at 10.00 MHz (DIV 6, late 1: sample after 83.3 ns): both reads equal that one  [0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054 0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054]
+03:27:32 PASS T10 condition 0x534F98 at 15.00 MHz (DIV 4, late 1: sample after 50.0 ns): both reads equal that one  [0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054 0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054]
+03:27:33 PASS T10 condition 0x534F98 at 20.00 MHz (DIV 3, late 1: sample after 33.3 ns): both reads equal that one  [0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054 0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054]
+03:27:33 PASS T10 condition 0x534F98 at 30.00 MHz (DIV 2, late 2: sample after 33.3 ns): both reads equal that one  [0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054 0b282a6cb4fdbf9ead89d523c78ad09b8501eed88e212c926783840c8396a054]
+03:27:33 PASS T10 condition 0x081939: the other tool has read this block, and it is not blank  [8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec]
+03:27:34 PASS T10 condition 0x081939 at 1.00 MHz (DIV 60, late 1: sample after 983.3 ns): both reads equal that one  [8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec 8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec]
+03:27:34 PASS T10 condition 0x081939 at 3.75 MHz (DIV 16, late 1: sample after 250.0 ns): both reads equal that one  [8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec 8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec]
+03:27:34 PASS T10 condition 0x081939 at 7.50 MHz (DIV 8, late 1: sample after 116.7 ns): both reads equal that one  [8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec 8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec]
+03:27:35 PASS T10 condition 0x081939 at 10.00 MHz (DIV 6, late 1: sample after 83.3 ns): both reads equal that one  [8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec 8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec]
+03:27:35 PASS T10 condition 0x081939 at 15.00 MHz (DIV 4, late 1: sample after 50.0 ns): both reads equal that one  [8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec 8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec]
+03:27:36 PASS T10 condition 0x081939 at 20.00 MHz (DIV 3, late 1: sample after 33.3 ns): both reads equal that one  [8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec 8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec]
+03:27:36 PASS T10 condition 0x081939 at 30.00 MHz (DIV 2, late 2: sample after 33.3 ns): both reads equal that one  [8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec 8452115b94ded24da232689ad914eb2303f1ec7546db3095bdd9ea72c36814ec]
+03:27:36 PASS T10 condition 0x445DA1: the other tool has read this block, and it is not blank  [5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541]
+03:27:36 PASS T10 condition 0x445DA1 at 1.00 MHz (DIV 60, late 1: sample after 983.3 ns): both reads equal that one  [5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541 5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541]
+03:27:37 PASS T10 condition 0x445DA1 at 3.75 MHz (DIV 16, late 1: sample after 250.0 ns): both reads equal that one  [5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541 5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541]
+03:27:37 PASS T10 condition 0x445DA1 at 7.50 MHz (DIV 8, late 1: sample after 116.7 ns): both reads equal that one  [5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541 5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541]
+03:27:38 PASS T10 condition 0x445DA1 at 10.00 MHz (DIV 6, late 1: sample after 83.3 ns): both reads equal that one  [5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541 5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541]
+03:27:38 PASS T10 condition 0x445DA1 at 15.00 MHz (DIV 4, late 1: sample after 50.0 ns): both reads equal that one  [5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541 5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541]
+03:27:38 PASS T10 condition 0x445DA1 at 20.00 MHz (DIV 3, late 1: sample after 33.3 ns): both reads equal that one  [5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541 5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541]
+03:27:39 PASS T10 condition 0x445DA1 at 30.00 MHz (DIV 2, late 2: sample after 33.3 ns): both reads equal that one  [5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541 5338d0ad2a0484d5a76a3b400b53f4726464eb4d584f2feca28b489af9db9541]
+03:27:39      T10 info      block 0 at 30.00 MHz (DIV 2, late 1: sample after 16.7 ns), which is not ours, is  [right]
+03:27:39 PASS T10 control   the sample of examples/spi at the fastest rate reads other data: noticed  [1307 of 4096 bytes wrong]
+03:27:39 PASS T10 condition the guard is open: no wrong order so far
+03:27:40 PASS T10 condition its negative control ran
+03:27:40 PASS T10 end       passed  [18 s]
+03:27:40      T11 start     T11: the whole first image of the flash of the card, about 2 MB, at the fastest rate and at half of it, against the  [limit 1500 s]
+03:27:40      T11 info      the other tool has read what the makers of the card published  [True]
+03:29:19 PASS T11 condition 2051024 bytes at 30.00 MHz (DIV 2, late 2: sample after 33.3 ns) have the SHA-256 of the other tool  [a508e0c421569fcc2501857211bc4e763c7d0df4eb51ab751945893a62be5806]
+03:29:19      T11 info      bytes per second, JTAG included  [20705]
+03:30:58 PASS T11 condition 2051024 bytes at 15.00 MHz (DIV 4, late 1: sample after 50.0 ns) have the SHA-256 of the other tool  [a508e0c421569fcc2501857211bc4e763c7d0df4eb51ab751945893a62be5806]
+03:30:58      T11 info      bytes per second, JTAG included  [20622]
+03:31:01 PASS T11 control   the first piece from address 1 gives another SHA-256: noticed
+03:31:01 PASS T11 condition the guard is open: no wrong order so far
+03:31:02 PASS T11 condition its negative control ran
+03:31:02 PASS T11 end       passed  [202 s]
+03:31:02      T12 start     T12: the guard stops an order that it does not know, and stays closed. The last test with the flash: only a new load  [limit 60 s]
+03:31:02 PASS T12 control   after order 05 the guard is open and the flash answers: noticed
+03:31:02 PASS T12 condition order 35 closes the guard
+03:31:02 PASS T12 condition after it the identity does not come  [ff ff ff]
+03:31:02 PASS T12 condition nor after a reset of the chip, a new load of its program and the pads off and on  [ff ff ff]
+03:31:02 PASS T12 condition its negative control ran
+03:31:02 PASS T12 end       passed  [0 s]
+03:31:02 PASS END condition the guard has released the flash: a Reset or a load may come
+03:31:02 PASS END condition the pins and the overlays of the Pi are as before
+03:31:02 FAIL -   summary   13 of 14 tests passed  [T0=pass T1=pass T2=pass T3=pass T4=pass T5=pass T6=pass T7=pass T8a=fail T8b=pass T9=pass T10=pass T11=pass T12=pass]
