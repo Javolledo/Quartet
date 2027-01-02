@@ -23,7 +23,8 @@ OPEN = {"CAN-1": "a stuff error soon after a lost arbitration is not counted, an
         "CAN-4": "if the end of our flag is not seen, the delimiter is shorter, or a second flag comes and counts 1",
         "CAN-5": "a node that goes to bus-off drives one dominant bit first",
         "CAN-6": "over 500 kbit/s, when a sender does not see its own dominant bit, 5 of the 6 bits of its flag come one bit late",
-        "CAN-7": "over 600 kbit/s, an error right after a dominant bit behind a flag: 5 equal bits end the passive flag, one bit late"}
+        "CAN-7": "over 600 kbit/s, an error right after a dominant bit behind a flag: 5 equal bits end the passive flag, one bit late",
+        "CAN-8": "over 500 kbit/s, error passive: a bit error in the arbitration is not counted if the next bit is dominant"}
 
 
 @dataclass(frozen=True)
@@ -195,7 +196,7 @@ class Reference:
         self.errors = 0
         self.allowed, self.fast = allowed, fast     # names of OPEN, and is the rate over 800 kbit/s
         self.script, self.asked, self.tolerated = (), [], ()
-        self.lost_at, self.alone, self.late_blame, self.longer, self.grace, self.late, self.second, self.again, self.tardy = None, False, False, 0, 0, False, False, False, False
+        self.lost_at, self.alone, self.late_blame, self.longer, self.grace, self.late, self.second, self.again, self.tardy, self.forgotten = None, False, False, 0, 0, False, False, False, False, False
 
     # Two ways are right at times: what the standard says, and a fault that is open or a difference that depends on clocks. Then the one who calls follows both, until one is wrong.
     def maybe(self, name):
@@ -346,7 +347,7 @@ class Reference:
             exempt = self.sender and due and arbitration and error == "stuff" and out == 1 and not rx
             self.tell("error", kind=error, name=name, role=self.role, mode=self.mode, stuff=due, exempt=exempt, bit=len(p.raw), eof=p.count,
                       level=rx)
-            return self.error(error, exempt, rx)
+            return self.error(error, exempt, rx, arbitration)
         self.at += 1
         if p.part == "done":
             self.done(rx)
@@ -375,11 +376,12 @@ class Reference:
         else:
             self.rec += amount
 
-    def error(self, kind, exempt=False, level=0):
+    def error(self, kind, exempt=False, level=0, arbitration=False):
         if kind == "stuff" and not self.sender and self.lost_at is not None and self.at - self.lost_at <= 20 and self.maybe("CAN-1"):
             self.sender = exempt = True
         self.kind, self.exempt = kind, exempt
         self.was = self.mode
+        self.forgotten = False
         self.again = self.state == "delimiter" and self.count <= 2 and self.extra > 0
         self.first = not self.sender                # rule 2 is for a receiver after an error flag
         self.count, self.extra, self.flag_bits, self.longer, self.alone, self.late, self.second = 0, 0, [], 0, False, False, False
@@ -389,8 +391,11 @@ class Reference:
             self.state, self.out = "flag", 0
         else:
             self.state, self.out = "passive_flag", 1
+            self.forgotten = self.sender and kind == "bit" and level and arbitration and self.maybe("CAN-8")
         if not self.sender:
             self.blame(1)
+        elif self.forgotten:
+            pass
         elif not exempt and not (kind == "ack" and self.was == "passive"):
             self.blame(8)
         self.late_blame = self.sender and kind == "ack" and self.was == "passive"
@@ -440,6 +445,13 @@ class Reference:
     def _passive_flag(self, rx, tx):
         b = self.flag_bits
         b.append(rx)
+        if self.forgotten:
+            self.forgotten = False
+            if rx:                                  # only a dominant bit here makes the chip forget it
+                self.blame(8)
+                self.off()
+                if self.state == "off":
+                    return
         if not rx and self.late_blame:
             self.late_blame = False
             self.blame(8)

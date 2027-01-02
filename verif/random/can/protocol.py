@@ -383,7 +383,7 @@ class Rig:
         await self.chip.__aexit__(*error)
 
     def reference(self, tec=0, rec=0):
-        rate, above = self.c["rate"], {"CAN-6": 500_000, "CAN-7": 600_000}
+        rate, above = self.c["rate"], {"CAN-6": 500_000, "CAN-7": 600_000, "CAN-8": 500_000}
         return Reference(KNOWN, tec, rec, allowed=[name for name in OPEN if rate > above.get(name, 0)], fast=rate > 800_000)
 
     @property
@@ -423,7 +423,18 @@ class Rig:
     async def receiver(self):
         while True:
             await self.bus.change()
+            if not self.bus.read() and self.ref.state == "idle":
+                self.hide_start()
             self.chip.spawn(self.later(self.c["delay"] * self.bit / 2, self.show))
+
+    def hide_start(self):
+        """The chip does not see the start bit, its own or that of another node. Nobody knows before when it comes, so this is not for `plan`."""
+        orders = self.saboteur.orders
+        if orders and orders[0][0] == "sof" and orders[0][2] == "chip" and not self.flipped:
+            size = orders.pop(0)[3]
+            self.flipped = True
+            self.cover(DISTURBED, place="sof", how="chip", role="receiver" if self.out.read() else "sender")
+            self.chip.spawn(self.later(size * self.bit + self.c["delay"] * self.bit / 2, self.flip, False))
 
     async def later(self, pause, function, *args):
         await delay(max(pause, .001))
@@ -730,7 +741,7 @@ def settings(s):
                 chip_ppm=rng.choice((0, 100, -100)), nodes=rng.choice((1, 2, 2) if two else (1, 2, 2, 3)),          # a wire has four drivers
                 node_ppm=[sign * rng.choice((0, 0, 500, 6250, 6250 * rng.random())) for _ in range(3)], jitter=rng.choice((0, .05)),
                 delay=rng.choice((0, rng.random() * .2, .2)) if two else 0,         # less when a clock is far away: see `within`
-                tec=rng.choice((0, 0, rng.randrange(100, 128))), rec=rng.choice((0, 0, rng.randrange(100, 128))),
+                tec=rng.choice((0, 0, rng.randrange(100, 128), 127)), rec=rng.choice((0, 0, rng.randrange(100, 128))),
                 errors=rng.choice((0, .3, 1, 3)), load=rng.choice((.05, .3, 1)), slow_host=rng.choice((500, 500, 5000)),
                 lonely=rng.random() < .1, frames=rng.randrange(4, 13), rounds=rng.randrange(1, 4))
 
@@ -771,6 +782,10 @@ async def traffic(rig, frames, rounds):
             await delay(rng.random() * 100 * rig.bit)
             orders = rig.saboteur.orders
             if c["errors"] and not orders and rng.random() < c["errors"] / 3:
+                if rng.random() < .15:                              # others that hold the bus after an overload flag, which is rare by chance
+                    for order in rng.choice(((("intermission", 0), ("after", 0)), (("intermission", 1), ("after", 0)), (("delimiter", 6), ("after", 0)))):
+                        rig.saboteur.order(*order, "bus", 1 if order[0] != "after" else rng.randrange(1, 30), None)
+                    continue
                 for _ in range(rng.choice((1, 1, 2, 3))):
                     place = rng.choice(PLACES)
                     how = rng.choice(("bus", "chip")) if rig.two else "bus"

@@ -1,0 +1,14 @@
+# Bins that no session can reach. `report.py can` fails if one of them is hit after all.
+can.settings.nodes x delay | 3 x to * | the bus with a transceiver has a wire for the chip, one for the saboteur and two nodes; the bench has four drivers for a wire
+can.error.what* | stuff, ide, sender* | exception 2 is over with the RTR bit. Where a stuff bit follows it, a wrong level is a bit error for the sender
+can.error.kind x role x state | crc x sender x * | a sender does not check its own CRC
+can.error.kind x role x state | ack x receiver x * | only a sender asks for the acknowledge
+can.overload.why x role x state | last bit x sender x * | for a sender a dominant level in the last bit of the end of frame is a form error
+can.start.role x state x after | sender x * x third bit | the chip does not join there: head of can.s
+can.start.role x state x after | sender x passive x at once | a passive node leaves 8 bits first
+can.start.role x state x after | sender x passive x 2 to 8 | the same
+can.received.format x srr | standard x 0 | a standard frame has no SRR bit
+can.received.format x reserved | standard x 2 | a standard frame has one reserved bit
+can.received.format x reserved | standard x 3 | the same
+can.disturbed.place x how x role | sof x bus x * | the start bit is dominant already, and nobody can make it recessive for all
+can.state.change | active to bus-off | one error adds 8 at most, so a node is passive before

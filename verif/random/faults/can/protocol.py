@@ -267,3 +267,47 @@ async def flag_of_six_bits(dut, size, place):
 
 async def falling(wire):
     await wire.falling()
+
+
+@cocotb.test()
+@cocotb.parametrize(rate=(250_000, 500_000, 800_000, 1_000_000), place=(0, 2, 6), next_bit=(0, 1))
+async def passive_error_in_the_arbitration(dut, rate, place, next_bit):
+    """An error passive sender does not see one of its own dominant bits in the arbitration (0 is the start bit), and another node is dominant
+    in the bit after it, where the passive flag has begun. That is a bit error, and the transmit counter grows by 8: 12.2, rule 3. Exception 2
+    is for a recessive stuff bit only."""
+    chip, board, bit = Chip(dut, {"ui3": 0, "uio5": 1}), Board(), 1e9 / rate
+    port = can.add(board, rate=rate, pins=("ui3", "uio5"))
+    chip.pull("uio5", rise_ns=20)
+    async with chip:
+        out, back, change, other, hidden = chip.wire("uio5"), chip.wire("ui3", 0), Event(), 1, False
+
+        async def echo():
+            while True:
+                back.drive(1 if hidden else out.read() & other)
+                await First(out.change(), change.wait())
+                change.clear()
+        cocotb.start_soon(echo())
+        await chip.load(board, {0: assemble_file(can.HERE / "can.s")})
+        await chip.write(0, isa.data_address(0) + can.TEC, [140, 0])
+        await delay(40 * bit)
+        for other in device.encode(FRAME)[0] + [1] * 30:            # a good frame, after which the program looks at the counters
+            change.set()
+            await delay(bit)
+        fall = cocotb.start_soon(out.falling())
+        hidden = not place
+        await chip.host(lambda link: can.Can(link, port).start(0x555, b""))
+        await fall
+        if place:
+            await delay((place - .05) * bit)
+            hidden = True
+            change.set()
+        await delay(bit)
+        hidden, other = False, next_bit
+        change.set()
+        await delay(bit)
+        other = 1
+        change.set()
+        await delay(7 * bit)                                        # the flag. The next try fails later, because nobody gives the acknowledge
+        status = await chip.host(lambda link: can.Can(link, port).status())
+        print(f"RESULT {rate} {place} {next_bit} {status.transmit_errors} {status.receive_errors} {status.errors}")
+        assert (status.transmit_errors, status.errors) == (148, 1), status
