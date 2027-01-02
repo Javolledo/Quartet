@@ -120,18 +120,18 @@ start:  ld    r0, [LIST]
         jmp   rest
 
 told:   notify 1
-        ldi   r4, 0
 free:   ld    r1, [HEAD]            ; the receiver waits until the host has read this buffer
-        ld    r0, [r1+FULL]
+space:  ld    r0, [r1+FULL]
         ld    r0, [r0]
         addi  r0, 0
         bz    arm
-        jal   r5, loop
+        jal   r5, pump
+        ldi   r4, 0
         ld    r0, [C_IDLE]          ; HUNT also tells `end` that no frame has started
         st    r0, LU.CTRL
         jmp   on
 
-arm:    jal   r5, loop
+arm:    jal   r5, pump
         addi  r1, WORDS
         ld    r4, [ROOM]
         ld    r0, [C_ON]
@@ -183,8 +183,7 @@ two:    tsti  r4, 2
         bnz   one
         st    r0, LU.CTRL
         st    isr, LU.CTRL
-one:    jal   r5, loop
-        ld    r0, [C_IDLE]
+one:    jal   r5, pump
         tsti  r4, 1
         bnz   check
         st    r0, LU.CTRL
@@ -199,15 +198,14 @@ check:
         bnz   bad
         ld    r0, LU.RXS            ; the last byte, if their number is odd
         st    r0, [r1]
-        jal   r5, loop
+        jal   r5, pump
         add   r1, r1                ; from words to bytes
         nowh  r0
         st    r0, [HEARD]
         tsti  r4, S_BYTE
         bz    whole
         addi  r1, 1
-whole:  jal   r5, loop
-        mov   r0, r1
+whole:  mov   r0, r1
         ld    r4, [HEAD]
         sub   r0, r4
         sub   r0, r4
@@ -215,20 +213,37 @@ whole:  jal   r5, loop
         ld    isr, [SPAN]
         cmp   r0, isr               ; without sign, so this finds the short ones too
         bnn   bad
-        jal   r5, loop
+        jal   r5, pump
         ld    r0, [r4+FULL]
         st    r1, [r0]
         st    r5, [LINK]
-        ld    r4, [r4+NEXT]
-        st    r4, [HEAD]
-        jmp   told
-bad:    jal   r5, loop
+        ld    r1, [r4+NEXT]
+        st    r1, [HEAD]
+        notify 1
+        jmp   space
+bad:    jal   r5, pump
         nowh  r0
         st    r0, [HEARD]
         ld    r0, [DAMAGED]
         addi  r0, 1
         st    r0, [DAMAGED]
         jmp   told
+
+; The last word is in memory and RX is off. Only TX needs service until we arm again.
+; With a word to send the call takes 10 instructions, leaving 14 for the work above.
+pump:   teste LU.TXE
+        bz    other
+        djnz  r3, put
+        ld    osr, [PULSES]
+        ret
+put:    ld    osr, [r2]
+        st    osr, LU.TXD
+        addi  r2, 1
+        cmpi  r3, RAW_WORDS + 1
+        bnz   other
+        ldi   osr, RAW
+        st    osr, LU.TXC
+        jmp   pump                  ; the change of code took two more instructions
 
 ; The words. A word to send has to be there 24 instructions after TXE, and a received one is lost 24 after RXF.
 loop:   teste LU.TXE | LU.RXF, get

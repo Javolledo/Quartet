@@ -422,9 +422,9 @@ def make(rng, c):
     item = Item(frame, [], rng.choice((56, 56, 56, rng.randrange(51, 56), rng.randrange(40, 51), rng.randrange(16, 40), rng.randrange(57, 161))),
                 rng.choice((*gaps, 96, 96, 96, rng.uniform(97, 200), rng.uniform(200, c["pause"]))), rng.choice((0, 0, rng.randrange(8))), fault)
     item.info = dict(content=content, address=address, length=length)
-    # ETH-1: the receiver is ready so many bits after the end of a frame, and the start pattern has to come later. Measured in verif/random/limits/eth10.
-    # Without this limit every session with short preambles loses frames, and the standard has no shortest preamble (4.2.9).
-    item.gap = max(item.gap, (147 if c["sends"] else 82) - item.preamble)
+    # A repeater can cut the gap to 47 bits. Leave 32 bits of preamble at that gap.
+    if c["repeater"]:
+        item.gap = max(item.gap, 79 - item.preamble)
     lead = [(item.preamble - 1 - i) % 2 for i in range(item.preamble)]
     data = bits_of(frame)
     start, n = item.preamble + 8, len(data)
