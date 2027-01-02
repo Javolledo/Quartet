@@ -48,16 +48,17 @@ setup:  mov   r3, r7
 
 wait:   waite LU.RXF, to
         bz    silent
-        bdue  late                  ; words, but no good frame for too long
+        teste LU.EV0                ; at once. After a second word the next preamble raises it 8 UI later, 39 clocks
+        bnz   first                 ; at 96 kHz, but 4 UI later, 19 clocks, when a short pulse in it adds two edges.
+                                    ; Who looks later takes that second word for a first one
+
+; second word
+        bdue  late_2                ; words, but no good frame for too long
 take:   ld    r3, LU.RXD
         ld    r2, LU.STAT           ; bits 15:12: bits of the word, less one. After RXD: a short word that comes in
                                     ; between then gives its length, not the full one of the word before it
         swap  r2, r2
         andi  r2, 0xF0
-        teste LU.EV0                ; early: the next preamble raises it 8 UI after the word
-        bnz   first
-
-; second word
         cmpi  r2, 0xF0
         bnz   bad
         cmpi  r1, 0
@@ -128,7 +129,11 @@ no_left:
         ldi   r1, 0
         jmp   wait
 
-first:  mov   r1, r3
+first:  bdue  late_1
+take_1: ld    r1, LU.RXD
+        ld    r2, LU.STAT
+        swap  r2, r2
+        andi  r2, 0xF0
         cmpi  r2, 0xF0
         bnz   bad
         mov   r2, r1
@@ -156,25 +161,29 @@ silent: ldi   r2, 0
         sync  r2
         waite LU.RXF, to
         bz    gone
-        ld    r2, [BAD]
-        ld    r3, [MARK]
-        sub   r2, r3
-        cmpi  r2, GARBAGE
-        bnn   wrong
-        jmp   again
-late:   ld    r2, [BAD]             ; the same question with a word in RXD
-        ld    r3, [MARK]
-        sub   r2, r3
-        cmpi  r2, GARBAGE
-        bnn   wrong
-        jmp   again
-gone:   waite LU.RXF
-again:  ld    r2, [BAD]
-        st    r2, [MARK]
+        teste LU.EV0
+        bnz   late_1
+late_2: jal   r1, late
         ldi   r1, 0
+        jmp   take
+late_1: jal   r1, late
+        jmp   take_1
+gone:   waite LU.RXF                ; a first word: after a pause the first edge always begins a preamble
+        teste LU.EV0
+        jal   r1, fresh
+        jmp   take_1
+
+; The same question with a word in RXD. r1 is where to go on.
+late:   ld    r2, [BAD]
+        ld    r3, [MARK]
+        sub   r2, r3
+        cmpi  r2, GARBAGE
+        bnn   wrong
+fresh:  ld    r2, [BAD]
+        st    r2, [MARK]
         ldi   r5, 0
         sync  r0
-        jmp   take
+        jr    r1
 wrong:  ldi   r2, 0
         st    r2, [LOCK]
         addi  r7, 2

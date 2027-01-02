@@ -70,12 +70,13 @@ def encode(frames, status, *, start=0, level=0, validity=0, user=0, spoil=()):
 class Source:
     """A consumer transmitter with its own oscillator, off by ppm, with jitter on every edge."""
 
-    def __init__(self, wire, rate, *, ppm=0.0, jitter_ui=0.0, invert=False, skew_ns=0.0, seed=1, worst=False):
-        """jitter_ui: peak to peak. Each edge is moved by a random amount, or with worst=True by half of it, early and
-        late in turn, so that every interval is wrong by the whole of it."""
+    def __init__(self, wire, rate, *, ppm=0.0, jitter_ui=0.0, invert=False, skew_ns=0.0, seed=1, worst=0):
+        """jitter_ui: peak to peak. Each edge is moved by a random amount, or with worst=1 or -1 by half of it, early and
+        late in turn, so that every interval is wrong by the whole of it: with 1 the high ones are longer, with -1 they
+        are shorter. With a skew of the same sign the two add up."""
         self.wire, self.rate, self.invert, self.skew_ns = wire, rate, invert, skew_ns
         self.ui_ns = 1e9 / (128 * rate)
-        self.swing_ns = jitter_ui * self.ui_ns if worst else 0.0
+        self.swing_ns = worst * jitter_ui * self.ui_ns
         self.time = Timebase(ppm=ppm, jitter_ns=0.0 if worst else jitter_ui * self.ui_ns / 2, seed=seed)
 
     async def play(self, levels, *, part=1):
@@ -262,7 +263,7 @@ def find_run(got, sent):
 
 
 async def listen(dut, rate, *, frames=300, ppm=0.0, chip_ppm=0.0, jitter_ui=0.0, invert=False, skew_ns=0.0,
-                 worst=False, noisy=False, rx_defines=None):
+                 worst=0, noisy=False, rx_defines=None):
     """The model sends `frames` frames, the host reads all the time. Returns what was sent, what came, and the chip's
     own counts."""
     sent, status = samples(frames), channel_status(rate)
@@ -289,18 +290,22 @@ async def listen(dut, rate, *, frames=300, ppm=0.0, chip_ppm=0.0, jitter_ui=0.0,
     return sent, got, stats, lock
 
 
-def check_listen(sent, got, stats, rate, *, lock_ms=1.6):
-    """Every frame that came is right and in order, and only those before the lock are missing."""
+def check_listen(sent, got, stats, rate, *, lock_ms=1.6, spare=0):
+    """Every frame that came is right and in order, and only those before the lock are missing, and `spare` more."""
     index = {pair: n for n, pair in enumerate(sent)}
     came = [f for f in got if (f.left, f.right) in index]
     assert len(got) - len(came) <= 2, "%d frames that were not sent" % (len(got) - len(came))
-    first = find_run([(f.left, f.right) for f in came], sent)
+    places = [index[f.left, f.right] for f in came]
+    if not spare:
+        find_run([(f.left, f.right) for f in came], sent)
+    first = places[0]
+    assert places == sorted(set(places)), places
     assert first <= int(lock_ms * rate / 1000) + 1, "locked only at frame %d" % first
-    assert first + len(came) == len(sent), "frames %d to %d came, of %d; lost, bad %s" % (
-        first, first + len(came), len(sent), stats)
+    assert first + len(came) >= len(sent) - spare, "%d frames came after frame %d, of %d; lost, bad %s" % (
+        len(came), first, len(sent), stats)
     assert stats[0] == 0, "the ring was full %d times" % stats[0]
     status = channel_status(rate)
-    for n, f in enumerate(came, first):
+    for n, f in zip(places, came):
         assert f.valid and f.block == (n % BLOCK == 0) and f.status == status_bit(status, n % BLOCK), (n, f)
     return first
 
@@ -407,18 +412,24 @@ async def test_receiver_rates(dut):
 async def limits(dut, rate):
     """The limits of the receiver. A source off by the 1000 ppm of level II (the chip by 100 the other way), the two
     wires swapped or not, every high pulse longer and every low one shorter (or the other way round) by `skew` UI, and
-    jitter, random or the worst of its size. And a clean source that is off by 10 % (level III allows 12.5)."""
+    jitter, random or the worst of its size. The edges move over more than 100 clocks of the chip in a run, so each place
+    against its clock comes many times. And a clean source that is off by 10 % (level III allows 12.5).
+    An interval can be 0.3 UI wrong, as the README promises. In the last four signals it can be 0.35. That is too much
+    for 48 and 96 kHz, but an edge is seldom so wrong: up to two frames may be missing there, and none may be wrong."""
     ui = 1e9 / (128 * rate)
-    for ppm, jitter, skew, worst in ((1000, 0.25, 0.1, False), (-1000, 0.25, -0.1, False), (1000, 0.2, -0.15, False),
-                                     (-1000, 0.2, 0.15, False), (1000, 0.2, 0.1, True), (-1000, 0.2, -0.1, True),
-                                     (1000, 0.25, 0.0, True), (-1000, 0.25, 0.0, True), (100000, 0.0, 0.0, False),
-                                     (-100000, 0.0, 0.0, False)):
+    seldom = 2 if rate in (48000, 96000) else 0
+    for ppm, jitter, skew, worst, spare in (
+            (1000, 0.2, 0.1, 1, 0), (-1000, 0.2, 0.1, 1, 0), (1000, 0.2, -0.1, -1, 0), (-1000, 0.2, -0.1, -1, 0),
+            (1000, 0.25, 0.0, 1, 0), (-1000, 0.25, 0.0, 1, 0), (1000, 0.25, 0.0, -1, 0), (-1000, 0.25, 0.0, -1, 0),
+            (100000, 0.0, 0.0, 0, 0), (-100000, 0.0, 0.0, 0, 0),
+            (1000, 0.25, 0.1, 0, seldom), (-1000, 0.25, -0.1, 0, seldom),
+            (1000, 0.2, -0.15, 0, seldom), (-1000, 0.2, 0.15, 0, seldom)):
         # long enough to lock and then some; 10 % over 96 kHz is more than the host port can take away for long
         frames = 100 if rate == 96000 and ppm == 100000 else {32000: 90, 44100: 80, 48000: 80, 96000: 130}[rate]
         sent, got, stats, _ = await listen(dut, rate, frames=frames, ppm=ppm, chip_ppm=-100 if ppm > 0 else 100,
                                            jitter_ui=jitter, skew_ns=skew * ui, invert=ppm < 0, worst=worst,
-                                           noisy=worst)
-        check_listen(sent, got, stats, rate, lock_ms=3.5)
+                                           noisy=worst != 0)
+        check_listen(sent, got, stats, rate, lock_ms=3.5, spare=spare)
 
 
 @cocotb.test(skip=RTL)
@@ -641,12 +652,12 @@ async def test_right_again_alone_rtl_b(dut):
     await alone(dut, 48000, DISTURBANCES[3:6], 16)
 
 
-async def heard(dut, rate, levels, part=1):
+async def heard(dut, rate, levels, part=1, ppm=0.0):
     """The source sends `levels` and the host reads all the time. Returns the frames and the chip's counts."""
     board, programs = build()
     async with Chip(dut, PINS) as chip:
         await chip.load(board, programs)
-        task = chip.spawn(Source(chip.wire("ui3", 0), rate).play(levels, part=part))
+        task = chip.spawn(Source(chip.wire("ui3", 0), rate, ppm=ppm).play(levels, part=part))
 
         def host(link):
             rx, got = spdif.Receiver(link), []
@@ -682,6 +693,33 @@ async def test_one_glitch_gives_no_wrong_sample_48k(dut):
 @cocotb.test(skip=RTL)
 async def test_one_glitch_gives_no_wrong_sample_96k(dut):
     await glitches(dut, 96000)
+
+
+@cocotb.test()
+async def test_pulse_in_every_preamble(dut):
+    """A pulse of a quarter of a UI in each place of a preamble, in each of the four turns of the thread and in all
+    parts of a clock. It adds two edges, so the preamble ends up to 4 UI early, 19 clocks after the word before it at 96 kHz.
+    That word is a second one, and the thread has to know it by then. Its low bits look like a preamble here, and half
+    of them fit the parity of what follows: taken for a first word, it gives a wrong sample."""
+    rate, lead, pulses = 96000, 60, 41 if RTL else 164
+    rng = random.Random(7)
+
+    def sample(nibble):                     # bits 12 to 15 are the low ones of the second word
+        value = rng.randrange(1 << 24) & 0xFF0FFF | nibble << 12
+        return value - (value >> 23 << 24)
+
+    sent = [(sample(7), sample(5)) for _ in range(lead + 3 * pulses + 4)]
+    levels = [x for x in encode(sent, channel_status(rate)) for _ in range(4)]
+    places = [*range(12, 33), *range(256 + 12, 256 + 32)]           # quarters of a UI in a frame: from 3 to 8 UI
+    for k in range(pulses):                 # three frames are 1875 clocks: one turn less each time. And 41 places
+        levels[(lead + 3 * k) * 512 + places[k % len(places)]] ^= 1
+    got, stats = await heard(dut, rate, levels, part=4, ppm=107)    # 0.2 clocks in three frames
+    good = set(sent)
+    wrong = [(f.left, f.right) for f in got if (f.left, f.right) not in good]
+    print("RESULT %d pulses in preambles at %d Hz: %d wrong frames, %d of %d frames read, bad %d"
+          % (pulses, rate, len(wrong), len(got), len(sent), stats[1]), flush=True)
+    assert not wrong, (len(wrong), wrong[:3])
+    assert len(got) >= len(sent) - lead - pulses
 
 
 @cocotb.test(skip=RTL)

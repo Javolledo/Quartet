@@ -23,7 +23,7 @@ print(rx.lock(), rx.status(), rx.stats())               # rates of the setting, 
 # status() waits for a whole block of 192 frames, 4 ms at 48 kHz, or more if frames are lost
 ```
 
-**Resources**, each role: 1 thread, 1 line unit, 256 data words. Receiver 16 LUTs (all of them), 153 program words.
+**Resources**, each role: 1 thread, 1 line unit, 256 data words. Receiver 16 LUTs (all of them), 159 program words.
 Transmitter 9 LUTs, 108 program words.
 
 **Transmitter at 60 MHz.** A bit of the line is not a whole number of clocks, so some last one clock more.
@@ -46,14 +46,27 @@ on the wire and sets bit 4 of `ERR2`; after the start a new block begins.
 - 0.25 UI of that jitter without this distortion.
 
 0.25 UI of that jitter **and** the distortion is too much: 96 kHz loses almost half of the frames, 44.1 and 48 kHz a
-few. One clock of the chip is 0.2 UI at 96 kHz. A clean source may be off by 10 %. After the start or a change of rate,
+few. With random jitter an edge is seldom so wrong. Of 3200 signals of 80 frames, with 0.25 UI and 0.1 of distortion or
+0.2 and 0.15, 16 lost one or two frames at 48 kHz, 10 at 96 kHz and none at 44.1 kHz. No frame was wrong. One clock of the chip is 0.2 UI at 96 kHz. A clean source may be off by 10 %. After the start or a change of rate,
 sound comes after at most 1.6 ms; 3.5 ms with a bad signal.
 
 **After a disturbance** it is right again alone: glitches, inverted or missing pieces, noise, a line that holds still.
 Tested: at most 4 frames are lost, and 2 after a pause or a cable that is plugged in again. A subframe with a preamble,
 an interval or a length that the code does not have is dropped, so there is a skip, not a mute. One pulse of a quarter
-of a UI never gave a wrong sample (478 tried). Three or more pulses in one subframe can (6 of 11 at 32 kHz, later
-at higher rates), and so can, rarely, damage that removes or joins pieces: parity does not see two wrong bits.
+of a UI never gave a wrong sample (39 000 tried, in every place, turn of the thread and rate). Three or more pulses in
+one subframe can (6 of 11 at 32 kHz, later at higher rates), and so can, rarely, damage that removes or joins pieces:
+parity does not see two wrong bits.
+
+**Deadlines** at 96 kHz, in clocks, in the worst turn of the thread:
+
+| What | Has | Needs | Left |
+|---|---|---|---|
+| Receiver: after a second word, look at `EV0` before the next preamble raises it | 39, or 19 with a short pulse in that preamble | 11 | 8 |
+| Receiver: read a word before the next whole one is there | 154 | 43 | 111 |
+| Transmitter: the next word, after 8, 24 and 32 half bits | 39, 117 and 156 | 16, 16 and 144 | 22, 100 and 11 |
+
+The receiver is measured on the model, and the first row also counted. The transmitter is proved
+([`examples.txt`](../../verif/timing/examples.txt)).
 
 **Host port** (SPI at 8 MHz): it moves one direction at 96 kHz, or both at 48 kHz. The rings hold 32 frames (0.33 ms
 at 96 kHz). The chip itself sends and receives at 96 kHz at once.
