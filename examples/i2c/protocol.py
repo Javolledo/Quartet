@@ -1311,6 +1311,23 @@ async def target_restart_with_high_byte(dut):
 
 
 @cocotb.test()
+async def target_restart_in_direction_bit(dut):
+    """Where the read bit would be, a repeated START. The next address has eight bits again."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, "fast_plus", rise_ns=0, check=False)
+        await bench.load()
+        master = bench.master
+        master.clocks = 0
+        master.inject = device.I2cErrorInjection(su_sta=262, hd_sta=262)
+        await master._start()
+        for bit in range(6, -1, -1):
+            await master._clock(SENSOR >> bit & 1)
+        await master._repeated_start()
+        assert await master._send(SENSOR << 1, device.I2cResult())
+        await master._stop()
+
+
+@cocotb.test()
 @cocotb.parametrize(mode=["standard", "fast", "fast_plus"] if MODEL else ["fast", "fast_plus"])
 async def target_use(dut, mode):
     """Case 1, the other role: a controller writes registers, reads them with a repeated START and without a register

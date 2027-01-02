@@ -123,14 +123,14 @@ low:    tstp SCL, 0                 ; a second look: a spike is over by now
 sending:
         ldi r1, DATA
         st r1, LU.TXC
-        li r1, NINES
-        st r1, LU.CTRL
         teste LU.TXE                ; the acknowledge has been loaded: the next one is the load of this byte
-        waitp SCL, 0                ; not fall: the byte has to be queued before SCL rises again. SDA is high here,
-        waitp SCL, 0                ; only a repeated START can come, and it is still in time at the fall
+        waitp SCL, 0                ; a START in the direction bit may already have ended
+        waitp SCL, 0
         teste LU.EV0 | LU.EV1, get
         bnz condition
         st r6, LU.TXD
+        li r1, NINES                ; only now: a START would need eight from the first rise of SCL
+        st r1, LU.CTRL
         addi r0, 1
         andi r0, 0xFF
 ; The size of a word is taken with its first bit. Nine is set only until then: after a START at any later time, bytes
