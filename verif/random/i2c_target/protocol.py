@@ -42,6 +42,7 @@ from quartet.board import Board                     # noqa: E402
 README_PERIOD = {"thread": 1e9 / 492_000, "line unit": 1e9 / 1_179_000}
 RISE = {"standard": 1000, "fast": 300, "fast_plus": 120}    # ns: the slowest that UM10204 allows
 LAG = 3_000                 # ns from the clock that ends a byte or a transfer to the word in the page of the thread
+PULSES = bool(os.environ.get("QUARTET_PULSES"))           # with QUARTET_TRACE: every pulse is a line of the notes
 LOOK = float(os.environ.get("QUARTET_LOOK", "inf"))     # ns: from here on, every transaction ends with a look
 SPIKE = 45                  # ns: the longest pulse of the sessions. The README promises 50, and 49.9 with the line unit
 
@@ -217,7 +218,11 @@ class Bus:
 
     async def start(self):
         await delay(max(self.free_at + self.t["buf"] - get_sim_time("ns"), 0))
-        assert self.blind or (await self.level() and self.scl.read()), "the bus is not free before a START"
+        free = self.sda.read() and self.scl.read()
+        if not free and self.filter:
+            await delay(SPIKE + 10)         # a pulse: the next one is 200 ns away at least
+            free = self.sda.read() and self.scl.read()
+        assert self.blind or free, "the bus is not free before a START"
         self.clock = 0
         self.sda.drive(0)
         self.begin = get_sim_time("ns")
@@ -754,6 +759,12 @@ async def session(dut, s):
                     why = problem
                 else:
                     good.add(pointer)
+            if not good and len(w.pointers) == 1:
+                # What the registers around the place hold tells where the target really was
+                first = min(w.pointers)
+                why += ". The registers before and after hold " + ", ".join(
+                    f"{(first + k) & 0xFF}: {'/'.join(f'{v:02X}' for v in sorted(model.byte((first + k) & 0xFF)))}"
+                    for k in range(-3, len(got) + 3))
             assert good, (f"a read of {len(got)} bytes at {segment_start:.0f} ns: {why}. "
                           f"It gave {bytes(value for value, _ in got).hex()}")
             # The thread goes on after the last byte that went out whole. With the line unit, a read that did not end
@@ -802,7 +813,10 @@ async def session(dut, s):
                 pin, name = rng.choice(((pulse_sda, "SDA"), (pulse_scl, "SCL")))
                 seen.append(dict(wire=name, bus=bus.state, **{"SCL is": "high" if scl.read() else "low"}))
                 pin.drive(0)
-                await delay(rng.uniform(15, SPIKE))
+                length = rng.uniform(15, SPIKE)
+                if PULSES:
+                    s.note(f"{now():.1f} ns: pulse on {name} for {length:.1f} ns, clock {bus.clock}, SCL {scl.read()}, SDA {sda.read()}")
+                await delay(length)
                 pin.release()
 
         async def round_(after_stop=None):
@@ -978,6 +992,10 @@ async def session(dut, s):
                 await chip.stop(place["thread"], place["cluster"])
                 state["held"] &= waits()                # the stop takes the host some time: true at both ends
                 await delay(length)
+                if "held" in OPEN_FAULTS:
+                    # What the program does not do when it begins: forget a high byte that waited. Traffic cannot
+                    # do it for it: with the line unit a START after the start can already write that byte
+                    await chip.write(place["cluster"], isa.data_address(place["thread"]) + lib.HELD, 0)
                 await chip.start(place["thread"], place["cluster"])
                 state["started"] = now()
             start = now()
@@ -1047,11 +1065,6 @@ async def session(dut, s):
                 break
             if s.chance(0.06) and w.stops < 3:
                 after_stop = await stop_and_start()
-                if "held" in OPEN_FAULTS:
-                    # A write to our address, with no byte, makes the program forget a high byte that waited
-                    bus.pauses = {}
-                    await transaction([dict(read=False, end="stop", cut=None, last="nack", data=b"", count=0, ours=True,
-                                            head=ours << 1)], draw_times()[0])
                 continue
             kind = await round_(after_stop)
             if kind:

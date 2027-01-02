@@ -283,24 +283,54 @@ async def held_over_a_stop(dut, version):
         return await chip.host(lambda link: sensor.read(0, 12))
 
 
+async def held_then_a_start(dut, version):
+    """As held_over_a_stop, but the controller ends its write with a STOP while the thread stands still, and after
+    the start it only sends our address, with no byte. Returns the registers 0 to 11 as the host then reads them."""
+    mode = "fast" if version == "thread" else "fast_plus"
+    async with Chip(dut, {"uio2": 0, "uio4": 1}) as chip:
+        bus = await bench(dut, chip, version, mode, bytes(range(0x10, 0x20)))
+        sensor = await chip.host(lambda link: target.lib.I2cSensor(link, thread=0))
+        limits = target.device.MODES[mode]
+        bus.t = dict(low=limits.low + 300, high=limits.high + 300, hold=100, hd_sta=limits.hd_sta + 300,
+                     su_sta=limits.su_sta + 300, su_sto=limits.su_sto + 300, buf=limits.buf + 300)
+        assert await write(bus, [8, 0xAB]), "the write was not acknowledged"
+        await delay(5_000)
+        await chip.stop(0, 0)
+        await bus.condition("start")        # the controller goes on: it wants to read, and nobody answers
+        for k in range(8):
+            await bus.bit((ADDRESS << 1 | 1) >> (7 - k) & 1)
+        await bus.bit(1)
+        await bus.condition("stop")
+        await delay(20_000)
+        await chip.start(0, 0)
+        await delay(5_000)
+        await write(bus, [])
+        await bus.condition("stop")
+        await delay(10_000)
+        return await chip.host(lambda link: sensor.read(0, 12))
+
+
 @cocotb.test()
 async def high_byte_kept_over_a_stop(dut):
     """A controller writes one byte to register 8 and waits. The host stops the thread and starts it again (`RUN`).
     The byte that waited for its low byte is gone, and that is the stop. But the mark that a byte waits is in the data
-    page, which a start keeps. The next time a START or a STOP comes in place of the answer of a read, here an
-    acknowledge and a STOP in one clock, the program writes a high byte that it no longer has:
-    - thread alone: the registers 0 and 1, which were being read, become 0x00 and 0xFF
-    - line unit: register 2, the next one to be read, becomes 0xAB, the byte of the old write to register 8.
-    Nobody is told, and the host reads the wrong value from then on. A write to our address in between clears the
-    mark, so most traffic hides it.
+    page, which a start keeps, and the program writes a high byte that it no longer has:
+    - thread alone, when a START or a STOP comes in place of the answer of a read (here an acknowledge and a STOP in
+      one clock): the registers 0 and 1, which were being read, become 0x00 and 0xFF
+    - line unit, the same read: register 2, the next one to be read, becomes 0xAB, the byte of the old write
+    - line unit, if the controller went on with a repeated START while the thread stood still: the first START after
+      the start is enough, and register 0 becomes 0xAB.
+    Nobody is told, and the host reads the wrong value from then on.
 
     Cause (program): target.s and target_unit.s set HELD to 0 only after a write to our address, not when they
     begin."""
     wrong = []
     before = bytes(range(0x10, 0x1C))
-    for version in ("thread", "line unit"):
-        after = await held_over_a_stop(dut, version)
+    for version, case, text in (("thread", held_over_a_stop, "a read that ends with a STOP"),
+                                ("line unit", held_over_a_stop, "a read that ends with a STOP"),
+                                ("line unit", held_then_a_start, "a START")):
+        after = await case(dut, version)
         changed = {k: f"0x{after[k]:02X}" for k in range(12) if after[k] != before[k] and k != 8}
         if changed:
-            wrong.append(f"{version}: registers that nobody wrote changed, {changed}")
+            wrong.append(f"{version}, after {text}: registers that nobody wrote changed, {changed}")
     assert not wrong, f"the registers 0 to 11 held {before.hex()}. " + "; ".join(wrong)

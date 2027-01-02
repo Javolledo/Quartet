@@ -500,6 +500,8 @@ async def session(dut, s):
             if kind == "read":
                 return (address, b"", read, ten_bit), kind, "none"
             if kind == "write then read":
+                # Both together have to fit in the list of the driver
+                read = min(read, w.i2c.longest_read(1 + len(data), ten_bit))
                 return (address, bytes([register]) + data, read, ten_bit), kind, bin
             return (address, b"", 0, ten_bit), kind, "none"
 
