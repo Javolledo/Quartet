@@ -473,7 +473,10 @@ class Reference:
             return self.begin(rx, not tx)
         if free >= 10 and not rx:
             self.doubt, self.blamed = False, self.errors    # again only if the chip has counted one more error, or this one would go on for ever
-        if self.count == (18 if self.mode == "passive" else 11):
+        if self.mode == "passive":                      # and the 8 bits that it leaves before its next frame, which begin 7 bits earlier after a flag that we saw
+            if self.count >= 26:
+                self.state, self.count, self.out, self.quiet, self.was_free = "idle", 3, None, self.count - 11, 0
+        elif self.count >= 11:
             self.state, self.count, self.out, self.quiet, self.was_free = "intermission", 2, None, 0, 0
             self._intermission(rx, tx)
 
