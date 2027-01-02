@@ -739,3 +739,36 @@ async def test_negative_order(dut):
             head = [command, 0, 0, 2] + [0] * (command == FAST_READ)
             got = (await bus.transfer(head + [0] * 4))[len(head):]
             assert got == [0x33, 0x32, 0x35, 0x34], got
+
+
+@cocotb.test()
+async def test_restart_old_rxf(dut):
+    """A byte received while stopped leaves LU.RXF set; restart must drop it before line 313 (no-address) and 332 (address)."""
+    from quartet import isa
+    image = bytes(range(0x30, 0x40))
+    board, programs = build(image)
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, programs)
+        bus = Bus(chip, 0, image, period=1000)
+        await delay(500)
+
+        # Case 1 (line 313): old 0x06 in LU.RXD before JEDEC ID (0x9F) corrupts the reply.
+        await chip.stop(0)
+        await bus.transfer([ENABLE])
+        flags = await chip.read(0, isa.sys_address("FLAGS"))
+        assert flags & 0x0200, f"expected LU.RXF set, FLAGS={flags:04x}"
+        await chip.start(0)
+        await delay(500)
+        await bus.identify()
+        assert await chip.read(0, isa.sys_address("ERR2")) == 0
+
+        # Case 2 (line 332): old 0x9F in LU.RXD before READ (0x03) replaces the opcode and refuses the read.
+        await chip.stop(0)
+        await bus.transfer([ID])
+        flags = await chip.read(0, isa.sys_address("FLAGS"))
+        assert flags & 0x0200, f"expected LU.RXF set, FLAGS={flags:04x}"
+        await chip.start(0)
+        await delay(500)
+        await bus.read(0, 4)
+        assert await chip.read(0, isa.sys_address("ERR2")) == 0
+        chip.report.clean()

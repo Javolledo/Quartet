@@ -51,6 +51,7 @@
 .equ EV_RXF, 2
 .equ EV_SIX, 4              ; LU.EV0: six bits of a byte are in, outside the data
 .equ EV_SELECT, 8           ; LU.EV1: the select rose
+        ld    r0, LU.RXD        ; drop any unread word and clear LU.RXF on start
         jmp   restore
 
 ; Program and erase. r4: opcode. r0: WIDE. The line unit cuts the word of the offset after A0, and the words of the data have
