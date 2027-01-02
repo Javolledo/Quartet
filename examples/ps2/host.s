@@ -22,8 +22,8 @@
 
 ; r0 PHASE, r3 RX_HEAD, r4 commands finished, r5 return address; fall and rise use r1
         ld r0, [PHASE]
-        ldi r3, 0
-        ldi r4, 0
+        ld r3, [RX_HEAD]        ; 0 after a load: a thread that is started again goes on where it was
+        ld r4, [SENT]
         hi CLK
         hi DATA
 

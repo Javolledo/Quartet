@@ -31,8 +31,8 @@
 .equ SIZE, 64
 
 ; r3 RX_HEAD, r4 TX_TAIL
-        ldi r3, 0
-        ldi r4, 0
+        ld r3, [RX_HEAD]        ; 0 after a load: a thread that is started again goes on where it was
+        ld r4, [TX_TAIL]
         hi CLK
         hi DATA
 

@@ -9,6 +9,7 @@ import cocotb
 
 from bench import Chip
 from common import Timebase, delay
+from devices.ps2.device import Ps2Host
 from quartet.asm import assemble
 from quartet.board import Board
 
@@ -129,7 +130,7 @@ async def late_give_up(dut):
     await smallest(dut, "keyboard", body)
 
 
-@cocotb.test(skip=not os.getenv("FOUND"))
+@cocotb.test()
 async def run_again(dut):
     """RUN 0 and 1 of the host program, with the bus idle. Nobody has asked for anything, so nothing may go to the keyboard."""
     async def body(chip, data, clk):
@@ -158,3 +159,31 @@ async def run_again(dut):
         text = f"the keyboard has received {keyboard.received}, and receive() gives {after}"
         assert keyboard.received == [(0xF4, True)] and after == [(0x21, True)], text
     await smallest(dut, "host", body)
+
+
+@cocotb.test()
+async def run_again_keyboard(dut):
+    """RUN 0 and 1 of the keyboard program, with the bus idle. Nothing already sent may go again, and the next command stays."""
+    async def body(chip, data, clk):
+        host = Ps2Host(data, clk)
+        host.idle()
+        keyboard = await chip.host(ps2.Ps2Keyboard)
+
+        def call(link, name, *args):
+            keyboard.link = link
+            return getattr(keyboard, name)(*args)
+        first = chip.spawn(host.receive())
+        await chip.host(call, "type", [0x1C])
+        assert (await first).data == 0x1C
+        assert await host.send(0xF4) and (await host.receive()).data == 0xFA
+        assert await chip.host(call, "commands") == [ps2.Code(0xF4, True)]
+        await chip.stop(0)
+        await chip.start(0)
+        assert not await clk.wait_level(0, 5_000_000), "the keyboard sent an old key again"
+        nxt = chip.spawn(host.receive())
+        await chip.host(call, "type", [0x21])
+        assert (await nxt).data == 0x21
+        assert await host.send(0xEE) and (await host.receive()).data == 0xEE
+        got = await chip.host(call, "commands")
+        assert got == [ps2.Code(0xEE, True)], f"commands() gives {got}"
+    await smallest(dut, "keyboard", body)
