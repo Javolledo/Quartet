@@ -136,6 +136,42 @@ def test_unknown_value():
     assert only(text.replace("[3]", "[3] ;@ r0 = 3..900"), "action").status == LATE
 
 
+def test_out_of_a_range():
+    # the length of a step is below its level, and `out` moves it up by one bit
+    text = "ld r6, [0] ;@ r6 = %s\nli r0, 900\nsync r0\n%s\nsync r6\nhi uo4, t\nend: jmp end"
+    for low in (0, 0x8000):
+        assert only(text % ("%d..%d" % (low + 10, low + 16000), "out uo4, msb"), "action").slack == 20 - 4
+    assert only(text % ("10..40000", "out uo4, msb"), "action").status != PROVED       # the level is not known, nor the rest
+    assert only(text % ("40..60", "out uo4"), "action").slack == 20 - 4
+    assert only(text % ("0x3010..0x3800", "out uo4, msb, x4"), "action").slack == 0x100 - 4
+
+
+KEPT = ("li r0, D\ncall s\nsync r0\ncall s\nhi uo4, t\nend: jmp end\n"
+        "s: st r5, [3]\n%sld r5, [3] ;@ r5 = kept\nret")
+
+
+def test_kept_return_address():
+    # the second call stores another address: from there call, st, ldi, ld, ret and the action itself
+    text = KEPT % "ldi r5, 1\n"
+    assert only(text, "action", D=24).slack == 0
+    assert only(text, "action", D=23).status == LATE
+    assert run(text.replace(" ;@ r5 = kept", ""), D=24).broken                 # without the note, any other thread can write there
+    assert run(text.replace("s: st", "s: nop\nst").replace("[3] ;@", "[4] ;@"), D=90).broken      # nobody stored it
+    assert run(KEPT % "ldi r1, 7\nst r1, [3]\n", D=90).broken                  # no address any more
+
+
+def test_one_range_or_another():
+    text = "ld r6, [0] ;@ r6 = %s\nor r6, r6\nbz end\nsync r6\nhi uo4, t\nend: jmp end"
+    assert only(text % "0 or 40..60", "action").slack == 36
+    assert only(text % "0..60", "action").status == LATE
+    assert only(text % "100 or 40", "action").slack == 36
+    assert only(text % "0 or 3 or 40", "action").status == LATE
+    clock = "now r3\nnop ;@ r3 = %s\nadd r3, r3"
+    assert run(clock % "now - 4 or 90").checks == {}
+    with pytest.raises(timing.NoteError, match="not true"):
+        run(clock % "now - 90 or 95")
+
+
 def test_subroutine_and_count():
     text = "li r0, D\nl: sync r0\ncall s\nhi uo4, t\nwaitt r0\njmp l\ns: ldi r1, 5\nw: djnz r1, w\nret"
     assert only(text, "action", D=36).slack == 0                    # call, ldi, 5 djnz, ret: 8, and the action itself
@@ -147,6 +183,14 @@ def test_turns():
     check = only(text % "", "action")
     assert check.status == LATE and "turns" in check.reasons[0]
     assert only(text % " ;@ turns 4", "action").worst == 4 + 8 * 5 - 50
+
+
+def test_turns_of_each_visit():
+    # Each visit to the loop takes 3 turns: 6 in all, and never more than 4 in a row. So the last line is reached, late.
+    text = ("li r0, 30\nldi r2, 2\nagain: sync r0\nl: bdue out\nnop\njmp l ;@ turns 4\nout: djnz r2, again\nhi uo4, t\n"
+            "end: jmp end")
+    assert only(text, "action").status == LATE
+    assert only(text.replace("turns 4", "turns 2"), "action").status == timing.UNREACHED
 
 
 def test_flag_with_a_period():
@@ -246,6 +290,14 @@ def test_targets():
     assert only(text, "action").slack == 100 - 20
 
 
+def test_accepted_up_to_a_limit():
+    # two instructions and the wait itself: 12 clocks after `sync`, for 4. And 3 are free: it is the same turn
+    text = "li r0, 4\nsync r0\nnop\nnop\nwaitt r0 ;@ may be %s late\nend: jmp end"
+    assert only(text % 5, "wait").status == ACCEPTED
+    assert only(text % 4, "wait").status == LATE
+    assert only("li r0, 4\nsync r0\nwaitp uio0, 1\nwaitt r0 ;@ may be 900 late\nend: jmp end", "wait").status == ASSUME
+
+
 def test_accepted_is_repeated():
     text = "li r0, 4\nsync r0\nnop\nnop\nwaitt r0 ;@ may be late\nend: jmp end"
     analysis = run(text)
@@ -264,6 +316,10 @@ def test_accepted_is_repeated():
     "ldi r0, 5 ;@ r0 = 6..9",                       # never true: it would prove anything
     "waitp uio0, 1 ;@ wait 5..7",                   # no turn in it
     "nop ;@ within 9 of nowhere",
+    "mov r5, r4 ;@ r5 = kept",
+    "ld r5, [r1] ;@ r5 = kept",
+    "ld r5, [3] ;@ r4 = kept",
+    "ld r0, [0] ;@ r0 = 3 or 9..5",
     "waite LU.RXF ;@ LU.RXF every 0",
     "waite LU.TXE ;@ LU.RXF every 9",
 ])

@@ -28,7 +28,8 @@ WORD = isa.WORD_MASK
 NOTHING = frozenset()
 
 MANY = 300                          # states of one place before they are joined into one
-PATIENCE = 30                       # times that a joined state may grow before its limits are given up
+PATIENCE = 30, 300                  # times that a joined state may grow before its limits are given up, and once more if that
+                                    # lost the limit of a deadline
 STEPS = 300000                      # instructions followed before the analysis gives up
 
 PROVED, LATE, ASSUME, OPEN, ACCEPTED, UNREACHED = "proved", "late", "assume", "open", "accepted", "unreached"
@@ -157,13 +158,14 @@ class Notes:
     """What the comments of a source say, by address of the instruction."""
 
     def __init__(self, source, program):
-        self.values = {}            # address -> [(register, "i" or "t", low, high)]
+        self.values = {}            # address -> [(register, "i" or "t", [(low, high)])]
         self.waits = {}             # address -> (low, high)
         self.every = {}             # address -> {flag: clocks}
         self.down = {}              # address -> [flag]
         self.within = {}            # address -> [(clocks, name)]
-        self.accepted = set()
+        self.accepted = {}          # address -> clocks that it may be late
         self.targets = {}           # address -> [address]
+        self.kept = {}              # address of a load -> word of the page that still has what this thread stored
         self.turns = {}             # address -> times
         self.said = []              # (line, text) of all of them
         self.program = program
@@ -207,13 +209,19 @@ class Notes:
     def read(self, address, said):
         word = self.program.words[address]
         op = word >> 12
+        match = re.match(r"(r[0-7]) = kept\Z", said)
+        if match:
+            if op != 0xB or word >> 6 & 7 != isa.BASE_PAGE or word >> 9 & 7 != isa.REGISTERS[match.group(1)]:
+                raise NoteError("only for a load of this register from a fixed word of the page")
+            self.kept[address] = word & 0x3F
+            return
         match = re.match(r"(r[0-7]|osr|isr) = (now - )?(.+)\Z", said)
         if match:
-            low, high = self.range(match.group(3))
-            if not match.group(2) and not 0 <= low <= high <= WORD:
+            ranges = [self.range(part) for part in match.group(3).split(" or ")]
+            if not match.group(2) and not all(0 <= low <= high <= WORD for low, high in ranges):
                 raise NoteError("a register has 0 to 65535")
             kind = "t" if match.group(2) else "i"
-            self.values.setdefault(address, []).append((isa.REGISTERS[match.group(1)], kind, low, high))
+            self.values.setdefault(address, []).append((isa.REGISTERS[match.group(1)], kind, ranges))
             return
         match = re.match(r"wait (.+)\Z", said)
         if match:
@@ -245,8 +253,9 @@ class Notes:
                 raise NoteError("`%s` is neither a flag nor a label" % name)
             self.within.setdefault(address, []).append((self.value(match.group(1)), name))
             return
-        if said == "may be late":
-            self.accepted.add(address)
+        match = re.match(r"may be (?:(.+) )?late\Z", said)
+        if match:
+            self.accepted[address] = self.value(match.group(1)) if match.group(1) else NEVER
             return
         match = re.match(r"to (.+)\Z", said)
         if match:
@@ -287,14 +296,15 @@ class State:
             yet: below 0 while there can be none (`every`)
     marks   for each label that matters: clocks since then, at most
     turns   for each jump with a limit: times that it was taken in a row
+    kept    for each word with a note `kept`: the address of this program that was stored there last, or None
     tie     (register, n): this time stamp is as old as the deadline plus n, because `at` took it. Or None
     """
     __slots__ = ("pc", "r", "z", "n", "about", "low", "high", "rem", "why", "pending", "looks", "marks", "turns",
-                 "tie", "parent", "input", "alive")
+                 "kept", "tie", "parent", "input", "alive")
 
     def copy(self):
         new = State()
-        for name in State.__slots__[:14]:
+        for name in State.__slots__[:15]:
             setattr(new, name, getattr(self, name))
         new.parent, new.input, new.alive = self, None, True
         return new
@@ -357,7 +367,7 @@ class State:
 
     def key(self):
         kinds = tuple(v[:2] if v[0] in "cf" else v[0] for v in self.r)
-        return self.pc, kinds, self.z, self.n, self.about, self.pending, self.turns
+        return self.pc, kinds, self.z, self.n, self.about, self.pending, self.turns, self.kept
 
     def inside(self, other):
         if self.high > other.high or self.low < other.low:
@@ -462,21 +472,52 @@ class Analysis:
         # An age over this is as good as no age: it breaks every `within`.
         self.horizon = [WORD if flag.endswith(".EV0") and self.reads_capture(flag) else
                         2 * max([0] + [n for _, n, name in self.requirements() if name == flag]) for flag in self.flags]
+        self.slots = sorted(set(self.notes.kept.values()))
         self.jumps = sorted(self.notes.turns)
-        self.checks = {}
-        self.make_checks()
+        self.rows = [self.row(jump) for jump in self.jumps]
         self.needed = self.liveness()
-        self.states = {}
-        self.broken = None
         self.steps = 0
+        self.attempt(PATIENCE[0])
+        if not self.broken and any(self.gave_up(check) for check in self.checks.values()):
+            before = self.checks, self.states
+            self.attempt(PATIENCE[1])
+            if self.broken:
+                self.checks, self.states, self.broken = *before, None
+        self.judge(examples)
+
+    def attempt(self, patience):
+        self.patience, self.checks, self.states, self.broken = patience, {}, {}, None
+        self.make_checks()
+        end = self.steps + STEPS
         try:
-            self.explore()
+            self.explore(end)
         except Broken as problem:
             self.broken = str(problem)
-        self.judge(examples)
+
+    def gave_up(self, check):
+        """Nothing limits it, because a joined state lost its limits in a loop."""
+        return check.worst is not None and check.worst >= NEVER > self.notes.accepted.get(check.pc, 0) and any(
+            kind == "loop" for kind, _ in check.state.why)
 
     def requirements(self):
         return [(pc, clocks, name) for pc, items in sorted(self.notes.within.items()) for clocks, name in items]
+
+    def row(self, jump):
+        """(target of the jump, addresses from which it can come again without a new start there). The count of `turns` is
+        for one visit to the loop: it starts again when the thread comes to the target in another way, or leaves."""
+        word = self.words[jump]
+        target = jump + (word & 0xFF) - (word & 0x100)
+        before = {}
+        for pc, other in enumerate(self.words):
+            for place in self.uses(pc, other)[2]:
+                before.setdefault(place, []).append(pc)
+        inside, work = {jump}, [jump]
+        while work:
+            place = work.pop()
+            new = [] if place == target else [pc for pc in before.get(place, ()) if pc not in inside]
+            inside.update(new)
+            work += new
+        return target, inside
 
     def reads_capture(self, flag):
         code = isa.BASE_SHORT << 6 | isa.SHORT_SPACES[flag.split(".")[0]][0] << 4 | isa.LU_CAP
@@ -498,8 +539,8 @@ class Analysis:
 
     # -- what matters later ----------------------------------------------
     def uses(self, pc, word):
-        """(registers that can change a time, registers that it writes, next addresses), one bit for each register and
-        FLAGS for z and n. What only an address or a data word depends on is not there."""
+        """(registers that can change a time, registers that it writes, next addresses), one bit for each register,
+        FLAGS for z and n, and one for each word with a note `kept`. What only an address or a data word depends on is not there."""
         op, d, s = word >> 12, 1 << (word >> 9 & 7), 1 << (word >> 6 & 7)
         near = pc + (word & 0xFF) - (word & 0x100)
         uses, writes, after = 0, 0, [pc + 1]
@@ -526,7 +567,10 @@ class Analysis:
         elif op == 0xA:
             uses = d
         elif op == 0xB:
-            writes = d
+            uses, writes = self.slot_bit(self.notes.kept.get(pc)), d
+        elif op == 0xC and s == 1 << isa.BASE_PAGE:
+            writes = self.slot_bit(word & 0x3F)
+            uses = d if writes else 0
         elif op == 0xD:
             uses, writes = d, FLAGS
         elif op == 0xE:
@@ -534,6 +578,9 @@ class Analysis:
         elif op == 0xF:
             writes = FLAGS | (0x80 if word & 0x800 else 0)
         return uses, writes, after
+
+    def slot_bit(self, index):
+        return 2 * FLAGS << self.slots.index(index) if index in self.slots else 0
 
     def liveness(self):
         """For each address, what a later jump or deadline can depend on. The rest is forgotten, which only makes a
@@ -565,6 +612,7 @@ class Analysis:
             state.tie = None
         if not needed & FLAGS:
             state.z = state.n = state.about = None
+        state.kept = tuple(at if needed & 2 * FLAGS << i else None for i, at in enumerate(state.kept))
         if self.flags:
             state.looks = tuple((age if age <= most else NEVER, since) for (age, since), most in zip(state.looks, self.horizon))
 
@@ -579,9 +627,10 @@ class Analysis:
         state.looks = ((NEVER, NEVER),) * len(self.flags)
         state.marks = (NEVER,) * len(self.labels)
         state.turns = (0,) * len(self.jumps)
+        state.kept = (None,) * len(self.slots)
         return state
 
-    def explore(self):
+    def explore(self, end):
         self.work = deque()
         self.add(self.first())
         while self.work:
@@ -589,7 +638,7 @@ class Analysis:
             if not state.alive:
                 continue
             self.steps += 1
-            if self.steps > STEPS:
+            if self.steps > end:
                 raise Broken("the program has too many different states")
             for new in self.step(state, self.record):
                 self.add(new)
@@ -605,7 +654,7 @@ class Analysis:
         if grown or len(known) >= MANY:
             for other in known:
                 other.alive = False
-                state = other.joined(state, grown > PATIENCE)
+                state = other.joined(state, grown > self.patience)
             known.clear()
             place[1] += 1
         known.append(state)
@@ -640,9 +689,16 @@ class Analysis:
                                   for name, (age, since) in zip(self.flags, new.looks))
             if pc in self.label_at:
                 new.marks = tuple(0 if i in self.label_at[pc] else age for i, age in enumerate(new.marks))
-            for register, kind, low, high in self.notes.values.get(pc, ()):
-                self.assume(new, register, kind, low, high, pick)
-            result.append(new.next(target))
+            news = [new]
+            for register, kind, ranges in self.notes.values.get(pc, ()):
+                news = [one for new in news for one in self.assume(new, register, kind, ranges, pick)]
+            if self.jumps:
+                turns = tuple(0 if target == start and pc != jump or target not in inside else count
+                                  for count, jump, (start, inside) in zip(new.turns, self.jumps, self.rows))
+            for new in news:
+                if self.jumps:
+                    new.turns = turns
+                result.append(new.next(target))
 
         if op == 4 or op == 5:
             self.jump(state, word, done, pick)
@@ -656,24 +712,35 @@ class Analysis:
             done(new, pc + 1 if target is None else target)
         return result
 
-    def assume(self, new, register, kind, low, high, pick):
+    def assume(self, new, register, kind, ranges, pick):
+        """The states with what a note says: one for each of its ranges that can be true."""
         value = new.r[register]
         loaded = pick and new.input and new.input[1] == "load" and register == self.words[new.pc] >> 9 & 7
         if loaded and value[0] == "i":
             pass                                # `load` took any number: it is chosen again here
         elif kind == value[0]:
-            low, high = max(low, value[1]), min(high, value[2])
+            ranges = [(max(low, value[1]), min(high, value[2])) for low, high in ranges]
         elif value[0] != "i" or value[1] == value[2] and not pick:
-            low, high = 1, 0
-        if low > high:
+            ranges = []
+        ranges = [(low, high) for low, high in ranges if low <= high]
+        if not ranges:
             if pick:
                 raise NoteError("no")
             raise NoteError("line %d: what `;@` says of r%d is not true" % (self.program.lines[new.pc], register))
         if pick:
+            low, high = ranges[pick(0, len(ranges) - 1, 1) if len(ranges) > 1 else 0]
             low = high = pick(low, min(high, WORD), 1)
             if loaded:
                 new.input = new.input[:3] + ((low,) if kind == "i" else (-low,))
-        new.set(register, (kind, low, high, NOTHING))
+            ranges = [(low, high)]
+        news = [new]
+        for _ in ranges[1:]:
+            other = new.copy()
+            other.parent, other.input = new.parent, new.input
+            news.append(other)
+        for one, (low, high) in zip(news, ranges):
+            one.set(register, (kind, low, high, NOTHING))
+        return news
 
     def outside(self, new, kind, low, high, why, pick, hold=0):
         """A number that comes from outside."""
@@ -741,10 +808,18 @@ class Analysis:
                 x = old[1]
                 new.set(register, number((x << count | bits) & WORD if word & 0x80 else
                                          x >> count | bits << 16 - count, why=old[3]))
+            elif op == 6 and (not word & 0x80 or old[1] >> 16 - count == old[2] >> 16 - count):
+                # the bits that leave are the same in the whole range, or they are the lowest ones
+                low, high = (x << count & WORD if word & 0x80 else x >> count for x in old[1:3])
+                new.set(register, number(low, high, old[3]))
             else:
                 new.set(register, anything(*(old[3] if op == 6 else [("in", pc)])))
         elif op == 0xB:
-            new.set(d, self.load(new, word, pick))
+            at = new.kept[self.slots.index(self.notes.kept[pc])] if pc in self.notes.kept else None
+            new.set(d, self.load(new, word, pick) if at is None else ("c", at, at, NOTHING))
+        elif op == 0xC and s == isa.BASE_PAGE and imm & 0x3F in self.slots:
+            at = r[d][1] if r[d][0] == "c" else None
+            new.kept = tuple(at if index == imm & 0x3F else old for index, old in zip(self.slots, new.kept))
         elif op == 0xD:
             a = plain(r[d])
             if word & 0x100:
@@ -1039,7 +1114,8 @@ class Analysis:
                 check.status = OPEN
             elif check.worst <= check.limit:
                 check.status = PROVED
-            elif check.pc in self.notes.accepted:
+            elif check.worst <= plus(check.limit, self.notes.accepted.get(check.pc, 0)) and (
+                    check.kind != "lost" or self.notes.accepted[check.pc] >= NEVER):
                 check.status = ACCEPTED
             else:
                 check.reasons = self.explain(check)
