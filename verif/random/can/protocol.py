@@ -229,7 +229,7 @@ class Monitor:
         """One bit. besides: references that do not take it."""
         for ref in self.refs:
             if ref.state == "unsure" and not self.rig.chip.hardware:
-                self.rig.chip.transport.limit = 4
+                self.near()
                 if ref.was_free >= 9:
                     ref.tec, ref.rec, ref.errors = (self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS))
                 if ref.pending is not None and len(self.refs) > 1 and not self.rig.peek(can.REQUEST):
@@ -252,7 +252,7 @@ class Monitor:
                 elif len(new.tolerated) < len(good[twin].tolerated):
                     good[twin] = new
         if ns() > float(os.getenv("BITS", "inf")):              # every bit from that time on, to find a cause. Only on the model
-            self.rig.chip.transport.limit = 4
+            self.near()
             chip = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS)]
             print(f"{ns():.0f} sees {seen} drives {tx} {chip}: " + " | ".join(
                 f"{r.place()} {r.count} {r.tec},{r.rec},{r.errors} {'S' if r.sender else 'R'} next {r.out}{' ' + w if w else ''}" for r, w in found[:10]), flush=True)
@@ -265,20 +265,19 @@ class Monitor:
         # of the time until something changes, so it has to take small steps before somebody looks at its memory.
         if self.ref.state == "frame" and not self.rig.chip.hardware:
             if self.ref.at == 10:
-                self.rig.chip.transport.limit = 4
+                self.near()
             elif self.ref.at == 20:
                 self.counted(*self.has())
                 self.ring()
             elif self.ref.at > 20:
                 self.rig.chip.transport.limit = 512
         if len(self.refs) > 1 and self.ref.state == "idle" and not self.rig.chip.hardware:
-            self.rig.chip.transport.limit = 4
+            self.near()
             if self.ref.quiet > 12:
                 self.ring()
         # After a flag the counters are ready before its delimiter ends. That tells the references apart when one flag follows the other.
         if len(self.refs) > 1 and not self.rig.chip.hardware and self.ref.state in ("flag", "passive_flag", "after", "delimiter"):
-            self.rig.chip.transport.limit = 4
-            if self.ref.state == "delimiter" and self.ref.count == 6:
+            if self.near() and self.ref.state == "delimiter" and self.ref.count == 6:
                 now = self.has()
                 self.refs = [r for r in self.refs if r.state != "delimiter" or r.counters() == now] or self.refs
                 if all(r.state == "delimiter" for r in self.refs):
@@ -286,14 +285,23 @@ class Monitor:
         # A passive flag can go on through the frames of others. What the chip counts meanwhile tells where it really is.
         flags = "passive_flag", "after", "delimiter"
         if any(r.state in flags and r.age > 6 for r in self.refs) and (len(self.refs) > 1 or self.bits % 8 == 0) and not self.rig.chip.hardware:
-            if self.rig.chip.transport.limit == 4:
+            if self.near():
                 now = self.has()
                 good = [r for r in self.refs if r.state not in flags or r.age <= 6 or r.counters() == now]
                 if not good:
                     self.counted(*now)
                 self.refs = good
-            self.rig.chip.transport.limit = 4
+            self.near()
         self.tell()
+
+    slowed = None
+
+    def near(self):
+        """The model runs up to 512 clocks ahead of the bus. This keeps it close. Gives True when what it shows is already of this bit."""
+        transport = self.rig.chip.transport
+        if transport.limit != 4:
+            transport.limit, self.slowed = 4, self.bits
+        return self.bits - (self.slowed or 0) > 512 / self.rig.chip_bit * self.rig.chip.period / 1000 + 1
 
     def has(self):
         """TEC, REC and errors of the chip. Over 127 REC says nothing, and the program may take it to 128 later."""
@@ -355,8 +363,8 @@ class Monitor:
             first, second = (vars(r) for r in self.refs[:2])
             self.rig.s.note("the first two differ in " + " ".join(f"{k}:{first[k]}/{second[k]}" for k in first if k not in ("events", "parser") and first[k] != second[k]))
         if not self.rig.chip.hardware:
-            words = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS, can.GROUPS)]
-            self.rig.s.note(f"the chip has TEC, REC, errors, groups {words}")
+            words = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS, can.GROUPS, can.REQUEST)]
+            self.rig.s.note(f"the chip has TEC, REC, errors, groups, request {words}")
         if self.ref.parser:
             self.rig.s.note("the last frame without its stuff bits: " + "".join(map(str, self.ref.parser.raw)))
         tail = " ".join(f"{p[0][:5]}{p[1]}:{rx}{tx}" for p, rx, tx in self.trace[-24:])
@@ -660,7 +668,7 @@ class Rig:
             while self.sent == before and not self.off:
                 await delay(5 * self.bit)
                 quiet = quiet + 5 if self.ref.state == "idle" and self.bus.read() else 0
-                if quiet > 40:
+                if quiet > 40 and all(ref.pending is not None for ref in self.monitor.refs):     # None: sent, and not told yet because there are several references
                     self.monitor.fail("a frame waits and the bus is free, but it does not start")
                 patience -= 5
                 if patience < 0:

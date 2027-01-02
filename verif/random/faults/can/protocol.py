@@ -133,6 +133,20 @@ async def error_in_the_delimiter_when_alone(dut, bit, rate):
         assert (status.transmit_errors, status.errors) == (138, 2), status
 
 
+@cocotb.test()
+@cocotb.parametrize(rate=(500_000, 666_667, 800_000, 1_000_000), equal=(3, 4, 5), changes=(0, 1, 2, 3, 4, 5))
+async def passive_flag_after_changes(dut, rate, equal, changes):
+    """An error passive receiver finds a wrong CRC. In its flag the bus changes some times, then has a few equal recessive bits, and then 6 dominant
+    ones. The flag ends with 6 equal bits (3.2.3.1), so those 6 are its end: REC 1 more, and no bit after the flag is dominant."""
+    async with Rig(dut, rate) as rig:
+        await rig.counters(130, 0)
+        await rig.play(device.encode(FRAME)[0] + [1] * 30)           # a good frame, after which the program looks at the counters
+        frame = list(device.encode(FRAME, "CRC")[0])[:-7]            # up to the acknowledge delimiter
+        await rig.play(frame + [1, 0, 0] + [1, 0] * changes + [1] * equal + [0] * 6 + [1] * 30)
+        status = await rig.host("status")
+        assert (status.receive_errors, status.errors) == (1, 1), status
+
+
 def tx(rig):
     """What the chip sends on the shared wire."""
     return int(not int(rig.wire.used.value) >> 4)
