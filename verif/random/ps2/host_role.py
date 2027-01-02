@@ -228,7 +228,11 @@ class HostRole:
                 break
         self.allowed |= {"PS2-PARITY", "PS2-STOP", "PS2-GAP", "PS2-CLK-HI", "PS2-REPLY"}
         self.may_stall()
-        if keyboard.queue and s.chance(0.7):
+        if keyboard.queue and (keys == "bad one" and silent):
+            # With no reply, a bad-parity key arriving after send() looks like a bad reply (H2, H12)
+            while any(f.parity for f in keyboard.queue):
+                await delay(200_000)
+        elif keyboard.queue and s.chance(0.7):
             await delay(s.rng.uniform(0, 2_000_000))
         plans = list(keyboard.takes)
         count, mark = len(keyboard.received), len(keyboard.events)
@@ -306,6 +310,12 @@ class HostRole:
         await delay(600_000)                                    # the host stops the frame if it has seen the pulse, and else it goes on
         if name == "CLK" and inside and len(keyboard.overridden) > overridden:
             keyboard.events.insert(events, LOST)
+        if name == "DATA" and inside:
+            await self.drain()
+            self.got += [tuple(code) for code in await self.call("receive")]
+            # A pulse on DATA at the sample edge flips a bit (violating P4); parity or stop reports it (H2, H3)
+            if events < len(self.got) and events < len(keyboard.events) and not self.got[events][1] and self.got[events][0] is not None:
+                keyboard.events[events] = (keyboard.events[events][0], False, keyboard.events[events][2])
         await self.settle()
         keyboard.overridden.clear()
 
