@@ -11,7 +11,6 @@ Linux, which does not come back by itself: run.py gives it back at the end. No r
 Runs in CPython 3.11."""
 import contextlib
 import os
-import re
 import subprocess
 import sys
 import time
@@ -20,8 +19,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acorn"))
 
 import acorn  # noqa: E402 - the path above
-from quartet import isa  # noqa: E402 - sw/ on the path, as for acorn
-from quartet.link import read_frame, to_words  # noqa: E402
 
 IDCODE = 0x0362D093                             # XC7A35T, without the version nibble
 TCK_KHZ = 1000                                  # top.sv follows up to 1.25 MHz at 25 MHz
@@ -36,31 +33,10 @@ STAT_DONE = 14                                  # bit of the STAT register, UG47
 
 
 class Card(acorn.Card):
-    def __init__(self, scan, scans=None):
-        """scans: several scans in a row with no more delay than needed, [(ir, data, bits)] -> [int]."""
-        super().__init__(scan)
-        self.asked = False                          # whether we know that the design is ours
-        self.scans = scans or (lambda items: [scan(*item) for item in items])
-        self.pins = Pins(self)
-
     def status(self):
         status = super().status()
         status.update({name: status[old] for old, name in STATUS.items()})
-        self.asked = True
         return status
-
-    def _ask(self):
-        """Before anything is written: somebody else may have loaded a design since the last test. status() fails then."""
-        if not self.asked:
-            self.status()
-
-    def transfer(self, data):
-        self._ask()
-        return super().transfer(data)
-
-    def _change(self, at, width, value):
-        self._ask()
-        return super()._change(at, width, value)
 
     def connect_phy(self):
         self.wire(WIRES["MDC"], "uio0")
@@ -77,24 +53,6 @@ class Card(acorn.Card):
         """A pulse on RESET_N, of 20 us at least. The PHY answers 3 us after it."""
         self.phy_hold(True)
         self.phy_hold(False)
-
-
-class Pins(acorn.Pins):
-    def timed_drive(self, name, level):
-        """For the self-test: (time before, time after) a change of a ui pin, with one command to OpenOCD.
-
-        Between the two readings of TIMEL there are four scans and nothing else: USB is slow, and CAP comes round after
-        65,536 clocks. The first time is never after the edge and the second one never before it."""
-        frames = [read_frame(0, isa.sys_address(word), count) for word, count in (("TIMEH", 1), ("TIMEL", 2))]
-        high, both = ((acorn.USER1, acorn.spi_to_scan(frame), 8 * len(frame)) for frame in frames)
-        edge = (acorn.USER2, self.card._change(acorn.C_LEVEL + self._external(name), 1, level), acorn.REG_W)
-        answers = self.card.scans([high, both, edge, both])
-        (first,), (low, high), (low2, high2) = (
-            to_words(acorn.scan_to_spi(answers[i], len(frame)))[2:] for i, frame in ((0, frames[0]), (1, frames[1]), (3, frames[1])))
-        # TIMEH is read right after TIMEL. If it has changed since `first`, TIMEL says when: a small one is from after the change,
-        # a large one from before it. Never the moment of the change itself: a CAP stuck at 0 would then look right too often.
-        # If TIMEH changes inside the second reading, that time is 65,536 too late: the edge does not count
-        return (high - (high != first and low >= 0x8000) & 0xFFFF) << 16 | low, high2 << 16 | low2
 
 
 class Ocd(acorn.OpenOcd):
@@ -138,23 +96,6 @@ class Ocd(acorn.OpenOcd):
         answer = self.command("irscan xc7.tap 0x%x" % ir)
         if answer:
             raise RuntimeError("irscan 0x%x: %s" % (ir, answer))
-
-    def scans(self, items):
-        """As scan() for each (ir, data, bits), in one command. OpenOCD does not read back the capture of the IR meanwhile: that
-        would be one more trip over USB each time."""
-        script, now = ["set quartet {}", "verify_ircapture disable"], self.ir
-        for ir, data, bits in items:
-            if ir != now:
-                script.append("irscan xc7.tap 0x%x" % ir)
-                now = ir
-            script.append("lappend quartet [drscan xc7.tap %d 0x%x]" % (bits, data))
-        script += ["verify_ircapture enable", "set quartet"]
-        self.ir = None                              # unknown if this is cut off
-        answers = self.command("; ".join(script)).split()
-        if len(answers) != len(items) or not all(re.fullmatch(r"[0-9a-fA-F]+", answer) for answer in answers):
-            raise RuntimeError("%d scans: %s" % (len(items), " ".join(answers)))
-        self.ir = now
-        return [int(answer, 16) for answer in answers]
 
     def close(self):
         with contextlib.suppress(OSError, RuntimeError):
