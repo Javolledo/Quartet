@@ -57,7 +57,7 @@ What it does not say:
 
 ## external_clock
 
-Not run yet. [These programs](../../examples/external_clock/README.md) read a clock of up to 25 MHz from outside, and their limits leave 0.3 ns for the flip-flop and for the
+Run on the layout `k1` (below): every test passes in both corners. [These programs](../../examples/external_clock/README.md) read a clock of up to 25 MHz from outside, and their limits leave 0.3 ns for the flip-flop and for the
 difference between two inputs inside the tile. Only the netlist with delays can say if that is enough. In both corners:
 
 ```sh
@@ -95,6 +95,25 @@ At the ports, ns:
 | fast | 0.78 to 1.09 | 86.6, 50.5 | 28.4, 34.7 |
 
 The README of each SPI example allows 15.5 ns for the output pad and 6.5 for the input ([computed](../../docs/layout.md#outside-the-tile)): 27 with set-up, so both fit in the slow corner, the target with only 0.1 ns to spare (its figures are from `test_limits` with 70 ns to release). No open-drain pin had level and enable at 1 together.
+
+## Added examples on the layout `k1`
+
+The delays of `i5` under the final names, `src/` of 4efbc5f. Slow and fast corner: **no setup, hold, recovery or width violation** in 67 simulations, 73 of 73 tests pass. 7 long simulations were cut by a stop of the computer and are still to be run.
+
+| example | tests passed, slow and fast | outside clock edge to the ports, longest ns, slow and fast | its README says |
+|---|---|---|---|
+| `external_clock` | 14/14, 14/14 | | |
+| `usb`, `usb_full` | 1/1, 1/1 each | | |
+| `mdio` | 3/3, 2/2 (`test_both` cut) | 73.0, 71.7 | 66 |
+| `xy2_100` | 3/3, 3/3 | 84.6, 83.8 | 83 |
+| `cjtag` | 2/2, 2/2 | 51.2, 50.5 | 50 |
+| `sdcard_sd` | 4/4, 4/4 | 39.9, 38.6 | 50 |
+| `ir_rc5`, chip at 3.6 MHz | 4/4, 4/4 (the frame at 60 MHz cut) | | |
+| `dcf77`, chip at 60 kHz | 2/2, 2/2 | | |
+| `em4305` | 2/2, 2/2 | | |
+| `uart_family` | 1/1, 1/1 (`sbus_in`, `slow_fabric` cut) | | |
+
+Only the tests that `cases.py` lists for each example.
 
 ## What this does not prove
 
