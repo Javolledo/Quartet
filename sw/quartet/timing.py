@@ -162,7 +162,7 @@ class Notes:
         self.every = {}             # address -> {flag: clocks}
         self.down = {}              # address -> [flag]
         self.within = {}            # address -> [(clocks, name)]
-        self.accepted = set()
+        self.accepted = {}          # address -> clocks that it may be late
         self.targets = {}           # address -> [address]
         self.turns = {}             # address -> times
         self.said = []              # (line, text) of all of them
@@ -245,8 +245,9 @@ class Notes:
                 raise NoteError("`%s` is neither a flag nor a label" % name)
             self.within.setdefault(address, []).append((self.value(match.group(1)), name))
             return
-        if said == "may be late":
-            self.accepted.add(address)
+        match = re.match(r"may be (?:(.+) )?late\Z", said)
+        if match:
+            self.accepted[address] = self.value(match.group(1)) if match.group(1) else NEVER
             return
         match = re.match(r"to (.+)\Z", said)
         if match:
@@ -762,6 +763,10 @@ class Analysis:
                 x = old[1]
                 new.set(register, number((x << count | bits) & WORD if word & 0x80 else
                                          x >> count | bits << 16 - count, why=old[3]))
+            elif op == 6 and (not word & 0x80 or old[1] >> 16 - count == old[2] >> 16 - count):
+                # the bits that leave are the same in the whole range, or they are the lowest ones
+                low, high = (x << count & WORD if word & 0x80 else x >> count for x in old[1:3])
+                new.set(register, number(low, high, old[3]))
             else:
                 new.set(register, anything(*(old[3] if op == 6 else [("in", pc)])))
         elif op == 0xB:
@@ -1060,7 +1065,8 @@ class Analysis:
                 check.status = OPEN
             elif check.worst <= check.limit:
                 check.status = PROVED
-            elif check.pc in self.notes.accepted:
+            elif check.worst <= plus(check.limit, self.notes.accepted.get(check.pc, 0)) and (
+                    check.kind != "lost" or self.notes.accepted[check.pc] >= NEVER):
                 check.status = ACCEPTED
             else:
                 check.reasons = self.explain(check)

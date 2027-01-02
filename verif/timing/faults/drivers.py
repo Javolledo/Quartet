@@ -63,6 +63,8 @@ CASES = [
     ("SLE4442 at 900 kHz", SLE, lambda: reader(900_000)),
     ("SLE4442 at 900 Hz", SLE, lambda: reader(900)),
     ("pulse_out: bits of 20 + 56 clocks, the limit of the driver", PULSE, lambda: sender(SHORT, LONG, "0110" * 40, gap=300)),
+    ("pulse_out: 58 + 20 and 20 + 56 clocks, also over that limit", PULSE,
+     lambda: sender([(1, 58), (0, 20)], SHORT, "0110" * 40, gap=300)),
     ("pulse_out: a step of 1 us next to one of 100 ms", PULSE,
      lambda: sender([(1, 60), (0, 6_000_000)], [(1, 120), (0, 6_000_000)], "01", gap=300)),
     ("pulse_out: a head with steps of 16 clocks", PULSE, lambda: sender(SHORT, LONG, "0110", head=[(1, 16), (0, 16)] * 3, gap=300)),

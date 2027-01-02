@@ -26,7 +26,7 @@ Assumptions go next to the instruction, and the report repeats them:
 | `;@ to a, b` | Where this `jr` or `ret` can go |
 | `;@ LU.TXE every 39` | From one time that the flag rises to the next there are 39 clocks or more |
 | `;@ LU.TXE is 0` | The flag is 0 here |
-| `;@ may be late` | Known and wanted |
+| `;@ may be 20 late` | Known and wanted, up to 20 clocks. `;@ may be late`: any time |
 
 `;@ within 38 of LU.TXE` is not an assumption: it is checked. The deadlines of the example programs are in
 [`verif/timing/examples.txt`](../verif/timing/examples.txt), and the tests of the tool in [`verif/timing`](../verif/timing).

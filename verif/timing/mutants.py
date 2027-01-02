@@ -46,6 +46,8 @@ MUTANTS = {
     "every: one clock too long": ("-every.get(self.flags[index], 1))", "-every.get(self.flags[index], 1) - 1)"),
     "turns: one less": ("if count > self.notes.turns[pc]:", "if count >= self.notes.turns[pc]:"),
     "turns: the count never starts again": ("0 if target == start and pc != jump or target not in inside else count", "count"),
+    "out: a range keeps its size": ("low, high = (x << count & WORD if word", "low, high = (x << 2 * count & WORD if word"),
+    "late by more than the source allows": ("self.notes.accepted.get(check.pc, 0)) and", "NEVER * (check.pc in self.notes.accepted)) and"),
     "a wait with `to` ends one turn early": ("new.high = max(state.high, last)\n",
                                              "new.high = max(state.high, last) - TURN\n"),
     "the tie ignores a sum": ("new.tie = d, state.tie[1] + (r[s][1] if fn else -r[s][1])", "new.tie = d, state.tie[1]"),

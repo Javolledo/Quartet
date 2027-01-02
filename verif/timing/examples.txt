@@ -1,6 +1,7 @@
 # What the examples need to be proved, kept here because those sources belong to others.
 #   = file [NAME=pin ...]
 #   code | note         the note goes behind each line with this code. `code #2`: only behind the second one
+#   + a=1 b=2   after the notes: one more case. They use its numbers as {a} and {b}, and a deadline has to hold in every case
 # The numbers are what the Python driver of the example writes at 60 MHz, from its slowest rate to its fastest.
 
 = can/can.s
@@ -56,14 +57,27 @@ ld r1, [SAMPLE] | r1 = 480
 ld r1, [REST] | r1 = 1020
 
 = spi_tap/trigger.s
-ld r3, PAIR.7 | r3 = 38..32765
+# The clock of the controller is the other device: 14 clocks or more for a bit, the 4.2 MHz of the README.
+# A trigger in the first byte of a read is known only after its last bit, which is 42 clocks old at most when the time of the
+# bit is loaded (4 to find it, 6 that the work of the bit before takes more than 14, 8 instructions). That time is older by
+# the bits between them. So the delay has to be those bits + 90, as the driver says, and its word is 2 less.
+# Cases: not in the first byte, with any delay. In it, with no bit between them. And with 30,000 clocks between them
+ld r3, PAIR.7 | r3 = {delay}..32765
 ld r3, PAIR.8 | r3 = 12..32767
+ld r3, PAIR.6 | r3 = 0..{first}
+ld r1, [r3] | r1 = now - 0..{age}
 jr r6 | to later..later+7
+waite LU.EV0 | LU.EV0 every 14
+# the two edges are proved. This only moves the deadline on
+waitt r3 #1 | may be 3 late
++ delay=38 first=32767 age=42
++ delay=88 first=65535 age=42
++ delay=30088 first=65535 age=30042
 
 = usb/usb.s
 ld r7, [T_TURN] | r7 = 150
-# "only the wait counts": the answer may go later than this. How much later is not checked here
-waitt r7 | may be late
+# "only the wait counts": the answer may go later than this, up to 300 clocks after the `sync`, which are 7.5 bits
+waitt r7 | may be 147 late
 jr r1 | to set_address, set_config, clear_halt, set_halt, set_idle, set_protocol
 
 = usb_full/answer.s
@@ -95,3 +109,115 @@ waitt r0 #1 | may be late
 = standby/uart_tx_v2.s
 ld r3, [r2+NEXT] | r3 = now - -5720..100
 waitt r0 #1 | may be late
+
+# ---- clocked_family
+
+= clocked_family/sle_reader.s
+# half a period of CLK, round(30e6 / hz): 916 Hz to 845 kHz. The card goes to 50 kHz, which is 600 clocks
+ld r3, [HALF] | r3 = 36..32767
+
+# ---- coded_family. Every time is a constant of the driver, in us, at 60 MHz
+
+= coded_family/pjdl_in.s
+# modes 1, 2 and 4: a data bit of 44, 40 or 26 us, a pad of 110, 92 or 65
+ld r6, [PADMAX] | r6 = 5220..8760
+ld r6, [HALF] | r6 = 780..1320
+ld r6, [BIT] | r6 = 1560..2640
+ld r6, [QUIET] | r6 = 12000
+ld r6, [GAP] | r6 = 17160..29040
+
+= coded_family/sdq_battery.s
+ld r0, [SAMPLE] | r0 = 1800
+ld r0, [HOLD] | r0 = 3300
+ld r0, [LONG] | r0 = 9000
+ld r0, [PDH] | r0 = 1800
+ld r0, [PDL] | r0 = 7200
+
+= coded_family/swim.s
+# a bit of 2.75 us, low for 2 or 0.2
+ld r6, [LOW0] | r6 = 120
+ld r6, [LOW1] | r6 = 12
+ld r0, [REST0] | r0 = 45
+ld r0, [REST1] | r0 = 153
+ld r0, [SAMPLE] | r0 = 60
+ld r0, [LEAD] | r0 = 132
+ld r0, [PATIENCE] | r0 = 24000
+ld r0, [ACT] | r0 = 2400
+ld r6, [HALF_MS] | r6 = 30000
+ld r0, [RESETLOW] | r0 = 960
+
+= coded_family/vpw_out.s
+ld r0, [IFS] | r0 = 18000
+ld r0, [SOF] | r0 = 12000
+ld r0, [MARGIN] | r0 = 960
+ld r0, [PASSIVE] | r0 = 2880
+ld r0, [PASSIVE+1] | r0 = 6720
+ld r0, [ACTIVE] | r0 = 7680
+ld r0, [ACTIVE+1] | r0 = 3840
+
+# ---- pulse_family. A `waitt` behind a wait that has given up finds its time just passed. It only moves the deadline on, from
+# where it was and not from now, so nothing adds up. The number is the time of the code between them
+
+= pulse_family/am230x_wake.s
+ld r0, [HALF] | r0 = 22500
+waitt r0 | may be 20 late
+
+= pulse_family/cec_in.s
+ld r6, [SHORTEST] | r6 = 25875
+ld r6, [WIDTH] | r6 = 32400
+ld r6, [SAMPLE] | r6 = 31500
+ld r6, [LIMIT] | r6 = 26250
+ld r6, [TO_NEXT] | r6 = 15600
+ld r6, [NEXT_WIDTH] | r6 = 30000
+waitt r6 #1 | may be 20 late
+waitt r6 #2 | may be 20 late
+waitt r6 #3 | may be 20 late
+waitt r6 #9 | may be 20 late
+
+= pulse_family/cec_out.s
+ld r0, [UNIT] | r0 = 9000
+ld r0, [LAST] | r0 = 8936
+waitt r0 #1 | may be 20 late
+waitt r2 | may be 20 late
+waitt r0 #5 | may be 20 late
+
+= pulse_family/pulse_out.s
+# Limits that the driver should have: clocks of one wait, after the rounding. A bit is two steps: 24 each, 16 for the first
+# of a 0, and 76 together. So either the first step is short or the second one: four cases. A word is half of that, and bit 15
+# is the level, which changes no time. first0 to second1: the steps of the bits. step: those of head and tail
+ld r6, [BIT0] | r6 = {first0}/2..16383
+ld r6, [BIT0+1] | r6 = {second0}/2..16383
+ld r6, [BIT1] | r6 = {first1}/2..16383
+ld r6, [BIT1+1] | r6 = {second1}/2..16383
+ld r6, [r3] | r6 = {step}/2..16383
+ld r6, [GAP] | r6 = {gap}..32766
+ld r4, [TIMES] | r4 = 1..65535
+ld r7, [TIMES] | r7 = 1..65535
+ld r0, [HEAD_N] | r0 = {head}
+ld r0, [WORDS] | r0 = {words}
+ld r0, [TAIL_N] | r0 = {tail}
+ld r0, [GAP_N] | r0 = {gaps}
+ld r0, [15] | r0 = {left}
+# only the edges count, and each one is a timed action, which is proved
+waitt r6 | may be late
+waitt r0 | may be late
+# once. Bits, and a head of steps of 72. With a tail the second step of a bit has 72, too. Only a head, or only a tail: 28
++ first0=16 second0=60 first1=24 second1=52 step=72 head=0..24 words=0..65535 tail=0 gaps=0..65535 gap=0 left=1
++ first0=16 second0=60 first1=52 second1=24 step=72 head=0..24 words=0..65535 tail=0 gaps=0..65535 gap=0 left=1
++ first0=52 second0=24 first1=24 second1=52 step=72 head=0..24 words=0..65535 tail=0 gaps=0..65535 gap=0 left=1
++ first0=52 second0=24 first1=52 second1=24 step=72 head=0..24 words=0..65535 tail=0 gaps=0..65535 gap=0 left=1
++ first0=16 second0=72 first1=24 second1=72 step=72 head=0..24 words=0..65535 tail=0..24 gaps=0..65535 gap=0 left=1
++ first0=16 second0=72 first1=24 second1=72 step=28 head=0..24 words=0 tail=0 gaps=0..65535 gap=0 left=1
++ first0=16 second0=72 first1=24 second1=72 step=28 head=0 words=0 tail=0..24 gaps=0..65535 gap=0 left=1
+# again and again, with waits of 140 behind the message
++ first0=16 second0=60 first1=24 second1=52 step=72 head=0..24 words=0..65535 tail=0 gaps=1..65535 gap=140 left=0..65535
++ first0=16 second0=60 first1=52 second1=24 step=72 head=0..24 words=0..65535 tail=0 gaps=1..65535 gap=140 left=0..65535
++ first0=52 second0=24 first1=24 second1=52 step=72 head=0..24 words=0..65535 tail=0 gaps=1..65535 gap=140 left=0..65535
++ first0=52 second0=24 first1=52 second1=24 step=72 head=0..24 words=0..65535 tail=0 gaps=1..65535 gap=140 left=0..65535
++ first0=16 second0=72 first1=24 second1=72 step=72 head=0..24 words=0..65535 tail=0..24 gaps=1..65535 gap=140 left=0..65535
++ first0=16 second0=72 first1=24 second1=72 step=28 head=0..24 words=0 tail=0 gaps=1..65535 gap=140 left=0..65535
++ first0=16 second0=72 first1=24 second1=72 step=28 head=0 words=0 tail=0..24 gaps=1..65535 gap=140 left=0..65535
+# again and again without them: 184, and there is something to send
++ first0=16 second0=184 first1=24 second1=184 step=184 head=1..24 words=0..65535 tail=0..24 gaps=0 gap=0 left=0..65535
++ first0=16 second0=184 first1=24 second1=184 step=184 head=0..24 words=1..65535 tail=0..24 gaps=0 gap=0 left=0..65535
++ first0=16 second0=184 first1=24 second1=184 step=184 head=0..24 words=0..65535 tail=1..24 gaps=0 gap=0 left=0..65535

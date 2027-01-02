@@ -19,14 +19,20 @@ PARTS = {"jtag_target/long.s", "jtag_target/mailbox.s"}         # text that jtag
 TIMED = re.compile(r"^(waitt|sync|at)\b|,\s*(t|to)\b", re.MULTILINE)
 
 
+# A deadline is as good as in its worst case.
+ORDER = [timing.UNREACHED, timing.PROVED, timing.ACCEPTED, timing.ASSUME, timing.OPEN, timing.LATE]
+
+
 def read_notes(path):
-    """{file: (pins, [(code, which or None, note)])}"""
+    """{file: (pins, [(code, which or None, note)], [{name: value} of each case])}"""
     out = {}
     for line in path.read_text().splitlines():
         if line.startswith("="):
             name, *pins = line[1:].split()
-            notes = []
-            out[name] = dict(pin.split("=") for pin in pins), notes
+            notes, cases = [], []
+            out[name] = dict(pin.split("=") for pin in pins), notes, cases
+        elif line.startswith("+"):
+            cases.append(dict(pair.split("=") for pair in line[1:].split()))
         elif line.strip() and not line.startswith("#"):
             code, _, note = line.rpartition(" | ")
             code, _, which = code.partition("#")
@@ -53,21 +59,42 @@ def with_notes(source, notes):
     return "\n".join(lines) + "\n"
 
 
+def of_case(notes, case):
+    """The notes with the numbers of this case in the place of their {names}."""
+    return [(code, which, note.format(**case)) for code, which, note in notes]
+
+
+def worst(analyses):
+    """(counts, smallest slack) of the same program in several cases: each deadline counts once, as in its worst case."""
+    counts, slacks = dict.fromkeys(timing.MEANING, 0), []
+    for key in analyses[0].checks:
+        checks = [analysis.checks[key] for analysis in analyses]
+        status = max((check.status for check in checks), key=ORDER.index)
+        if key[1] == "lost" and status in (timing.PROVED, timing.UNREACHED):
+            continue
+        counts[status] += 1
+        slacks += [check.slack for check in checks if check.status == timing.PROVED and key[1] != "lost"]
+    return counts, min((slack for slack in slacks if slack is not None), default=None)
+
+
 def run(job):
     """Counts of one program, with and without notes, and the full report with them."""
-    name, pins, notes = job
+    name, pins, notes, cases = job
     path = ROOT / "examples" / name
     source = path.read_text()
     plain = timing.analyse(source, str(name), pins=pins)
-    noted = timing.analyse(with_notes(source, notes), str(name), pins=pins) if notes else plain
-    slack = [check.slack for check in noted.checks.values()
-             if check.status == timing.PROVED and check.kind != "lost" and check.slack is not None]
-    return name, plain.counts(), noted.counts(), min(slack, default=None), noted.report()
+    if not notes:
+        return name, plain.counts(), *worst([plain]), plain.report()
+    analyses = [timing.analyse(with_notes(source, of_case(notes, case)), str(name), pins=pins) for case in cases or [{}]]
+    titles = ["With %s\n" % ", ".join("%s = %s" % pair for pair in case.items()) for case in cases] or [""]
+    report = "\n".join(title + analysis.report() for title, analysis in zip(titles, analyses))
+    return name, plain.counts(), *worst(analyses), report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="only files with this in their name, and with the full report")
+    parser.add_argument("--jobs", type=int, default=2)
     args = parser.parse_args()
     notes = read_notes(HERE / "examples.txt")
     files = sorted(str(path.relative_to(ROOT / "examples")) for path in (ROOT / "examples").glob("**/*.s"))
@@ -78,8 +105,8 @@ def main():
         if TIMED.search("\n".join(map(code_of, (ROOT / "examples" / name).read_text().splitlines()))):
             sys.exit("%s is only a part of a program, and now it has a deadline" % name)
     files = [name for name in files if name not in parts]
-    with ProcessPoolExecutor(3) as pool:
-        results = list(pool.map(run, [(name, *notes.get(name, ({}, []))) for name in files]))
+    with ProcessPoolExecutor(args.jobs) as pool:
+        results = list(pool.map(run, [(name, *notes.get(name, ({}, [], []))) for name in files]))
     row = "%-32s" + " %15s" * len(COLUMNS) + " %9s"
     print("Each cell: as the source is > with the notes of examples.txt")
     print(row % ("", *COLUMNS.values(), "smallest"))

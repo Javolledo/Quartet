@@ -136,6 +136,16 @@ def test_unknown_value():
     assert only(text.replace("[3]", "[3] ;@ r0 = 3..900"), "action").status == LATE
 
 
+def test_out_of_a_range():
+    # the length of a step is below its level, and `out` moves it up by one bit
+    text = "ld r6, [0] ;@ r6 = %s\nli r0, 900\nsync r0\n%s\nsync r6\nhi uo4, t\nend: jmp end"
+    for low in (0, 0x8000):
+        assert only(text % ("%d..%d" % (low + 10, low + 16000), "out uo4, msb"), "action").slack == 20 - 4
+    assert only(text % ("10..40000", "out uo4, msb"), "action").status != PROVED       # the level is not known, nor the rest
+    assert only(text % ("40..60", "out uo4"), "action").slack == 20 - 4
+    assert only(text % ("0x3010..0x3800", "out uo4, msb, x4"), "action").slack == 0x100 - 4
+
+
 def test_subroutine_and_count():
     text = "li r0, D\nl: sync r0\ncall s\nhi uo4, t\nwaitt r0\njmp l\ns: ldi r1, 5\nw: djnz r1, w\nret"
     assert only(text, "action", D=36).slack == 0                    # call, ldi, 5 djnz, ret: 8, and the action itself
@@ -252,6 +262,14 @@ def test_nothing_is_proved_if_the_way_is_lost(text, reason):
 def test_targets():
     text = "li r0, 100\nsync r0\nld r1, [0]\njr r1 ;@ to a, b\na: nop\nnop\nb: hi uo4, t\nend: jmp end"
     assert only(text, "action").slack == 100 - 20
+
+
+def test_accepted_up_to_a_limit():
+    # two instructions and the wait itself: 12 clocks after `sync`, for 4. And 3 are free: it is the same turn
+    text = "li r0, 4\nsync r0\nnop\nnop\nwaitt r0 ;@ may be %s late\nend: jmp end"
+    assert only(text % 5, "wait").status == ACCEPTED
+    assert only(text % 4, "wait").status == LATE
+    assert only("li r0, 4\nsync r0\nwaitp uio0, 1\nwaitt r0 ;@ may be 900 late\nend: jmp end", "wait").status == ASSUME
 
 
 def test_accepted_is_repeated():
