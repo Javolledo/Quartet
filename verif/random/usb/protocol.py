@@ -30,7 +30,7 @@ from quartet.asm import assemble
 from quartet.board import Board
 
 import usb
-from reference import ACK, DATA, DATA0, DATA1, IN, NAK, NAMES, OPEN, OUT, SETUP, STALL, Answers, Device, Packet, data_bits, octets, stuffed, token_bits, unspecified
+from reference import ACK, DATA, DATA0, DATA1, IN, NAK, NAMES, OUT, SETUP, STALL, Answers, Device, Packet, data_bits, octets, stuffed, token_bits, unspecified
 
 BIT = 2000 / 3                          # ns
 J, K, SE0 = (0, 1), (1, 0), (0, 0)      # D+, D-
@@ -62,7 +62,6 @@ TOKEN = sessions.Group("usb.token", {"pid": ["SETUP", "OUT", "IN"], "address": [
 FOREIGN = sessions.Group("usb.PID that is not for us", {"pid": [pid for pid in range(16)], "when": ["idle", "in place of the data", "in place of the ACK"]},
                          crosses=[("pid", "when")])
 ANSWER = sessions.Group("usb.answer", {"to": ["IN", "DATA0", "DATA1"], "answer": ANSWERS, "stage": STAGES, "state": STATES}, crosses=[("to", "answer"), ("stage", "answer"), ("state", "answer")])
-TOLERATED = sessions.Group("usb.tolerated", {"fault": list(OPEN)})
 LATENCY = sessions.Group("usb.turn-around", {"bits": {"2 to 4": (2, 4), "4 to 5": (4, 5), "5 to 6": (5, 6), "6 to 6.5": (6, 6.5), "over 6.5, fixed cable": (6.5, 7.7)}, "answer": ANSWERS[1:]},
                          crosses=[("bits", "answer")])
 LOST = sessions.Group("usb.handshake that is lost", {
@@ -374,11 +373,8 @@ class Rig:
         report.at_least("EOP", round(low, 3), 1250)                 # 7.1.13.2.1
         report.at_most("EOP", round(low, 3), 1500)
         report.at_least("TURN", turn, 2)                            # 7.1.18.1
-        limit, late = (6.5, .15) if self.c["hz"] >= 58_500_000 else (7.5, .2)       # below 58.5 MHz only with a fixed cable: README
-        if limit < turn <= limit + late and self.c["hz"] < 59_500_000 and "USB-5" in OPEN:
-            self.cover(TOLERATED, fault="USB-5")
-        else:
-            report.at_most("TURN", turn, limit)
+        limit = 6.5 if self.c["hz"] >= 58_500_000 else 7.5     # fixed cable below 58.5 MHz
+        report.at_most("TURN", turn, limit)
         answer = self.kind(event.raw)
         self.cover(LATENCY, bits=turn, answer=answer)
         wired, places = stuffed(octets(event.raw))

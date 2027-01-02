@@ -1,4 +1,4 @@
-"""The smallest case of each fault that the random sessions found in examples/usb. Each test fails as long as the fault is there.
+"""Regressions for faults found by the random sessions in examples/usb.
 
     COCOTB_TEST_FILTER=turn_around .venv/bin/python -B verif/bench/run.py verif/random/faults/usb
 """
@@ -149,3 +149,19 @@ async def short_end_after_k(dut):
             await answer(r, usb.token_bits(usb.SETUP, 0, 0), 18 + i / 80)
             raw, _ = await answer(r, bits, 3, width=670, more=i / 80)
             assert raw == bytes([usb.ACK]), i
+
+
+@cocotb.test()
+@cocotb.parametrize((("hz", "limit"), [(58_500_000, 6.5), (51_000_000, 7.5)]))
+async def report_after_slow_edges(dut, hz, limit):
+    """7.1.18.1. Check the start of the report with a short end and slow edges."""
+    async with rig(dut, hz=hz, chip_ppm=-14900) as r:
+        await reset(r)
+        for bits in (usb.token_bits(usb.SETUP, 0, 0), usb.data_bits(usb.DATA0, usb.setup_bytes(0, 9, 1, 0, 0)), usb.token_bits(usb.IN, 0, 0), usb.octets([usb.ACK])):
+            await answer(r, bits, 2 if len(bits) < 9 or len(bits) > 24 else 18)
+        await r.offer()
+        await usb.delay(300_000)
+        r.wire.jitter = .5
+        for i in range(32):
+            raw, turn = await answer(r, usb.token_bits(usb.IN, 0, 1), 18 + i / 32, gap=180, width=670)
+            assert raw and len(raw) == 11 and 2 <= turn <= limit, (raw, turn)
