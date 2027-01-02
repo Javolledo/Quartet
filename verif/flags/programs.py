@@ -203,7 +203,7 @@ class Writer:
                 self.partial_drain()
             self.maybe_rxd_or_sys()
 
-        style = rng.randrange(12)
+        style = rng.randrange(14)
         if style == 0:
             # Straight-line wait/test with optional r7/z use or clobber
             kind, _, got = self.wait_instr()
@@ -246,12 +246,16 @@ class Writer:
             self.place(done)
             self.keep_zn_work()
         elif style == 3:
-            # Counted loop with waite/teste inside
+            # Counted loop with optional use before teste so the djnz back-edge carries live state.
             loop = self.label()
-            self.put("ldi r1, %d" % rng.randrange(1, 5))
+            self.put("ldi r1, %d" % rng.randrange(2, 5))
             self.place(loop)
-            self.maybe_rxd_or_sys()
-            self.wait_instr()
+            if rng.randrange(2):
+                self.use_r7() if rng.randrange(2) else self.use_zn()
+                self.wait_instr("teste")
+            else:
+                self.maybe_rxd_or_sys()
+                self.wait_instr()
             self.put("djnz r1, " + loop)
         elif style == 4:
             # Call/ret using r5 with 1 or 2 call sites and mixed post-call reads/clobbers
@@ -343,6 +347,22 @@ class Writer:
                 self.keep_zn_work()
             self.place(end)
             self.keep_zn_work()
+        elif style == 11:
+            # Drain all flags except one RXF, clear that one via RXD, then wait on it.
+            unit = rng.choice(("LU", "LUX"))
+            other = "LUX" if unit == "LU" else "LU"
+            self.put("teste MAIL0 | MAIL1")
+            self.put("teste %s.EV0 | %s.EV1 | %s.RXF | %s.EV0 | %s.EV1" % (unit, unit, other, other, other))
+            self.put("ld r0, %s.RXD" % unit)
+            self.wait_instr("waite", force_unit="lu") if rng.randrange(4) == 0 else self.put("waite %s.RXF" % unit)
+        elif style == 12:
+            # Single teste with get followed directly by an r7/z consumer (no trailing waite).
+            self.wait_instr("teste", force_get=True)
+            if rng.randrange(2):
+                self.use_r7()
+            else:
+                self.put("mov r2, r3")
+                self.use_zn()
         else:
             # Repeated teste/waite with SYS.FLAGS or RXD read and mixed clobbers
             self.wait_instr("teste")

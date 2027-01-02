@@ -14,7 +14,7 @@ import programs
 
 # Seeds 1..2000 where quartet.flags reports clean but the model differs because
 # direct or indirect reads of SYS.FLAGS (0x604) expose old flags and are not tracked.
-KNOWN_FAULTS = [47, 235, 497, 717, 1269, 1573, 1615, 1911]
+KNOWN_FAULTS = [47, 235, 1269, 1573, 1615, 1911, 1967]
 
 
 def flag_sets(rng, count):
