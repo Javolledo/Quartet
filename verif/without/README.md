@@ -15,8 +15,8 @@ Each cell: rate, **clocks of the chip for a bit that pass / that fail** (SPI: ns
 
 | | Thread | Wires | Logic | Example |
 |---|---|---|---|---|
-| UART, receive | 6 Mbaud, 10.01 / 10, 42 | 7.5 Mbaud, 8 / 7, 40 | **20 Mbaud**, 3 / 2, 63 | 8.6 Mbaud, 7 / 6, 41 |
-| UART, send | 7.5 Mbaud, 8 / 7, 53 | **60 Mbaud**, 1, 355 | not written | 8.6 Mbaud, 7 / 6, 41 |
+| UART, receive | 6 Mbaud, 10.01 / 10, 42 | 7.5 Mbaud, 8 / 7, 40 | **20 Mbaud**, 3 / 2, 63 | 8.6 Mbaud, 7 / 6, 44 |
+| UART, send | 7.5 Mbaud, 8 / 7, 53 | **60 Mbaud**, 1, 355 | not written | 8.6 Mbaud, 7 / 6, 44 |
 | SPI target, any clock up to | 2.58 MHz, 388 / 387, 473 | not written | the example | **5.1 MHz**, 197 / 196, 219 |
 | SPI target, known clock | 3.73 MHz, 268 / 267, 392 | | | |
 | I2S, receive, any clock up to | 4 MHz, 14.9 / 14.8, 175 | **20 MHz**, 2.95 / 2.92, 52 | **20 MHz**, 2.95 / 2.92, 53 | 6.3 MHz, 9.5 / 9.4, 129 |

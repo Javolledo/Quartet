@@ -1,7 +1,7 @@
 ; JTAG controller (IEEE 1149.1).
 ; Data page:
 ;   [0] COUNT: number of (TXC, DATA) pairs. Not 0 while there is a list; the thread clears it at the end.
-;   [1] FLAGS (bit 0: set DIV and MID, bit 1: the TAP is not back in Run-Test/Idle after this list)
+;   [1] FLAGS (bit 0: set DIV and MID, bit 1: the TAP is not back in Run-Test/Idle after this list, bit 2: this list was cut)
 ;   [2] DIV   [3] MID
 ;   [4..255] pairs of (TXC, DATA); TDI pairs overwrite DATA with captured TDO.
 
@@ -13,6 +13,7 @@
 .equ TAG_TMS, 0x10         ; tag[0] = 1 -> TMS navigation (no RX)
 .equ FLAG_SET_DIV, 1
 .equ FLAG_INSIDE, 2
+.equ FLAG_CUT, 4          ; only the thread writes it
 .equ DIV_SUB, 0            ; nonzero only for negative control
 
 ; The host can stop the thread in the middle of a list and start it again. The line unit does not stop with it.
@@ -25,7 +26,7 @@ clean:  ld    r0, LU.STAT  ; let it send what it has: a clock pulse that is cut 
         ld    r0, LU.RXD   ; and this a word that nobody has read
         cmpi  r4, 0
         bz    main
-        ldi   r0, FLAG_INSIDE      ; the host reads it: the list was cut
+        ldi   r0, FLAG_INSIDE + FLAG_CUT
         st    r0, [FLAGS]
 done:   ldi   r0, 0
         st    r0, [COUNT]
