@@ -1044,6 +1044,8 @@ if nobody is there and the folder has nothing but those four files:
 sudo rm -r quartet-acorn
 ```
 
+Done at 13:36:46 UTC, after the result was public. Nothing of ours is left there.
+
 **What it does not say:**
 
 - **How much is to spare at 25 MHz.** The budget is 40 ns and the answer needs 35 at most, so 5 or more by our count. The steps of the sweep are 5 ns, and it was measured at 7.1 MHz, not at 25.

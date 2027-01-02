@@ -42,3 +42,8 @@ rm: cannot remove 'quartet-acorn/sw/quartet/__pycache__/isa.cpython-311.pyc': Pe
 rm: cannot remove 'quartet-acorn/sw/quartet/__pycache__/__init__.cpython-311.pyc': Permission denied
 rm: cannot remove 'quartet-acorn/sw/demo_board/__pycache__/selftest.cpython-311.pyc': Permission denied
 All else of ours is gone.
+
+After the result was public: nobody is on the board, and the folder has only those four files
+$ sudo rm -r quartet-acorn
+exit 0
+13:36:46  nothing of ours is left
