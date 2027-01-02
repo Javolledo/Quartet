@@ -17,13 +17,14 @@ module flash_rules #(
 
    logic       begun = 1'b0;               // 0 in the first clock after the configuration
    logic       asked = 1'b0;               // the program has wanted the flash
+   logic       ended = 1'b0;               // the FPGA has ended its start
    logic       cs_n, sck, mosi, released, ready, closed;
    logic       cs_n_q = 1'b1, cs_n_q2 = 1'b1, sck_q = 1'b0, mosi_q = 1'b0, closed_before = 1'b0;
    logic [3:0] lost_q = '0, gone_q = '0, edges_q = '0;
    logic [7:0] byte_q = '0;
    logic [2:0] high_q = '0;                // clocks since CS went up, at most 7
    logic       rise, real_rise;
-   logic [7:0] bad;
+   logic [8:0] bad;
 
    flash_guard u_guard (
       .clk(clk), .rst_n(rst_n), .on_i(on), .eos_i(eos), .cs_n_i(cs_n_in), .sck_i(sck_in), .mosi_i(mosi_in),
@@ -36,6 +37,7 @@ module flash_rules #(
    always_ff @(posedge clk) begin
       begun         <= 1'b1;
       asked         <= asked || on;
+      ended         <= ended || eos;
       if (!begun) lost_q <= lost_in;
       cs_n_q        <= cs_n;
       cs_n_q2       <= cs_n_q;
@@ -73,6 +75,8 @@ module flash_rules #(
       bad[6] = !cs_n && cs_n_q && (high_q < 3'd4);
       // 7: pads driven, CS low or a clock before the program wanted the flash for the first time
       bad[7] = !asked && (!released || !cs_n || sck);
+      // 8: the same before the end of the start of the FPGA: STARTUPE2 would take its clocks from the first order, not from the spare ones
+      bad[8] = !ended && (!released || !cs_n || sck);
    end
 
    assign bad_o = bad[RULE];

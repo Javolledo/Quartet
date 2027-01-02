@@ -13,8 +13,9 @@ import time
 
 import bitstreams
 import board as lb
-from acorn import Card, GPIO
-from fakechip import FakeChip
+import w1_log
+from acorn import C_FLASH, Card, GPIO
+from fakechip import GUARD_HOLDS, FakeChip
 from quartet import isa
 
 # name of the fault: (test that it has to make fail, what is wrong)
@@ -45,6 +46,11 @@ FAULTS = {
     "dht-wrong": ("T7", "one read of the DHT11 is wrong"),
     "ir-lost": ("T8a", "one scancode does not arrive"),
     "swap-disturbs": ("T8a", "one read of the memory fails"),
+    "w1-missed": ("T8a", "the chip does not carry out one good Convert T"),
+    "w1-stale": ("T8a", "the chip counts one Convert T and keeps the old temperature"),
+    "w1-blind": ("T8a", "one order is lost, and the recording was blind in the bit that Linux spoiled"),
+    "w1-liar": ("T8a", "one order is lost, and the recording shows every order spoiled"),
+    "w1-no-record": ("T8a", "one order is lost, and there is no recording"),
     "old-sensor": ("T8b", "the old address still answers"),
     "slow-jtag": ("T8b", "JTAG falls to 60 kHz after its rate was measured"),
     "card-flash-wel": ("T9", "a write is allowed in the flash of the card before we come"),
@@ -60,6 +66,8 @@ FAULTS = {
     "somebody": (None, "another openocd runs: nothing starts"),
     "no-tool": (None, "openFPGALoader is not installed: nothing starts"),
 }
+LEFT = "flash-left"                             # a run that was killed has left our design there, with the flash in hand
+SPOILED = "w1-spoiled"                          # not a fault of the chip: Linux makes one bit of Convert T too long. T8a passes, and says so
 LATE = "selftest-late"                          # not a fault of a test: JTAG is too slow for the check of CAP
 CARD_FLASH = random.Random(9000).randbytes(0x400000 + 2_281_320)    # what the flash of the card holds here
 FUNCTIONS = {14: "TXD0", 15: "RXD0"}
@@ -103,13 +111,51 @@ class FakeTty:
         self.open = False
 
 
+class FakeRecorder:
+    """The 1-Wire bus as Linux drives it, on a clock that moves only when there is an order."""
+
+    def __init__(self, pi):
+        self.pi, self.ns, self.edges, self.blind = pi, 1_000_000, [], []
+        self.problem = "no such device" if pi.fault("w1-no-record") else None
+
+    def now(self):
+        self.ns += 1000
+        return self.ns
+
+    def pulse(self, low, high):
+        for level, us in ((0, low), (1, high)):
+            self.edges.append((self.ns - 700, self.ns + 700, level))
+            self.ns += round(1000 * us)
+
+    def order(self, command, late=None, blind=False):
+        """Reset, presence, Match ROM and the command. late: this bit, a 1, is low for 40 us. blind: the recorder does not see that bit."""
+        self.pulse(500, 30)
+        self.pulse(144, 900)
+        for n, one in enumerate(w1_log.order(lb.ds18b20_rom(), command)):
+            if blind and n == late:
+                self.blind.append((self.ns, self.ns + 70_000))
+                self.ns += 70_000
+            else:
+                self.pulse(40 if n == late else 6.5 if one == "1" else 60.5, 64 if one == "1" else 10)
+        for _ in range(w1_log.SCRATCHPAD if command == w1_log.READ else 0):
+            self.pulse(6.5, 64)
+        self.ns += 1_000_000
+
+    def stop(self):
+        self.pi.recorder = None
+        return ([], []) if self.problem else (self.edges, self.blind)
+
+    def close(self):
+        self.pi.recorder = None
+
+
 class FakePi:
     TTY = "/dev/ttyAMA0"
     kernel = "6.12.119+rpt-rpi-v8"
 
     def __init__(self, faults=(), stop_at=None, stop_with=Injected, hz=30_000_000):
         """stop_at: the n-th change of the state of the Pi raises stop_with, after the change."""
-        unknown = set(faults) - set({*FAULTS, LATE})
+        unknown = set(faults) - set({*FAULTS, SPOILED, LATE, LEFT, GUARD_HOLDS})
         if unknown:
             raise ValueError("no fault %s" % " ".join(unknown))
         self.faults, self.stop_at, self.stop_with = set(faults), stop_at, stop_with
@@ -120,14 +166,18 @@ class FakePi:
         self.pins.update({gpio: ["ip", None, "pd"] for gpio in (8, 9, 10, 11)})
         self.overlays, self.devices, self.kmsg = ["fpgas-cam-lens"], {}, []
         self.tty_open = None
+        self.recorder = None                                # of the 1-Wire bus, while T8a has one
         self.card_open, self.pcie = False, True
         self.swapped = False                                # the infrared receiver has been loaded once
         self.rtc = None                                     # (seconds set, clock of the Pi then)
         self.counted = {}
         self.reference = CARD_FLASH
         self.chip = FakeChip(self, hz)
-        if "already-loaded" in faults:
-            self.chip.loaded = True
+        self.chip.loaded = "already-loaded" in faults or LEFT in faults
+        self.chip.control = (LEFT in faults) << C_FLASH
+        self.at_scan = None                                 # (n, function): what happens at the n-th scan with the flash in hand
+        self.ignored = False                                # a signal came while signals wait
+        self.dead, self.no_more = False, False              # OpenOCD has died; and no other one starts
 
     def initial(self):
         """The state that a run has to leave behind."""
@@ -155,6 +205,14 @@ class FakePi:
             return                                  # no Ctrl-C while things are put back
         self.stop_at = None
         raise self.stop_with("injected at change %d" % self.changes)
+
+    def scanned(self):
+        """Called in each scan, before anything of it has happened."""
+        if self.dead:
+            raise RuntimeError("openocd ended with status 1")
+        if self.at_scan and self.chip.flash_scans == self.at_scan[0]:
+            (_, happens), self.at_scan = self.at_scan, None
+            happens()
 
     def missing(self, tools):
         gone = {"ir-keytable"} | ({"openFPGALoader"} if self.fault("no-tool") else set())
@@ -266,6 +324,8 @@ class FakePi:
         return 0, ""                                        # modprobe, dtc
 
     def load_fpga(self):
+        if self.chip.control >> C_FLASH & 1:
+            self.chip.wires.fights.append("the FPGA was loaded with the flash in hand")
         if self.pcie:
             return 1, "the Pi reboots: the card is still on the PCIe bus"
         for gpio in (8, 10, 11):
@@ -482,9 +542,33 @@ class FakePi:
         self.advance(0.8)
         if "linux" not in self.chip.kinds or not self.chip.connected(J5="uio2"):
             raise OSError(19, "No such device")
-        raw = self.chip.get(lb.W1_CLUSTER, isa.data_address(lb.W1_THREAD, lb.W1_HOST_TEMP))
+        page, spoils = isa.data_address(lb.W1_THREAD), ("w1-blind", "w1-liar", "w1-no-record", SPOILED)
+        lost = None
+        if self.recorder:
+            time.sleep(0.002)                               # a read lasts longer than one of the other drivers
+            if self.swapped:                                # one order, in the middle of the test
+                lost = next((name for name in (*spoils, "w1-missed", "w1-stale") if self.fault(name) and not self.counted.get(name)), None)
+                self.counted[lost] = 1
+            self.recorder.order(w1_log.CONVERT, late=11 if lost in spoils or self.fault("w1-liar") else None, blind=lost == "w1-blind")
+            self.recorder.order(w1_log.READ)
+        if lost in (None, "w1-stale"):
+            self.count_w1(lb.W1_CNT_CONV)
+        if lost is None:
+            raw = self.chip.get(lb.W1_CLUSTER, page + lb.W1_HOST_TEMP)
+            self.chip.put(lb.W1_CLUSTER, page + lb.W1_PAD, raw & 0xFF)
+            self.chip.put(lb.W1_CLUSTER, page + lb.W1_PAD + 1, raw >> 8)
+        self.count_w1(lb.W1_CNT_READ)
+        raw = self.chip.get(lb.W1_CLUSTER, page + lb.W1_PAD) | self.chip.get(lb.W1_CLUSTER, page + lb.W1_PAD + 1) << 8
         crc = "NO" if self.once("w1-crc") else "YES"
         return ("aa bb : crc=5c %s\naa bb t=%d\n" % (crc, round(lb.ds18b20_decode(raw) * 1000))).encode()
+
+    def count_w1(self, at):
+        at += isa.data_address(lb.W1_THREAD)
+        self.chip.put(lb.W1_CLUSTER, at, self.chip.get(lb.W1_CLUSTER, at) + 1 & 0xFFFF)
+
+    def w1_recorder(self, gpio, seconds):
+        self.recorder = FakeRecorder(self)
+        return self.recorder
 
     def dht(self, path):
         if "dht11" not in self.chip.kinds or not self.chip.connected(H5="uio3"):
@@ -536,8 +620,9 @@ class FakePi:
 
     # -- the chip -------------------------------------------------------------------------
     def open_card(self):
-        if self.card_open:
+        if self.card_open or self.no_more:
             raise RuntimeError("openocd does not open its Tcl port")
+        self.dead = False
         self.card_open = True
         try:
             self.changed()

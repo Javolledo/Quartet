@@ -18,7 +18,7 @@ CONSTANTS, P_LIST, KIND, BODY, ARBITRATION, P_LISTS, P_RING = 10, 32, 61, 62, 63
 SLOTS, SLOT_WORDS, NEXT_SLOT = 15, 12, 11
 JOIN, RECOVER = 2, 128              # GROUPS
 
-STRICT, NEED_ACK, K_ARBITRATION, K_RECEIVER = 0x10, 0x40, 0x8000, 0x28
+STRICT, NEED_ACK, K_RECEIVER = 0x10, 0x40, 0x30
 ONES = 0xFFFF
 ZEROS = isa.TXC_CRC | 5 - 1          # TXC of five dominant bits: the CRC register, which is 0 outside of a frame
 MAX_WAIT = 32767                    # clocks, for `sync`
@@ -78,17 +78,18 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0",), h
     bit, before, rest = bit_time(hz, rate)
     page = isa.data_address(thread)
 
-    # Two words, and the clocks from the start of the second one to the second bit of the intermission
+    # Two words, and the clocks from the start of the second one to the second bit of the intermission. The program also takes its -1
+    # from the data of `good`.
     good = _word(7, STRICT) + _word(3, STRICT) + [_intermission(3, bit)]
     damaged = _word(2, STRICT | NEED_ACK)                           # its first bit is an error in any case
     delimiter = _word(5, STRICT) + _word(3, STRICT) + [_intermission(3, bit)]
     lists = page + P_LISTS
     ring = [page + P_RING + SLOT_WORDS * i for i in range(SLOTS)]
-    # The times of a flag are measured from where the program is then, some 62 clocks after the error and 30 after a change.
+    # The times of a flag are measured from where the program is then, some 54 clocks after the error and 30 after a change.
     constants = [OFF, _listen(13), SEND, TRAILER, _listen(5), _listen(8), _listen(9), _listen(15), _listen(16),
                  bit - 16, 5 * bit + bit // 2 - 33, 8 * bit, 11 * bit,
                  page + TEC, page + REC, page + P_LIST, lists, 10 * bit + bit // 2 - 12, lists + len(good + damaged), ZEROS,
-                 7 * bit + 23, 6 * bit + bit // 2 - 62]
+                 7 * bit + 23, 6 * bit + bit // 2 - 54]
     data = dict.fromkeys(range(256), 0)         # the whole page, because the host reads slots that were not filled up
     data.update({GROUPS: JOIN, HEAD: ring[0], TAIL: ring[-1]})
     data.update(enumerate(constants, CONSTANTS))
@@ -112,8 +113,8 @@ def encode(frame, bit):
     if not (0 <= ident < 1 << (29 if extended else 11) and 0 <= dlc <= 15 and len(data) == (0 if remote else min(dlc, 8))):
         raise CanError("not a frame: %r" % (frame,))
     if extended:                        # start 0, 11 bits, SRR 1, IDE 1, 18 bits, RTR
-        arbitration = [_word(16, 0, (ident >> 18) << 4 | 0b1100 | ident >> 16 & 3), _word(16, 0, ident & 0xFFFF),
-                       _word(1, 0, int(remote))]
+        arbitration = [_word(16, 0, (ident >> 18) << 4 | 0b1100 | ident >> 16 & 3), _word(15, 0, ident >> 1 & 0x7FFF),
+                       _word(2, 0, (ident & 1) << 1 | remote)]         # the program has no time for a word of one bit here
     else:
         arbitration = [_word(13, 0, ident << 1 | remote)]
     body = [_word(4, STRICT, dlc)]
@@ -125,7 +126,7 @@ def encode(frame, bit):
     words = arbitration + [_word(2, 0, 0)] + body
     # Acknowledge, its delimiter and end of frame, intermission. The program looks at bit 7 of the last two: see `alone`.
     words += [_word(1, NEED_ACK), _word(8, STRICT), _word(2, STRICT, 0b11)]
-    return len(body), K_ARBITRATION + len(arbitration), sum(words, []) + [_intermission(2, bit)]
+    return len(body), len(arbitration) + 1, sum(words, []) + [_intermission(2, bit)]
 
 
 def decode(slot):
@@ -207,8 +208,8 @@ class Can:
 
 
 def _kind(last):
-    if last & K_ARBITRATION:
+    if 0 < last < 8:                    # the words that were left
         return "arbitration"
-    if last & 0x10:
+    if last & 0x08:
         return "acknowledge" if last & 0x22 == 0x22 else "sending"
-    return {0x28: "receiving", 0x29: "CRC"}.get(last, "delimiter")
+    return {K_RECEIVER: "receiving", K_RECEIVER + 1: "CRC"}.get(last & 0x3F, "delimiter")

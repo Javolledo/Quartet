@@ -45,6 +45,15 @@ MUTANTS = {
     "a flag is found too young": ("                    news[index] = since\n", "                    news[index] = since - 1\n"),
     "every: one clock too long": ("-every.get(self.flags[index], 1))", "-every.get(self.flags[index], 1) - 1)"),
     "turns: one less": ("if count > self.notes.turns[pc]:", "if count >= self.notes.turns[pc]:"),
+    "turns: the count never starts again": ("0 if target == start and pc != jump or target not in inside else count", "count"),
+    "out: a range keeps its size": ("low, high = (x << count & WORD if word", "low, high = (x << 2 * count & WORD if word"),
+    "kept: the first address stays": ("tuple(at if index == imm & 0x3F else old", "tuple(at if index == imm & 0x3F and old is None else old"),
+    "kept: a range is its lowest number": ('r[d][0] == "i" and r[d][1] == r[d][2] else None', 'r[d][0] == "i" else None'),
+    "kept: a number is an address": ("at = (*r[d][:3], NOTHING)", 'at = ("c", *r[d][1:3], NOTHING)'),
+    "kept: states with other addresses are one": ("self.pending, self.turns, self.kept\n", "self.pending, self.turns\n"),
+    "or: a range is its lowest number": ("alone = kind == \"i\" and len(ranges) > 1 and low == high", "alone = kind == \"i\" and len(ranges) > 1"),
+    "or: only the first range counts": ("for _ in ranges[1:]:", "for _ in ranges[1:0]:"),
+    "late by more than the source allows": ("self.notes.accepted.get(check.pc, 0)) and", "NEVER * (check.pc in self.notes.accepted)) and"),
     "a wait with `to` ends one turn early": ("new.high = max(state.high, last)\n",
                                              "new.high = max(state.high, last) - TURN\n"),
     "the tie ignores a sum": ("new.tie = d, state.tie[1] + (r[s][1] if fn else -r[s][1])", "new.tie = d, state.tie[1]"),
@@ -89,6 +98,7 @@ def main():
     parser.add_argument("names", nargs="*", help="only those with this text in their name")
     parser.add_argument("--programs", type=int, default=80)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("-v", action="store_true", help="show the first fault")
     args = parser.parse_args()
     names = [name for name in MUTANTS if not args.names or any(part in name for part in args.names)]
@@ -97,7 +107,7 @@ def main():
     whole = caught(None, args.programs, args.seed, runner)
     if any(whole):
         raise SystemExit("the copy that is not broken fails too, so this would say nothing: %s" % whole)
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(args.jobs) as pool:
         for name, (tests, random) in zip(names, pool.map(lambda n: caught(n, args.programs, args.seed, runner), names)):
             missed += not (tests or random)
             print("%-52s %-15s %-17s%s" % (name, "tests" if tests else "-", "random programs" if random else "-",

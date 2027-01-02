@@ -611,6 +611,31 @@ async def after_the_acknowledge(dut, rate, extended):
         await rig.healthy()
 
 
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(ppm=(0, 3000, 6250))
+async def early_acknowledge(dut, ppm):
+    """A faster node acknowledges before the chip, and that edge makes the bit shorter. The end of the frame still starts in time: an
+    error flag of somebody in its last bit is no error for a receiver, and the chip keeps the frame."""
+    frame = Frame(216)                                          # its last edge is ten bits before the acknowledge: no frame has more
+    last = len(device.encode(frame)[0]) - 1
+    async with Rig(dut, nodes=3, node_ppm=(0, ppm, 0), chip_ppm=-100 if ppm else 0) as rig:
+        sender, fast, third = rig.nodes
+        rig.chip.spawn(fast.receive())
+        for quarter in range(16):                               # the start goes through the four turns in quarters of a clock
+            start = rig.chip.time_of(4 * (rig.chip.clock // 4 + 2) + quarter / 4) / 1000
+            await delay(start - get_sim_time("ns"))
+            attempt = rig.chip.spawn(sender.attempt(frame))
+            await delay(last * rig.bit)
+            third.bus.open_drain(0)
+            await delay(6 * rig.bit)
+            third.bus.release()
+            await attempt
+            await rig.idle(20)
+            await rig.expect(frame)
+            assert (await rig.host("status"))[:4] == ("active", 0, 0, 0), (quarter, await rig.host("status"))
+        await rig.healthy()
+
+
 async def shoot(rig, frame, *dominant):
     """The chip sends a frame once, and somebody pulls the wire down in these ranges of its bits. Returns the wire in each bit."""
     wire, saboteur, seen = rig.chip.wire(rig.pins[0]), rig.chip.wire(rig.pins[0], 3), []
@@ -644,6 +669,45 @@ async def spoiled_stuff_bits(dut, rate, turn, extended):
                     assert status.transmit_errors == (8 if at > rtr else 0), (frame, at, status)
                     await counters(rig)
         only(rig, "STUFF")
+        await rig.healthy()
+
+
+def losses(extended):
+    """{(raw bit, dominant bits right before it): (frame, its place on the wire, those bits)} for recessive bits of the arbitration, but
+    not stuff bits. All the places with four before it, where the next bit already is an error, and any number where a word ends."""
+    found, borders = {}, (2, 12, 13, 15, 16, 29, 30, 31, 32)
+    for frame, _ in zip(candidates(extended, 3), range(3000)):
+        wire, place = device.encode(frame)[0], -1
+        stuffed = stuff_bits(wire)
+        for at, bit in enumerate(wire):
+            if at in stuffed:
+                continue
+            place += 1
+            if place > (32 if extended else 12):
+                break
+            before = next((i for i in range(at) if wire[at - 1 - i]), at)
+            if bit and (before == 4 or place in borders):
+                found.setdefault((place, before), (frame, at, before))
+    return found
+
+
+@cocotb.test()
+@cocotb.parametrize(TURNS, extended=(False, True))
+async def error_after_a_loss(dut, rate, turn, extended):
+    """The chip loses a bit of the arbitration, and the wire stays dominant until the sixth equal bit, one to five bits later. That is the
+    error of a receiver: the flag comes in the next bit, and only the receive counter moves."""
+    cases = list(losses(extended).values())
+    assert len(cases) == (55 if extended else 14), len(cases)
+    if RTL:
+        cases = cases[turn::12]
+    async with Rig(dut, rate=rate, turn=turn) as rig:
+        for total, (frame, at, before) in enumerate(cases, 1):
+            error, more = at + 5 - before, 7 * (total % 2)      # every second time the first bit after our flag is dominant too
+            seen = await shoot(rig, frame, range(at, error + 1 + more), range(error + 7, error + 7))
+            assert seen[error + 1:error + 8] == [0] * 6 + [int(not more)], (frame, at, seen[at:])
+            status = await rig.host("status")
+            assert status[1:] == (0, 9 if more else 1, total, "receiving", False), (frame, at, status)
+            await counters(rig)
         await rig.healthy()
 
 
@@ -763,6 +827,8 @@ async def passive_sender(dut, rate, turn):
                                       (none, range(acknowledge + 4, acknowledge + 5), 8),
                                       (none, range(acknowledge + 1, acknowledge + 7), 8),      # all of our flag, its last bit, and the next
                                       (none, range(acknowledge + 6, acknowledge + 7), 8), (none, range(acknowledge + 7, acknowledge + 8), 0),
+                                      (none, range(acknowledge + 15, acknowledge + 21), 0),     # an overload flag in the intermission
+                                      (none, range(acknowledge + 15, acknowledge + 24), 0),
                                       (one, range(acknowledge + 1, acknowledge + 2), 8), (one, range(acknowledge + 1, acknowledge + 7), 8),
                                       (one, range(acknowledge + 4, acknowledge + 5), 8), (one, none, -1)):
             await counters(rig, transmit=128)

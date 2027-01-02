@@ -1,6 +1,6 @@
 # What does the eFPGA give?
 
-**Its logic receives UART at 20 Mbaud, where wires reach 7.5 and a thread alone 6. It takes any SPI clock up to 5.1 MHz, where a thread takes 2.58. In 10BASE-T it checks the CRC. It leaves the thread more time: 28 % against 8 % on a full CAN bus, 66 % against 33 % in a USB transfer. It gives no speed in UART send, I2S receive, CAN or 10BASE-T: there the same eFPGA used only as wires is at least as fast.**
+**Its logic receives UART at 20 Mbaud, where wires reach 7.5 and a thread alone 6. It takes any SPI clock up to 5.1 MHz, where a thread takes 2.58. In 10BASE-T it checks the CRC. It leaves the thread more time: 32 % against 8 % on a full CAN bus, 66 % against 33 % in a USB transfer. It gives no speed in UART send, I2S receive, CAN or 10BASE-T: there the same eFPGA used only as wires is at least as fast.**
 
 All the cases of a protocol have the same device models, busy neighbours, both clocks at the limits of the standard, and several phases:
 
@@ -17,7 +17,7 @@ Each cell: rate, **clocks of the chip for a bit that pass / that fail** (SPI: ns
 |---|---|---|---|---|
 | UART, receive | 6 Mbaud, 10.01 / 10, 42 | 7.5 Mbaud, 8 / 7, 40 | **20 Mbaud**, 3 / 2, 63 | 8.6 Mbaud, 7 / 6, 44 |
 | UART, send | 7.5 Mbaud, 8 / 7, 53 | **60 Mbaud**, 1, 355 | not written | 8.6 Mbaud, 7 / 6, 44 |
-| SPI target, any clock up to | 2.58 MHz, 388 / 387, 473 | not written | the example | **5.1 MHz**, 197 / 196, 219 |
+| SPI target, any clock up to | 2.58 MHz, 388 / 387, 473 | not written | the example | **5.1 MHz**, 197 / 196, 224 |
 | SPI target, known clock | 3.73 MHz, 268 / 267, 392 | | | |
 | I2S, receive, any clock up to | 4 MHz, 14.9 / 14.8, 175 | **20 MHz**, 2.95 / 2.92, 52 | **20 MHz**, 2.95 / 2.92, 53 | 6.5 MHz, 9.2 / 9.15, 132 |
 | I2S, receive, known clock | 7.6 MHz, 7.87 / 7.8, 125 | | | |
@@ -33,7 +33,7 @@ Measured with real work (`spare.py`): steps of three instructions that add to a 
 |---|---|---|---|---|
 | UART receive, 5 Mbaud | 10 % | 20 % | **77 %** | 44 % |
 | UART send, 5 Mbaud | 39 % | **77 %** | | 43 % |
-| CAN, frames without a pause | 8 % | 23 % | | **28 %** |
+| CAN, frames without a pause | 8 % | 23 % | | **32 %** |
 | CAN, nobody sends | 43 % | 60 % | | **75 %** |
 | USB, a control transfer | 33 % | 30 % | | **66 %** |
 | USB, only keep-alives | 66 % | 59 % | | **93 %** |

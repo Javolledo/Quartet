@@ -37,6 +37,7 @@ print(node.read(), node.bad)                        # frames with a good CRC, an
 - J1850: 12 bytes with the CRC, as the standard; no in-frame response, no 4x speed.
 - PJDL: 23 bytes, no carrier sense, no acknowledge. The sender has no preamble, the receiver takes one. Mode 1 takes a pad
   of 98 to 146 us, more than the 105 to 127 us of the standard: behind a 1 the error of the last byte adds to it.
+- The drivers refuse times that the receiver cannot keep: DSI over 32 kbit/s, a garage remote with a unit under 17.9 us.
 - SWIM: 60 MHz. No high speed, no NRST. The device has 128 bytes (low 7 bits of an address). Entry at any speed: four or
   more equal periods, then four of half of them, within 1/8. The programmer repeats up to 20,000 frames in an order (0.8 s),
   then it raises `SwimError`. While the device answers a read it does not see a new command, only a reset of 128 clocks.

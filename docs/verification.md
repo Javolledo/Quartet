@@ -20,6 +20,7 @@ Three rules guided all of it:
 | Isolation proof | Can a protocol disturb its neighbours? | SAT, for every program and configuration | `verif/isolation/run.sh` |
 | Protocols | Does a real device understand the chip? | Device models written from the standards | `verif/bench/run.py examples/spi` |
 | Time | Can a program be late for its own deadline? | Every path of the program, and the C++ model against the answer | `python -m quartet.timing x.s` |
+| Old events | Can a thread that is started again take an old event for a new one? | Every path of the program, and the C++ model against the answer | `python -m quartet.flags x.s` |
 | Third party | Do other people read the same on the wires? | The decoders of sigrok | `verif/sigrok/judge.py --all --bad` |
 | Netlist proof | Is the final netlist the RTL, whatever its registers hold? | SAT, for every register, memory pin and output | `verif/gates/equal.py` |
 | Gates | Did synthesis and layout keep all this? | The same tests on the netlist | `verif/gates/`, `CHIP=gates` |
@@ -119,8 +120,8 @@ A program for [clocks of up to 25 MHz](../examples/external_clock) then took the
 An SD card acknowledged a write and lost it if the host raised the select at once, a CEC device went on sending after another one had won the bus, and a charger refused half of the packets that a phone may send. The authors of the corrections read the rest of each document too and found more, such as a smart card that let anybody try its code without end.
 Five of the 67 still fail: four ask an SDQ battery for its data without the CRC that comes first, and the fifth wants the first bit of an AD7920 in 22 ns, where the chip needs 33 to 50. Since then the device is written from the standard by another model than the program.
 
-**A real board.** The same RTL, with both clusters, runs in an FPGA next to a Raspberry Pi 5, on two of the public boards of [fpgas.online](https://fpgas.online). The clock there is 30 MHz, because an FPGA is slower than the chip.
-[The plan](../fpga/acorn/PLAN.md) with the condition and the planted error of each test was public before the run it applies to, and [the output of every run](../fpga/acorn/results) is next to it, also of the two that failed.
+**A real board.** The same RTL, with both clusters, runs in an FPGA next to a Raspberry Pi 5, on public boards of [fpgas.online](https://fpgas.online). The two runs of the table are at 30 MHz. A later one is at the 60 MHz of the chip: below the table.
+[The plan](../fpga/acorn/PLAN.md) with the condition and the planted error of each test was public before the run it applies to, and [the output of every run](../fpga/acorn/results) is next to it, also of the four that failed.
 The programs of the other side are the drivers that the kernel of the Pi has for everybody:
 
 | Test | Result on each of two boards |
@@ -139,13 +140,24 @@ so a guard in the FPGA lets only read orders through. It is [proved](../fpga/aco
 The first runs found mistakes in our self-test and in our scripts, none in the chip. About 3 in 1,000 first searches of the 1-Wire thermometer fail, and that is Linux: it counts the time of each bit in software, and an interrupt makes a bit longer.
 Without interrupts none of 238 failed.
 
+**The same card at 60 MHz: 13 of 14 tests, twice.** With Vivado the whole chip closes its timing at 60 MHz in this FPGA, and it ran there twice, each time with all the tests after one load. The self-test, the UART, the three flash tests at up to 30 MHz on the wire
+and the replacements under traffic passed. One test failed both times: while other threads were replaced, the 1-Wire thermometer gave the temperature from before, whole and with a right CRC, in 1 of 11 reads and then in 3 of 11. So the order to measure had been lost.
+The Pi makes the bits of that order in software. On the model at 60 MHz the program carries out 144 of 144 good orders, and loses one exactly in this way if an interrupt makes one bit 25 µs longer. In the second run we recorded the wire with the Pi. The three lost
+orders were cut in two by a long low, and the others were not, but the recording was too coarse to recognise a good order, so the condition that we had published was not met and [the run counts as failed](../fpga/acorn/PLAN.md#result-run-7).
+
 **A real Ethernet PHY: one test of five failed.** On an Arty A7-35T, also of fpgas.online, the chip wrote by MDIO what a DP83848J offers over the cable, and the network adapter of a Raspberry Pi at the other end saw exactly that in 8 of 8 rounds.
 The run has failed all the same, because one condition was not met: for the way back, the pause bit that the chip read from the PHY is not the one that Linux gives for its own adapter. [The result](../fpga/arty/RESULT.md) has the log, and what we know of the cause.
 
 **Never late.** The thread of a program always runs at the same speed, so the time of each path can be counted. [`quartet.timing`](../verif/timing) follows all of them and says how many clocks are left at each deadline, or gives an
-input with which the program is late. Nearly all the deadlines depend on values that the host writes, such as the length of a bit, so the tool needs their range in [a note](../verif/timing/examples.txt). The examples have 204 deadlines. 84 of them are proved, 11 may be late on purpose, 84 still need a note and 25 are open: the tool cannot follow them. Without the notes 24 are proved,
-and nothing checks yet that the driver stays within the ranges. Is the tool right? 1,450 random programs ran on the
-C++ model: none that was proved was ever late, and with one clock less than the tool asks for, the tool refuses all of them. 22 broken copies of the tool are all caught.
+input with which the program is late. Nearly all the deadlines depend on values that the host writes, such as the length of a bit, so the tool needs their range in [a note](../verif/timing/examples.txt). The examples have 197 deadlines. 167 are proved and the other 30 may be late on purpose: each note
+says why. Without the notes 24 are proved. [A second check](../verif/timing/ranges.py) builds each driver with extreme and random settings and compares what it writes with
+the notes. It found settings that the drivers accepted and that made the program late, and notes that were not true. Is the tool right? 1,450 random programs ran on the
+C++ model: none that was proved was ever late, and with one clock less than the tool asks for, the tool refuses all of them. 31 broken copies of the tool are all caught.
+
+**Old events.** An event stays raised until the thread looks at it. Random sessions found that our I2C device, stopped in the middle of a transfer and started again, took an old START for a new one and blocked the bus. That can be seen in the program without knowing the
+protocol, so [`quartet.flags`](../sw/FLAGS.md) now looks for it in any program. It finds that fault, and the same pattern in a second program that we had not suspected. [Is it right?](../verif/flags) 32,000 random programs ran on the C++ model with and without old events.
+The 18,489 in which the tool finds nothing behave the same, clock by clock. Of those in which it finds something, two thirds really change. A first version missed the programs that read the flags from a register: another model found that with this check. 21 broken copies of the
+tool are all caught. It points at 39 of the 89 example programs. Many of those wait for an order of the host, which has to count if it came before the start. We have not judged all of them.
 
 **An assumption that hid mistakes.** At first a transfer of the host took 7 clocks on the model. On the wire it takes 360 at 8 MHz. Every test passed. With the true time seven of them failed: two promised more Ethernet
 frames per second than the host can fetch, and the others needed a host that answers at once. The model now takes the same time as the pins, and one test measures it.
@@ -156,7 +168,7 @@ a fault, eight are planted between it and the chip, such as two crossed address 
 
 ## 7. What is not checked
 
-- No silicon. On the FPGA the clock is 30 MHz and not 60, the host comes through JTAG and not through the pins of Tiny Tapeout, and only four wires leave the board.
+- No silicon. On the FPGA all tests have passed together only at 30 MHz: at 60 one of 14 failed. The host comes there through JTAG and not through the pins of Tiny Tapeout, and only four wires leave the board.
 - On those four wires a real computer uses the devices that our programs imitate. The opposite, a controller of ours with a real part at the other end, has been tried with one part, the flash memory. Real parts have habits that no data sheet mentions.
 - The free simulators ignore the timing checks of the cells. A netlist that passes in Icarus can still have a setup violation of 0.8 ns: we tried.
 - Static timing analysis covers the inside of the chip. The multiplexer and the pads of Tiny Tapeout add a delay that nobody has measured yet in this process. We [computed it](layout.md#outside-the-tile), and the limits of the examples count with the slow corner.

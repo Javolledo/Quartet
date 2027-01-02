@@ -108,12 +108,13 @@ def add(board, *, cluster=0, threads=0, unit=None, group=0, pins=None,
     names = {
         "HEAD": ctrl(23 - bits), "OFFSET": ctrl(bits), "OFFSET_A0": ctrl(bits + 1), "WIDE": ctrl(16),
         "ARM": txc(TAG_ARM), "OFF": txc(0), "SPREAD": txc(TAG_ARM | TAG_SPREAD),
-        "FIRST": img_base, "LAST": img_end - 1, "BEFORE": img_base - 1, "MASK": image_words - 1, "LOG": img_end,
+        "FIRST": img_base, "LAST": img_end - 1, "MASK": image_words - 1, "LOG": img_end,
         "PAGE": image_words - 1 - in_page, "IN_PAGE": 2 * in_page + 1, "NOT_SECTOR0": 0xFFFF & -1 << 11 - bits,
-        "BUSY_CLOCKS": busy_clocks, "ID1": spread(JEDEC_ID[1]), "ID2": spread(JEDEC_ID[2]), "ODD_LANE": 0x5555, "SIZE": image_words}
+        "BUSY_CLOCKS": busy_clocks, "ID1": spread(JEDEC_ID[1]), "ID2": spread(JEDEC_ID[2]), "ODD_LANE": 0x5555, "ONES": 0xFFFF,
+        "SIZE": image_words}
     places = {"HEAD": 2, "OFFSET": 3, "OFFSET_A0": 6, "ARM": 7, "OFF": 8, "SPREAD": 9, "FIRST": FIRST, "LAST": 11, "MASK": MASK,
-              "LOG": LOG, "BUSY_CLOCKS": BUSY_CLOCKS, "ID1": 22, "ID2": 23, "ODD_LANE": 24, "BEFORE": 25, "NOT_SECTOR0": 26,
-              "PAGE": 27, "IN_PAGE": 28, "WIDE": 29, "SIZE": 30}
+              "LOG": LOG, "BUSY_CLOCKS": BUSY_CLOCKS, "ONES": 19, "ID1": 22, "ID2": 23, "ODD_LANE": 24,
+              "NOT_SECTOR0": 26, "PAGE": 27, "IN_PAGE": 28, "WIDE": 29, "SIZE": 30}
     data = dict.fromkeys(range(IMAGE), 0) | {places[name]: value for name, value in names.items()}
     data[0x9F >> 2 & 0b110101] = spread(JEDEC_ID[0])
 

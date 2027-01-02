@@ -7,7 +7,8 @@
 //
 // tag[0], arm:    the byte on its way is the last one before the data. Its end also ends the received word.
 // tag[1], spread: in the data, a 1 is received before every bit: a mask for one byte of an interleaved word.
-// ev[0]: six bits of a byte are in, enough to tell the commands that answer at once. ev[1]: the select rose.
+// ev[0]: six bits of a byte are in, enough to tell the commands that answer at once. Not in the data: there the thread would
+//        have to clear it, and it could take away the one of the next command. ev[1]: the select rose.
 // Use DIV = 1, MSB first. Enable FABEN, TXEN, RXEN, ALIGN.
 module fabric (
     input clk, input rst_n, input [3:0] pin, input [1:0] pin_q, input [3:0] tag, input tx_bit, input tx_act,
@@ -32,8 +33,9 @@ module fabric (
     wire take = ~sck & ~taken & mine & tx_act;
     wire keep = run ? mine | tx_act : ~mosi;
     wire level_now = ~cs & (take ? tx_bit : level);
+    wire six = ~run & q[2] & q[1];
     // What is left in the transmitter goes away outside the data, in the first six bits of each byte.
-    wire skip = run ? ~mine : ~(q[2] & q[1]);
+    wire skip = run ? ~mine : ~six;
 
     assign line = {~cs, level_now};
     assign tx_stall = ~(take | skip);
@@ -41,7 +43,7 @@ module fabric (
     assign rx_valid = sck ? ~pin_q[0] : pin_q[0] & run & spread;
     assign rx_cut = last;
     assign restart = cs & ~sample;             // the last bit may come in the same clock as the select, and it counts
-    assign ev = {cs, q[2] & q[1]};
+    assign ev = {cs, six};
 
     always @(posedge clk or negedge rst_n)
         if (!rst_n) begin
