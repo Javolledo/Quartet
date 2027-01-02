@@ -225,7 +225,6 @@ Spi = namedtuple("Spi", "hz mode high jitter", defaults=(0, .5, 0))
 async def listen_run(dut, cases, seed=0, corner=CORNERS[1], pads=SLOW, late=False, spare=0, words=256, gap=150, apart=750,
                      sizes=(1, 2, 3, 4, 5, 6, 7, 8, 9, 37, 64)):
     """gap: shortest time from the end of a transfer to the first edge of the next one. apart: between two ends. In ns."""
-    lead = 20
     rng = random.Random(seed)
     board = Board(2)
     ec.add_listener(board, words=words, spare=spare)
@@ -238,6 +237,7 @@ async def listen_run(dut, cases, seed=0, corner=CORNERS[1], pads=SLOW, late=Fals
         outside.wire(pins["cs"], 0).drive(1)
         await chip.load(board)
         for case in cases:
+            lead = 19 + 2 * case.jitter         # from the fall of the select to the first edge: 19 ns or more
             fmt = spi.Format(mode=case.mode)
             controller = spi.Controller([outside.wire(n, 0) for n in bus[:3]] + [outside.wire(bus[3])],
                                         Edges(corner[1], case.jitter, seed), fmt, period=1e9 / case.hz, lead=lead,
