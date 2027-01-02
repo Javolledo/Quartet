@@ -849,3 +849,59 @@ async def wait_is_not_short(dut):
         except usb.UsbError:
             pass
         assert 120_000 <= clock - start < 125_000, (start, clock)
+
+
+@cocotb.test()
+async def old_events(dut):
+    """Old LU.RXF, LU.EV0 or LU.EV1 after RUN stop/start must not corrupt the next packet or count errors."""
+    async with Bus(dut) as bus:
+        host, want = bus.host, bus.device.descriptors
+        await host.reset(0.02)
+        assert await host.request(DEVICE, 8) == want[DEVICE][:8]
+
+        # 1. Old LU.EV0 (line 101): keep-alive while stopped -> must not cause an extra FRAMES increment on restart
+        await bus.chip.stop(0)
+        await host.eop()
+        frames_before = await bus.chip.read(0, bus.device.names["FRAMES"])
+        await bus.chip.start(0)
+        await delay(5_000)
+        frames_after = await bus.chip.read(0, bus.device.names["FRAMES"])
+
+        # 2. Old LU.RXF (line 101): SYNC + 1 byte arrives while stopped -> must not corrupt BUF[0] of the next SETUP
+        await bus.chip.stop(0)
+        for state in dev.encode(bytes([dev.ACK]))[:16]:             # SYNC + 1 byte, no EOP
+            dev.drive(host.pair, state)
+            await host.time.wait(dev.BIT)
+        dev.drive(host.pair, dev.J)
+        dev.release(host.pair)
+        await bus.chip.start(0)
+        await delay(5_000)
+        host.due = dev.now() + 1e9                                  # no keep-alive before SETUP
+        await host.send(dev.token(dev.SETUP, 0, 0))
+        await host.time.wait(2 * dev.BIT)
+        await host.send(dev.data(0, struct.pack("<4H", *DEVICE, 8)))
+        ack = await host.read(18)
+        await host.time.wait(3 * dev.BIT)
+        if ack:
+            assert len(await host.transaction(dev.IN, 0, 1)) == 8
+            await host.transaction(dev.OUT, 0, 1)
+
+        # 3. Old LU.EV1 (line 128): 7th-one while stopped (no EOP) -> valid DATA0 must not be counted as BAD
+        await bus.chip.stop(0)
+        levels = dev.encode(dev.data(0, struct.pack("<4H", 0x0A21, 0x91 << 8, 0, 0)))
+        levels = levels[:-1] + [levels[-2]]                         # seventh one instead of stuffed zero
+        for level in levels:
+            dev.drive(host.pair, level)
+            await host.time.wait(dev.BIT)
+        dev.drive(host.pair, dev.J)
+        dev.release(host.pair)
+        await bus.chip.start(0)
+        await delay(5_000)
+        bad_before = (await bus.keyboard(lambda keyboard: keyboard.errors()))["bad packets"]
+        host.due = dev.now() + 1e9
+        await host.silent(dev.data(0, bytes(8)))                    # valid DATA0 (e.g. for another device on the bus)
+        bad_after = (await bus.keyboard(lambda keyboard: keyboard.errors()))["bad packets"]
+
+        assert frames_after == frames_before + 1, f"old LU.EV0 caused extra frame: {frames_before} -> {frames_after}"
+        assert ack is not None and ack.raw == bytes([dev.ACK]), f"old LU.RXF dropped SETUP: ack={ack}"
+        assert bad_after == bad_before, f"old LU.EV1 counted valid DATA0 as bad: {bad_before} -> {bad_after}"

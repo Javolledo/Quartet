@@ -118,14 +118,14 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui
         "TXC_SYNC": 15 | TAG_SYNC | more, "TXC_WORD": 15 | TAG_CRC | more, "TXC_BYTE": 7 | TAG_CRC | more,
         "TXC_CRC": 15 | isa.TXC_CRC | more, "TXC_EOP": 3 | TAG_EOP,
         "AT_LISTEN": thread << 8 | at["listen"],
-        "AT_BUF": thread << 8 | at["BUF"], "AT_STATE": thread << 8, "AT_TABLE": thread << 8 | at["TABLE"],
+        "AT_BUF": thread << 8 | at["BUF"], "AT_TABLE": thread << 8 | at["TABLE"],
         "SET_REPORT": at["BAD"] | 1 << 8, "T_TURN": round(2.5e-6 * hz), "GOOD": 0x800D, "STEP": 4 - 0x800 & 0xFFFF,
         "W_ACK": word(ACK), "W_NAK": word(NAK), "W_STALL": word(STALL),
         "FLIP": word(DATA0) ^ word(DATA1), "TOK_EP1": base ^ token(0, 1),
         "FRAMES": 0, "SENT": 0, "LAST": 0, "LEDS": 0, "BAD": 0, "TAKEN": 0, "AT_TOK_BITS": 0, **(constants or {})}
     data = {at[key]: value for key, value in values.items()}
     data.update((at["INIT"] + at[key], value) for key, value in initial.items())
-    data.update((i, 0) for i in range(at["N_STATE"]))
+    data.update((i, 0) for i in range(1, 1 + at["N_STATE"]))
     data.update((at["BUF"] + i, 0) for i in range(16))
     data.update((at["TABLE"] + i, 0) for i in range(4 * n_requests))
 

@@ -7,7 +7,7 @@ Resources are threads + line units, program words and LUTs of 16. Names are thos
 |---|---|---|---|---|---|
 | Microwire 93C46 | `Eeprom93C46`, `...Controller` | SK 1 MHz; 500 kHz | `eeprom93xx` | 113+29+63 | 1+1, 107, 16 |
 | Smart card SLE4442 | `Sle4442`, `...Reader` | 50 kHz | `sle44xx` | 338+0+83 | 1+0, 229 or 87 |
-| DAC TLC5620 | `Tlc5620`, `...Writer` | 1 MHz | `tlc5620` | 31+13+47 | 1+1, 28, 5 |
+| DAC TLC5620 | `Tlc5620`, `...Writer` | 1 MHz | `tlc5620` | 32+13+47 | 1+1, 29, 5 |
 | Display ST7735 | `St7735Display`, `...Driver` | 15 MHz | `st7735` | 18+14+70 | 1+1, 15, 5 |
 | TDM 4 or 8 x 16 bits | `TdmTarget`, `TdmController` | 48 kHz frames | `tdm_audio` | 132+28+89 | 1+1, 113, 10 or 14 |
 | EEPROM SDA2506 | `Sda2506`, `...Controller` | 100 kHz; 20 kHz | `sda2506` | 56+17+70 | 1+0, 52; 1+1, 214, 5 |

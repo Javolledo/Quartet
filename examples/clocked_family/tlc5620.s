@@ -7,6 +7,7 @@
 .equ LOADS, 8
 
         ld    r4, LU.RXD
+        teste LU.EV0 | LU.EV1
 next:   waite LU.EV0 | LU.EV1, get
         tsti  r7, 4
         bz    update                    ; only LDAC fell

@@ -530,3 +530,52 @@ async def test_time_left_listen(dut):
     await time_left(listen_run, dut, (Spi(25e6),), 4)
 
 
+@cocotb.test()
+async def test_stream_restart(dut):
+    """RUN stop and start while select is low with an old EV0, or while select is high: the next transfer starts at word 0."""
+    frame = [0x1234, 0x5678, 0x9ABC, 0xDEF0]
+    want = [b for w in frame for b in w.to_bytes(2, "big")]
+    board = Board(2)
+    ec.add_stream(board, frame)
+    pins = ec.STREAM_PINS
+    async with Chip(dut, routes(*pins.values()), clusters=2) as chip:
+        outside = Outside(chip, pins["sck"], [pins["sck"], pins["cs"]], pins["miso"])
+        cs, sck = outside.wire(pins["cs"], 0), outside.wire(pins["sck"], 0)
+        mosi = chip.wire("uo0")
+        mosi.drive = lambda level: None
+        controller = spi.Controller([cs, sck, mosi, outside.wire(pins["miso"])],
+                                    Timebase(), period=1e9 / 9.6e6, lead=90, lag=50, idle=1300)
+        cs.drive(1)
+        await chip.load(board)
+        assert await controller.transfer([0] * 8) == want
+
+        # Stop, let select rise (old EV0) and fall again, restart while select is low, then select rises during first:
+        t0 = get_sim_time("ns")
+        await chip.write(0, isa.sys_address("RUN"), 1)
+        write_ns = get_sim_time("ns") - t0
+        for delta in (-100, 0, 100, 200, 300, 400):
+            await chip.stop(0)
+            await controller.transfer([0, 0])
+            await delay(200)
+            cs.drive(0)
+            await delay(200)
+            task = chip.spawn(chip.write(0, isa.sys_address("RUN"), 1))
+            await delay(write_ns + delta)
+            cs.drive(1)
+            await task
+            await delay(1500)
+            got = await controller.transfer([0] * 8)
+            errors = await chip.read(0, isa.sys_address("ERR2"))
+            assert got == want and not errors & 0x15, f"old EV0 (delta={delta}): got={bytes(got).hex()} want={bytes(want).hex()} ERR2={errors:02x}"
+
+        # Stop and restart while select stays high: the first transfer after restart still sends the whole frame
+        await chip.stop(0)
+        await delay(200)
+        await chip.start(0)
+        await delay(1500)
+        got = await controller.transfer([0] * 8)
+        errors = await chip.read(0, isa.sys_address("ERR2"))
+        assert got == want and not errors & 0x15, f"idle restart: got={bytes(got).hex()} want={bytes(want).hex()} ERR2={errors:02x}"
+
+
+

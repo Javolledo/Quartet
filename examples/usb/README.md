@@ -2,7 +2,7 @@
 
 Low speed device, 1.5 Mbit/s. The chip answers the USB host alone: enumeration, HID requests, reports.
 
-One thread, one line unit: 16 LUTs, 256 program words, 249 data words.
+One thread, one line unit: 16 LUTs, 256 program words, 248 data words.
 
 Pins: `pins=(D+, D-)`, any `uio`. D- needs 1.5 kohm to 3.3 V; `attach` names a pin that feeds it.
 Settings: `hz`, `vendor`, `product`, `name`, `report`, `interval`, `self_powered`, `threads`, `group`, `cluster`.

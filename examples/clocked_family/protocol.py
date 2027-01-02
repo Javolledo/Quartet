@@ -696,6 +696,59 @@ async def tlc_dac(dut):
     await run_dac(dut, 500)
 
 
+@cocotb.test()
+async def tlc_old_events(dut):
+    """Edges on LOAD or LDAC while thread 0 is stopped do not latch stale RXS bits or update outputs on restart."""
+    board = Board()
+    fam.Tlc5620.add(board)
+    async with new_chip(dut, wires(*TLC_WIRES)) as chip:
+        load, clock, data, ldac = (chip.wire(name, 0) for name in TLC_WIRES[:4])
+        load.drive(1)
+        clock.drive(0)
+        data.drive(0)
+        ldac.drive(1)
+        await chip.load(board)
+        await delay(2_000)
+
+        async def shift(word, bits=11):
+            for i in range(bits - 1, -1, -1):
+                data.drive(word >> i & 1)
+                await delay(500)
+                clock.drive(1)
+                await delay(500)
+                clock.drive(0)
+
+        async def pulse(wire):
+            wire.drive(0)
+            await delay(500)
+            wire.drive(1)
+            await delay(500)
+
+        # Latch channel 0 = 0x55 with LDAC high (outputs stay 0)
+        await shift(0 << 9 | 0x55)
+        await pulse(load)
+        await delay(1_000)
+        before = await chip.host(lambda link: (fam.Tlc5620(link).latched(), fam.Tlc5620(link).outputs()))
+        assert before == ([(False, 0x55), (False, 0), (False, 0), (False, 0)], [(False, 0)] * 4), before
+
+        # Old EV0: while stopped, LOAD falls then new bits shift into RXS without a LOAD fall
+        await chip.stop(0)
+        await pulse(load)
+        await shift(0 << 9 | 0xAA)
+        await chip.start(0)
+        await delay(2_000)
+        got = await chip.host(lambda link: fam.Tlc5620(link).latched())
+        assert got == before[0], f"old EV0 latched stale bits: {got}"
+
+        # Old EV1: while stopped, LDAC pulses low and returns high
+        await chip.stop(0)
+        await pulse(ldac)
+        await chip.start(0)
+        await delay(2_000)
+        out = await chip.host(lambda link: fam.Tlc5620(link).outputs())
+        assert out == before[1], f"old EV1 updated outputs with LDAC high: {out}"
+
+
 async def tlc_model(clock, load, data, ldac, words):
     """What the DAC sees: the last 11 bits before each fall of LOAD, and the level of LDAC then. With LOAD low CLK does
     nothing."""

@@ -15,7 +15,7 @@ and the host code are in [pulse_family.py](pulse_family.py).
 | Calipers | calipers, 24 bits, 360 us a bit | `caliper` | 28 | 2, 0, 0 |
 | AM2302 (DHT22) | sensor, and the one that asks (its question) | `am230x` | 45 + 14 asm | 2, 0, 0 |
 
-Own lines are for both ends. Shared: 184 lines of Python, 311 of assembler. The carrier of an infrared LED takes a line
+Own lines are for both ends. Shared: 184 lines of Python, 312 of assembler. The carrier of an infrared LED takes a line
 unit, 1 LUT and 9 + 6 lines more (`add_carrier`). For two wires, two threads send the same bits from two tables.
 
 The decoders (`pd.py`, commit 71f4514430) read what was sent and nothing else, and notice one planted error each. What

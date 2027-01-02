@@ -640,3 +640,26 @@ async def test_negative_control(dut):
         wanted = bytearray(w.flash.mem[0x0F0:0x130])
         wanted[0x10:0x13] = b"\x5A\xA5\x3C"
         assert got != wanted and [i for i in range(64) if got[i] != wanted[i]] == [0x10, 0x11, 0x12, 0x13]
+
+
+@cocotb.test()
+async def test_trigger_restart(dut):
+    """Stopping and starting trigger.s with an old MAIL1 must not fire a spurious pulse at the wrong byte."""
+    async with wired(dut, period=FAST, table=[(0x104, b"\x3C\x81")]) as w:
+        watch_trigger(w.chip)
+        delay_, width = 600, 60
+        await w.chip.host(lambda _: w.host.trigger(0x105, 7, delay_, width))
+        # Read 0x0F0..0x13F (64 bytes, ~130 us): after A9 (start: sets r5=COUNT and r6=FROM_D1), stop thread 1,
+        # let tap.s pass 0x105 (raising MAIL1 while thread 1 is stopped), then restart thread 1 while the read continues.
+        task = cocotb.start_soon(w.read(0x0F0, 80))
+        await delay(10_000)                                 # past A9 (~6 us), well before 0x105 (~48 us)
+        await w.chip.stop(1)
+        await delay(45_000)                                 # past 0x105: tap.s has raised MAIL1
+        w.chip.trigger_edges.clear()
+        await w.chip.start(1)                               # old MAIL1 must be dropped, not fire on a later byte
+        await task
+        await delay(w.after)
+        assert not w.chip.trigger_edges, f"spurious pulse from old MAIL1: {w.chip.trigger_edges}"
+        assert await pulse_clocks(w, 0x105, 7, 0x103, 4) == (delay_, width)
+        await w.chip.host(lambda _: w.host.check())
+        w.chip.report.clean()
