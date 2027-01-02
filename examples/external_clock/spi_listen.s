@@ -7,7 +7,7 @@
 .equ CTRL_OFF, 3
 .equ CTRL_ON, 4             ; the same with RXEN
 
-wait:   waite MAIL0
+wait:   waite MAIL0                 ;! old MAIL0: Listener.start clears FLAGS before RUN (external_clock.py:96)
         ld    r1, [WHERE]
         st    r1, [END]
         ld    r2, [TURNS]

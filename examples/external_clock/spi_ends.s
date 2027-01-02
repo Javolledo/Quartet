@@ -11,7 +11,7 @@
         ldi   r3, LIST
         own   r3, r3                ; its address in the page of this thread
         st    r3, [LIST_END]
-        waite MAIL0                 ; from the first thread: no transfer, and it takes words from now on
+        waite MAIL0                 ;! old MAIL0: Listener.start clears FLAGS for both threads before RUN (external_clock.py:96)
         teste LU.EV0
 
 next:   waite LU.EV0                ; the select has risen

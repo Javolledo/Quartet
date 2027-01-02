@@ -5,7 +5,7 @@
 .equ CTRL_OFF, 2
 .equ CTRL_ON, 3             ; the same with RXEN
 
-wait:   waite MAIL0
+wait:   waite MAIL0                 ;! old MAIL0: Capture.start clears FLAGS before RUN (external_clock.py:96)
         ld    r1, [WHERE]
         ld    r2, [WORDS]
         ld    r5, [CTRL_ON]
