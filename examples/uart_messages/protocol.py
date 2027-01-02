@@ -1166,3 +1166,24 @@ async def rates(dut):
             assert bytes(f.data for f in await wire) == b"ok\n"
             await bench.host("flush")
         chip.report.clean()
+
+
+@cocotb.test()
+async def restart_old_rxf(dut):
+    """A byte received while stopped leaves LU.RXF set; restart must drop it rather than corrupting the next message."""
+    from quartet import isa
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=1_000_000, length=4)
+        await bench.load()
+        await chip.stop(0)
+        await bench.peer.send_bytes(b"\x99")
+        await delay(5 * bench.bit_ns)
+        flags = await chip.read(0, isa.sys_address("FLAGS"))
+        assert flags & 0x0200, f"expected LU.RXF set, FLAGS={flags:04x}"
+        await chip.start(0)
+        await delay(5 * bench.bit_ns)
+        await bench.peer.send_bytes(b"ABCD")
+        msg, = await bench.host("receive", 1)
+        assert msg.data == b"ABCD", msg
+        assert await chip.read(0, isa.sys_address("ERR2")) == 0
+        chip.report.clean()

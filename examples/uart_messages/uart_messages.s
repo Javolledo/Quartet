@@ -80,12 +80,12 @@
 ; r0 match state of the start or end bytes, r1 byte, r4 write pointer of the ring, r5 bank, r6 length of the open
 ; message (0 none), r7 flags found by waite, and return address
 
-        ld r5, [WANT]
-        st r5, [USED]
         ld r4, [RBASE]
         ldi r6, 0
-        ldi r0, 0
+        ldi r5, 0               ; not a bank address: `between` loads [WANT] into r5, [USED] and clears r0
+        ld r1, LU.RXD           ; drop any unread byte and clear LU.RXF
         sync r6                 ; due at once: the ticks start
+        jmp between
 
 loop:   waite LU.RXF | LU.TXE, to, get
         tsti r7, 0x22           ; RXF, of this unit or of the other one
