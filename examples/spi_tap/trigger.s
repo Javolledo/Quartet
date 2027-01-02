@@ -57,7 +57,7 @@ idle:   waite MAIL0 | MAIL1, get
         jr    r6
 
 start:  ld    r5, PAIR.3            ; COUNT
-        waite LU.EV0                ; A8 to A0
+        waite LU.EV0                ;! old LU.EV0: tap.s clears LU.EV0 right after signal PAIR0 (tap.s:178)
         waite LU.EV0                ; A7: here this thread is never late
         ld    r1, LU.CAP
         ldi   r4, 0
