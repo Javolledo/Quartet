@@ -37,6 +37,16 @@ class Device:
     def selected(self):
         return self.registers.get(self.ir, [1, 0, False])
 
+    def capture(self):
+        """The bits that Capture-DR loads, from bit 0."""
+        width, value = self.selected()[:2]
+        return [value >> i & 1 for i in range(width)]
+
+    def update(self, cells):
+        """Update-DR."""
+        if self.selected()[2]:
+            self.selected()[1] = sum(b << i for i, b in enumerate(cells))
+
 
 class Chain:
     """devices: the one next to TDO first. TDO is what comes out first."""
@@ -60,12 +70,11 @@ class Chain:
         if state.startswith("capture"):
             self._scan = [column, 0, 0, 0]
             for k, device in enumerate(self.devices):
-                width, value = (device.ir_width, 1) if column == "ir" else device.selected()[:2]
-                self.cells[k] = [value >> i & 1 for i in range(width)]
+                self.cells[k] = [int(not i) for i in range(device.ir_width)] if column == "ir" else device.capture()
         elif state.startswith("shift"):
             scan = self._scan
             scan[2] |= tdi << scan[1]
-            scan[3] |= bit << scan[1]
+            scan[3] |= (bit or 0) << scan[1]        # a bit that nobody can know is None: see jtag_target
             scan[1] += 1
             for k in range(len(self.devices)):
                 enters = self.cells[k + 1][0] if k + 1 < len(self.devices) else tdi
@@ -75,11 +84,10 @@ class Chain:
         if self.state.startswith("update"):
             self.scans.append(tuple(self._scan))
             for cells, device in zip(self.cells, self.devices):
-                value = sum(b << i for i, b in enumerate(cells))
                 if column == "ir":
-                    device.ir = value
-                elif device.selected()[2]:
-                    device.selected()[1] = value
+                    device.ir = sum(b << i for i, b in enumerate(cells))
+                else:
+                    device.update(cells)
         elif self.state == "reset":
             for device in self.devices:
                 device.ir = device.home
