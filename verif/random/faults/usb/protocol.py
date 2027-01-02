@@ -90,3 +90,24 @@ async def report_at_the_end_of_the_page(dut, name):
             await answer(r, usb.octets([usb.ACK]), 2)
         print(f"RESULT name of {len(name)} letters, reports at {where}: {got}")
         assert got == [report[1:-2].hex(), ""], got
+
+
+@cocotb.test()
+@cocotb.parametrize((("pause", "payload"), [(30, "800600030000ffff"), (60, "ff" * 8)]))
+async def no_reset_after_a_lost_end(dut, pause, payload):
+    """The bits of a token stop in the middle, and no end comes. The data packet after it is lost with it, which is right (8.7.4). But D- is
+    low for 6 bits in it, with D+ high, and that is not a reset, which needs both lines low for 2.5 us (7.1.7.5). So the device still has
+    its configuration, and answers an IN of the keys with NAK."""
+    lost = []
+    async with rig(dut) as r:
+        await reset(r)
+        for cut in (12, 26, 28, 29):
+            for bits in (usb.token_bits(usb.SETUP, 0, 0), usb.data_bits(usb.DATA0, usb.setup_bytes(0, 9, 1, 0, 0)), usb.token_bits(usb.IN, 0, 0), usb.octets([usb.ACK])):
+                await answer(r, bits, 2 if len(bits) < 9 or len(bits) > 24 else 18)
+            await answer(r, usb.token_bits(usb.SETUP, 0, 0), 18, cut=(cut, False))
+            await answer(r, usb.data_bits(usb.DATA0, bytes.fromhex(payload)), pause)
+            raw, _ = await answer(r, usb.token_bits(usb.IN, 0, 1), 18)
+            if raw != bytes([usb.NAK]):
+                lost.append(cut)
+    print(f"RESULT pause {pause}, {payload}: lost after {lost}")
+    assert not lost, lost
