@@ -34,7 +34,7 @@ from quartet.board import Board                     # noqa: E402
 
 CLOCK = 1e9 / 60_000_000                # ns
 # The limits of the README, in ns
-FASTEST = {True: 200.0, False: 230.0}   # a clock of SCK: in thread 0, in any other
+FASTEST = {True: 200.0, False: 233.0}   # a clock of SCK: in thread 0 (5 MHz), in any other (4.3 MHz is 232.6 ns)
 SELECT_HIGH, LEAD, LAG, SCK_HIGH, SCK_LOW = 35, 5, 20, 18, 80
 AROUND = 15.5 + 6.5 + 5                 # of the low half of SCK: the pins both ways, and 5 ns of set-up for the controller
 RELEASE = 52                            # from the select to a free MISO, at the chip
@@ -53,13 +53,12 @@ PLANTS = {
 DEVICE_PLANTS = ("bit",)                # the controller sends bit 6 wrong in the first bytes that end in 0b101
 # Faults that the sessions found and that nobody has corrected yet, each with its smallest case in faults/protocol.py.
 # While a name is here the sessions stay away from it, so that they can look for the next one. Take it out to try again.
-#   "copy": mode 0, a write, and the next rising edge of the clock less than 145 ns after the last one of the write,
-#           for the next select or for another device: the copy of the register that the host reads is moved by one
-#           bit. The shortest times of the README together give 78 ns
-#   "start": `RUN` 0 in a select and `RUN` 1 later. The thread starts with the line unit as the stop left it. The
-#           first select after it reads wrong data, or writes a register that nobody addressed. So does a thread that
-#           starts while the select is low. The sessions stop the thread only between two selects
-OPEN_FAULTS = sessions.open_faults("copy", "start")
+# None is open. Two were, and faults/protocol.py checks both:
+#   "copy": mode 0, a write, and the next rising edge of the clock less than 145 ns after the last one of the write:
+#           the copy of the register that the host reads was moved by one bit
+#   "start": a thread that started in a select, or with the line unit as a stop in a select left it, read wrong data
+#           or wrote a register that nobody addressed. Now a start waits until it has seen the select high
+OPEN_FAULTS = sessions.open_faults()
 
 RATE = {"highest": (1, 1.05), "high": (1.05, 5), "middle": (5, 25), "low": (25, 1e6)}   # in clocks of the fastest one
 NEAR = ["at the limit", "short", "long"]
@@ -102,7 +101,9 @@ HOST = sessions.Group("spi_target.host", {
 STOP = sessions.Group("spi_target.stop", {
     "when": ["around the select", "command", "read", "write"], "started": ["in the select", "after it"],
 }, crosses=[("when", "started")])
-STOP_AT_REST = sessions.Group("spi_target.stop at rest", {"stopped for": {"under 3 us": (0, 3_000), "more": (3_000, 1e9)}})
+# From the moment the host asks for the stop to the moment the thread runs again. The two writes of `RUN` take the
+# host about 10 us each
+STOP_AT_REST = sessions.Group("spi_target.stop at rest", {"stopped for": {"under 30 us": (0, 30_000), "more": (30_000, 1e9)}})
 # What a byte on the wire shows of a change of the host that came while its read was running
 CHANGE = sessions.Group("spi_target.change", {"seen": ["old", "new"], "by": ["the wire", "the host"]},
                         crosses=[("seen", "by")])
@@ -329,11 +330,16 @@ async def host_loop(s, chip, sensor, model, bus, seen):
             want = model.possible(model.host, register, start, get_sim_time("ns")) | seen["maybe"].get(register, set())
             assert got in want, (f"the host reads register 0x{register:02X} from {start:.0f} to {get_sim_time('ns'):.0f} ns: "
                                  f"0x{got:02X}, and it holds {[hex(v) for v in sorted(want)]}")
+            for written, time, value in seen["wire writes"][-40:]:
+                # A byte of the wire that became whole while this call was running: did the host get it?
+                if written == register and time <= get_sim_time("ns") and time + HOST_LAG >= start and len(want) > 1:
+                    s.cover(CHANGE, seen="new" if got == value else "old", by="the host")
         elif call == "write":
             value = s.choice((0x00, 0xFF, 0x55, 0xAA, s.rng.randrange(256), s.rng.randrange(256)))
             # It takes effect at some moment before the call returns: both views get it now, with no end yet
             entries = [model.change(view, register, start, 1e18, value) for view in (model.wire, model.host)]
             seen["writes"].append((register, entries[0]))
+            seen["apart"].discard(register)
             s.note(f"the host writes 0x{value:02X} to register 0x{register:02X} from {start:.0f} ns, the wire is {wire}")
             await chip.host(lambda link: sensor.write_reg(register, value))
             for entry in entries:
@@ -349,7 +355,7 @@ async def host_loop(s, chip, sensor, model, bus, seen):
                 await chip.host(lambda link: sensor.check_errors())
             except lib.SpiTargetError:
                 # A thread that stands still takes no words from the line unit, and that is an error of the chip
-                assert seen["stops"], "check_errors() finds an error, and nobody stopped the thread"
+                assert seen["asked"], "check_errors() finds an error, and nobody stopped the thread"
         s.cover(HOST, call=call, wire=wire, register=which)
         seen["calling"] = False
 
@@ -363,18 +369,19 @@ async def read_all(bus, fastest, count=64):
     return [sum(bit << (7 - i) for i, bit in enumerate(got[8 * k:8 * k + 8])) for k in range(1, count + 1)]
 
 
-async def stopper(s, chip, place, bus, after_ns):
+async def stopper(s, chip, place, bus, seen, after_ns):
     """The host stops the thread at some moment around a select, and starts it again. What the wire did at the stop."""
     await delay(max(after_ns, 0) + s.rng.uniform(0, 70))
     asked, when = get_sim_time("ns"), bus.state
+    # A call of the host that runs while the thread stands still may already find the error of the line unit
+    seen["asked"] += 1
     await chip.stop(place["thread"], place["cluster"])
+    stopped = get_sim_time("ns")
     await delay(s.choice((s.rng.uniform(100, 3_000), s.rng.uniform(3_000, 100_000))))
-    if "start" in OPEN_FAULTS and not bus.cs.read():
-        await bus.cs.rising()
-        await delay(s.rng.uniform(60, 3_000))
     await chip.start(place["thread"], place["cluster"])
-    s.note(f"the host stops the thread from {asked:.0f} ns, the wire is {when}, and it runs again at {get_sim_time('ns'):.0f} ns")
-    return when, asked, get_sim_time("ns")
+    s.note(f"the host stops the thread from {asked:.0f} to {stopped:.0f} ns, the wire is {when}, and it runs again at "
+           f"{get_sim_time('ns'):.0f} ns")
+    return when, asked, stopped, get_sim_time("ns")
 
 
 async def session(dut, s):
@@ -394,8 +401,11 @@ async def session(dut, s):
         sensor = await chip.host(lambda link: lib.SpiSensor(link, **where))
         if place["host_reads"]:
             chip.spawn(sessions.host_reads(chip, s, place["cluster"]))
+        # apart: registers that a stop left different for the host and for the wire. written at: when each register
+        # of the select of a stop was whole on the wire
         seen = dict(over=False, selects=0, writes=[], falls=[], dirty=False, stops=0, maybe={}, spans=[], hold=False,
-                    calling=False)
+                    calling=False, apart=set())
+        seen["written at"], seen["wire writes"], seen["asked"] = {}, [], 0
         host = chip.spawn(host_calls(s, chip, sensor, model, bus, seen)) if s.chance(0.7) else None
         pins = [bus.cs, bus.ck, bus.si, bus.so]
         fmt = device.Format(mode=place["mode"], width=8)
@@ -403,11 +413,14 @@ async def session(dut, s):
         checker = None
         await delay(2_000 + s.rng.uniform(0, 200))
         budget = 2.5e6                  # ns of wire in a session
-        before, then_cut, after_write = "whole", None, False
+        before, then_cut = "whole", None
 
-        async def judge_stop(asked, over, extra=0):
+        async def judge_stop(asked, stopped, over, extra=0):
             """After a stop and a start: a read of the 64 registers must be right, for the wire and for the host, and
             only the registers of the select of the stop may have changed."""
+            # README: "A stop in the microsecond after a written byte can leave that register different for the host
+            # and the wire, until the next write." The stop takes effect somewhere between `asked` and `stopped`
+            near_stop = {register for register, time in seen["written at"].items() if asked - 1_200 <= time <= stopped + 200}
             seen["spans"].append((asked, over + 100))
             seen["stops"] += 1
             seen["hold"] = True
@@ -428,18 +441,25 @@ async def session(dut, s):
                     f"after the stop register 0x{register:02X} reads 0x{on_wire[register]:02X} on the wire and "
                     f"0x{at_host[register]:02X} for the host, and it holds {[hex(v) for v in sorted(want)]}. "
                     f"{sum(a != b for a, b in zip(on_wire, at_host))} registers differ between wire and host")
-                assert at_host[register] == on_wire[register], (
-                    f"after the stop register 0x{register:02X} is 0x{at_host[register]:02X} for the host and "
-                    f"0x{on_wire[register]:02X} on the wire")
+                if register in near_stop and at_host[register] != on_wire[register]:
+                    assert at_host[register] in want, (
+                        f"after the stop register 0x{register:02X} is 0x{at_host[register]:02X} for the host, and it "
+                        f"holds {[hex(v) for v in sorted(want)]}")
+                    seen["apart"].add(register)
+                else:
+                    assert at_host[register] == on_wire[register], (
+                        f"after the stop register 0x{register:02X} is 0x{at_host[register]:02X} for the host and "
+                        f"0x{on_wire[register]:02X} on the wire")
                 time = get_sim_time("ns")
                 if len(want) > 1:
                     model.change(model.wire, register, time, time, on_wire[register])
-                    model.change(model.host, register, time, time, on_wire[register])
+                    model.change(model.host, register, time, time, at_host[register])
             # The thread counts from 0 again: the read of all registers, and the select of the stop if it saw its
             # first byte
             assert counted - extra in (1, 2), \
                 f"transactions() says {counted} after a stop, a start and {1 + extra} or {2 + extra} selects"
             seen.update(selects=counted, dirty=False, maybe={}, hold=False)
+            seen["written at"] = {}
 
         for number in range(s.between(4, 40)):
             if budget < 20_000:
@@ -479,7 +499,7 @@ async def session(dut, s):
             idle, idle_bin = near(s, SELECT_HIGH, bus.least)
             used_registers = addresses(command | first, count)
             stopping = s.chance(0.05)
-            in_select = stopping and s.chance(0.7) and "start" not in OPEN_FAULTS
+            in_select = stopping and s.chance(0.7)
 
             def whole_byte(index, time, kind=kind, used_registers=used_registers, data=data, stopping=in_select):
                 """A byte is whole on the wire. From now on a write is in its register, and the host may read it."""
@@ -488,11 +508,12 @@ async def session(dut, s):
                     seen["selects"] += 1                # the thread counts a select when its first byte is whole
                 if stopping and kind == "write" and index and register != WHO_AM_I:
                     seen["maybe"].setdefault(register, set()).add(data[index - 1])  # a thread that stands still may miss it
+                    seen["written at"][register] = time
                 elif kind == "write" and index and register != WHO_AM_I:
+                    seen["apart"].discard(register)
+                    seen["wire writes"].append((register, time, data[index - 1]))
                     model.change(model.wire, register, time, time, data[index - 1])
                     model.change(model.host, register, time, time + HOST_LAG, data[index - 1])
-            if "copy" in OPEN_FAULTS and place["mode"] == 0 and after_write and idle < 200:
-                idle, idle_bin = idle + 200, "short"
             plan = dict(clocked=clocked, pauses=pauses, lead=lead, lag=lag, low=low, high=high, whole=whole_byte)
             # A clock for other devices first, in some selects
             if s.chance(0.12):
@@ -500,8 +521,6 @@ async def session(dut, s):
                 gap, gap_bin = near(s, LAG, bus.least)
                 drive = place["others"] and s.chance(0.7)
                 await delay(RELEASE + 10)               # our output is free before another device uses the wire
-                if "copy" in OPEN_FAULTS and place["mode"] == 0 and after_write:
-                    await delay(200)
                 bus.state = "clock for others"
                 await bus.others(clocks, period, drive, gap)
                 bus.state = "at rest"
@@ -512,9 +531,9 @@ async def session(dut, s):
                 # While the select is high: the next select is judged like any other
                 await delay(RELEASE + 10)
                 seen["dirty"] = True
-                when, asked, started = await stopper(s, chip, place, bus, 0)
+                when, asked, stopped, started = await stopper(s, chip, place, bus, seen, 0)
                 s.cover(STOP_AT_REST, **{"stopped for": started - asked})
-                await judge_stop(asked, started)
+                await judge_stop(asked, stopped, started)
                 budget -= 70 * 8 * fastest * 1.5
             if not in_select:
                 await bus.time.wait(idle)
@@ -525,7 +544,9 @@ async def session(dut, s):
             if in_select:
                 seen["dirty"] = True
                 wire_ns = lead + clocked * period + sum(length for length, _ in pauses.values()) + lag
-                stop = chip.spawn(stopper(s, chip, place, bus, s.rng.uniform(-idle, 1.2 * wire_ns)))
+                # One stop in four is asked just before the select, so that some of them end inside it
+                after = s.choice((s.rng.uniform(-idle, 0), *[s.rng.uniform(0, 1.2 * wire_ns) for _ in range(3)]))
+                stop = chip.spawn(stopper(s, chip, place, bus, seen, after))
                 bus.state = "at rest"
                 await bus.time.wait(idle)
                 bus.state = "command"
@@ -540,12 +561,13 @@ async def session(dut, s):
                 raise seen["error"]
             if in_select:
                 # What this select read and wrote is not judged. The next one must be right in all.
-                when, asked, started = await stop
+                when, asked, stopped, started = await stop
+                seen["falls"].append(fall)              # its output turns on like that of any other select
                 s.cover(STOP, when="around the select" if when == "at rest" else when,
                         started="in the select" if started < rise else "after it")
-                await judge_stop(asked, max(started, rise))
+                await judge_stop(asked, stopped, max(started, rise))
                 budget -= rise - fall + idle + 70 * 8 * fastest * 1.5
-                before, then_cut, after_write = "whole", None, False
+                before, then_cut = "whole", None
                 continue
             budget -= rise - fall + idle
             seen["falls"].append(fall)
@@ -568,7 +590,6 @@ async def session(dut, s):
                     bytes=max(whole, 0), address=first, rate=period / fastest, shape=shape, lead=lead_bin, lag=lag_bin,
                     turn=int(s.phase), part=s.phase % 1, before=before,
                     **{"passes the last": bool(command & NEXT) and first + max(whole, 0) > 64, "high before": idle_bin})
-            after_write = kind == "write" and whole > 0
             if then_cut:
                 s.cover(CUT, **then_cut, then=kind)
             then_cut = None
@@ -600,6 +621,11 @@ async def session(dut, s):
             want = model.now(model.wire, register)
             assert on_wire[register] in want, (f"at the end register 0x{register:02X} reads 0x{on_wire[register]:02X} on "
                                                f"the wire, and it holds {[hex(v) for v in sorted(want)]}")
+            if register in seen["apart"]:
+                want = model.now(model.host, register)
+                assert at_host[register] in want, (f"at the end register 0x{register:02X} is 0x{at_host[register]:02X} for "
+                                                   f"the host, and it holds {[hex(v) for v in sorted(want)]}")
+                continue
             assert at_host[register] == on_wire[register], (f"at the end register 0x{register:02X} is 0x{at_host[register]:02X} "
                                                            f"for the host and 0x{on_wire[register]:02X} on the wire")
         assert count == seen["selects"] & 0xFFFF, f"transactions() says {count} after {seen['selects']} selects of a byte or more"

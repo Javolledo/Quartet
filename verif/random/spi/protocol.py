@@ -104,10 +104,10 @@ def planted(name):
 
 # Faults that the sessions found and that nobody has corrected yet, each with its smallest case in faults/protocol.py.
 # While a name is here the sessions let it pass, so that they can look for the next one. Take it out to try again.
-#   "cut": the thread starts again between two calls of one select, just after the driver has looked for that, or
-#          between two buffers of one call, where the driver does not look. CS has gone high, the rest makes a new
-#          select, and the host is told nothing
-OPEN_FAULTS = sessions.open_faults("cut")
+# None is open. "cut" was one: a select that a start of the thread cut between two calls or two buffers, and the host
+# was told nothing. Now the call ends with an SpiError, and faults/protocol.py checks it.
+OPEN_FAULTS = sessions.open_faults()
+POLL = 0x300                # an address of data memory that the driver reads while a transfer runs
 
 
 class Scripted(device.Target):
@@ -270,6 +270,9 @@ async def load(chip, s, place, fmt):
     if place["neighbours"]:
         others = [t for t in range(4) if t != place["thread"]]
         sessions.busy_neighbours(board, assemble, others, place["cluster"], group=(place["group"] + 1) % 4)
+    # The word that the driver reads while it waits (poll_addr). On the RTL a word that nobody wrote is unknown, so
+    # it is written once, before the load, which puts there what the board has for it
+    await chip.write(place["cluster"], POLL, 0)
     await chip.load(board)
 
 
@@ -344,7 +347,7 @@ async def words_session(s, chip, place):
 
             def talk(link, call=call, keep=keep):
                 return spi.transfer(call["words"], mode=fmt["mode"], width=width, lsb=fmt["lsb"], div=call["div"],
-                                    mid=call["mid"], hold_cs=keep, poll_addr=s.choice((None, 0x300)))
+                                    mid=call["mid"], hold_cs=keep, poll_addr=s.choice((None, POLL)))
             try:
                 got += await chip.host(talk)
             except lib.SpiError as error:
@@ -381,14 +384,6 @@ async def words_session(s, chip, place):
             bus.target.answers = []
             mode_before, div_before = fmt["mode"], calls[-1]["div"]
             fmt = {**fmt, "div": spi._div, "mid": spi._mid}
-            continue
-        parts = sum(-(-len(call["halves"]) // lib.MAX_WORDS) for call in calls)     # buffers that the driver gives
-        if "cut" in OPEN_FAULTS and stop is not None and parts > 1 and len(bus.selects) == before + 2:
-            s.note("open fault 'cut': the select was cut between two calls or buffers and the host was told nothing")
-            chip.report.violations.clear()
-            bus.target.answers = []
-            mode_before, div_before = fmt["mode"], calls[-1]["div"]
-            fmt = {**fmt, "div": calls[-1]["div"], "mid": calls[-1]["mid"]}
             continue
         chip.report.clean()
         # Nothing lost, nothing twice, nothing invented, in both directions

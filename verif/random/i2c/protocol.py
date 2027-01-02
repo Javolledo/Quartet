@@ -582,8 +582,10 @@ async def session(dut, s):
                 s.cover(MEMORY, call="write", bytes=count, pages=pages, **{
                     "from": "inside a page" if offset % 8 else "start of a page", "write cycle": place["cycle_ns"]})
             else:
-                count = s.choice((1, s.between(2, 8), s.between(9, 60)))
+                count = s.choice((1, s.between(2, 8), s.between(9, 16), s.between(9, 60)))
                 offset = s.rng.randrange(256 - count + 1)
+                if s.chance(0.3):
+                    offset -= offset % 8                # the start of a page, as for the writes
                 s.note(f"{now():.0f} ns: memory.read({offset}, {count})")
                 got, error = await call(lambda: memory.read(offset, count), worst(1, count))
                 assert error is None, f"memory.read({offset}, {count}) raised {type(error).__name__}: {error}"
