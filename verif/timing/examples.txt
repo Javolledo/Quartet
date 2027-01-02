@@ -98,9 +98,10 @@ waitt r3 #1 | may be 3 late
 # 2.5 us, from 51 MHz to 60
 ld r7, [T_TURN] | r7 = 128..150
 # "only the wait counts": after the end of a packet has been seen, the program takes up to 150 clocks to decide, with any clock. If that
-# is later than the deadline the answer goes then. The README has what it gives in bits, measured: 6.3 at 60 MHz and 7.5 at 51
+# is later than the deadline the answer goes then. The README has what it gives in bits, measured: 6.42 at 58.5 MHz and 7.42 at 51
 waitt r7 | may be 150 late
 jr r1 | to set_address, set_config, clear_halt, set_halt, set_idle, set_protocol
+ret | to acked, listen
 
 = usb_full/answer.s
 jr r0 | to end, acked, arm, setup

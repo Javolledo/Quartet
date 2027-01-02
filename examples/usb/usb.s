@@ -279,7 +279,7 @@ setup:  cmpi  r0, DATA0
         bnz   bad
         ld    r0, [W_ACK]
         call  send
-        ld    r7, [TOK0]
+acked:  ld    r7, [TOK0]
         st    r7, [NEXT_TOK]
         ld    r7, [W_DATA1]
         st    r7, [PID0]
