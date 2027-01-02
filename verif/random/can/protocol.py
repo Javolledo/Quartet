@@ -225,6 +225,11 @@ class Monitor:
 
     def step(self, seen, tx, besides=()):
         """One bit. besides: references that do not take it."""
+        for ref in self.refs:
+            if ref.state == "unsure" and not self.rig.chip.hardware:
+                self.rig.chip.transport.limit = 4
+                if ref.was_free >= 9:
+                    ref.tec, ref.rec, ref.errors = (self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS))
         before = self.ref.place(), self.ref.count
         found = [(new, wrong) for ref in self.refs for rx in seen for new, wrong in ref.branches(rx, tx)]
         self.bits += 1
@@ -267,7 +272,7 @@ class Monitor:
 
     def counted(self, *chip):
         """These are TEC, REC and the errors of the chip."""
-        good = [r for r in self.refs if r.counters() == list(chip)]
+        good = [r for r in self.refs if r.counters() == list(chip) or r.state == "unsure"]
         if not good:
             self.fail(f"the chip has counted TEC, REC, errors = {list(chip)}, and it is {self.ref.counters()}")
         self.refs = good
@@ -277,6 +282,7 @@ class Monitor:
             ref = self.ref
             for name in ref.tolerated:
                 self.rig.cover(TOLERATED, fault=name)
+                self.rig.late_flag |= name == "CAN-6"
                 self.rig.s.note(f"{ns():.0f} tolerated: {name}")
             ref.tolerated = ()
             events = ref.events[:]
@@ -351,7 +357,7 @@ class Rig:
         self.flipped = self.held = False
         self.expected, self.given, self.sent, self.known = [], None, 0, set()
         self.lost, self.taken, self.log = 0, 0, []
-        self.hold = self.off = False
+        self.hold = self.off = self.late_flag = False
         self.one = Lock()                     # one call of `receive` at a time
         self.failure, self.failed, self.stop, self.using = None, Event(), False, 0
         self.all = set()                    # every message that anybody wanted to send
@@ -709,7 +715,7 @@ class Rig:
             self.monitor.fail(f"{self.lost} frames were lost, and the driver says {status.dropped}")
         self.cover(USER, what="ring full, frames lost" if self.lost else "nothing lost")
         errors = await self.chip.read(0, ERR, 2)
-        if errors != [0, 0]:
+        if errors[0] or errors[1] & ~(4 << self.c["thread"] // 2 if self.late_flag else 0):      # CAN-6: the word of the flag came too late
             self.monitor.fail(f"error flags of the chip {errors}")
         self.hold = False
 

@@ -393,6 +393,7 @@ class Rig:
 
     async def both_low(self, time, where):
         """SE0 that is too long for an end: a reset from 2.5 us on if the device wants, and from 10 ms on in any case (7.1.7.5)."""
+        await self.wire.until(self.wire.end + 2 * BIT)              # as before any packet: 7.1.18.1
         self.s.note(f"{ns():.0f} both lines low for {time:.0f} ns, {where}")
         self.cover(RESET, time=time, state=self.ref.state, where=where)
         await self.wire.low(time)
@@ -499,7 +500,7 @@ class Rig:
         answer = await self.transaction(SETUP, 0, 0, setup_bytes(kind, request, value, index, length), "setup")
         if answer is None or cut == "setup":
             return None
-        right = self.ref.look_up(kind, request, value, index, length)
+        every = [ref.look_up(kind, request, value, index, length) or b"" for ref in self.refs]    # more than one after a request that was left open
         refused = lambda: self.cover(REQUEST, name=name, state=before, answer="refused") or "refused"
         result, toggle = b"", 1
         if kind & 0x80 and length:
@@ -527,8 +528,11 @@ class Rig:
         if answer is None:
             return None
         if kind & 0x80 and length and cut is None:
-            if "report" not in name and name != "get report" and result != (right or b"")[:length]:
-                self.fail(f"the host has read {result.hex()}, and it is {right.hex()}")
+            right = next((data for data in every if data[:length] == result), None)
+            if "report" in name:
+                right = every[0]
+            elif right is None:
+                self.fail(f"the host has read {result.hex()}, and it is {' or '.join(data.hex() for data in every)}")
             size = len(right)
             self.cover(LENGTH, against="less" if length < size else "equal" if length == size else "more", packets=len(result) // 8 + 1,
                        full=len(result) % 8 == 0)

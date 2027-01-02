@@ -350,7 +350,7 @@ class Device:
         elif (kind, request) == (0, 9):
             self.config, self.ep1, self.halted = value, 0, False
         elif (kind, request) == (1, 11):
-            self.ep1 = 0
+            self.ep1, self.halted = 0, False            # 9.1.1.5: the status of its endpoints too
         elif (kind, request) == (2, 1):
             self.ep1, self.halted = 0, False
         elif (kind, request) == (2, 3):

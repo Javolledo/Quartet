@@ -218,12 +218,12 @@ async def passive_flag_of_five(dut, rate):
 
 
 @cocotb.test()
-@cocotb.parametrize(size=(1, 2), place=(12, 13))
+@cocotb.parametrize(size=(1, 2), place=(0, 12, 13))
 async def flag_of_six_bits(dut, size, place):
-    """The chip sends, and does not see its dominant RTR bit (12) or IDE bit (13), and with `size` 2 also not the bit after it. Its error
+    """The chip sends, and does not see its start bit (0), its dominant RTR bit (12) or IDE bit (13), and with `size` 2 also not the bit after it. Its error
     flag begins with the next bit and has 6 dominant bits: 3.2.3.1. Which of the two bits is wrong depends on the rate and on the turn of
     the thread, so the phase goes with the bit."""
-    rate, turn = 800_000, {12: 3, 13: 0}[place]
+    rate, turn = 800_000, {0: 0, 12: 3, 13: 0}[place]
     chip, board, bit = Chip(dut, {"ui3": 0, "uio5": 1}), Board(), 1e9 / rate
     port = can.add(board, rate=rate, pins=("ui3", "uio5"))
     chip.pull("uio5", rise_ns=20)
@@ -241,6 +241,7 @@ async def flag_of_six_bits(dut, size, place):
         await delay(40 * bit)
         fall = cocotb.start_soon(out.falling())
         await chip.host(lambda link: can.Can(link, port).start(0x555, b""))      # no stuff bit before RTR
+        hidden = not place
         await fall
         start = get_sim_time("ns")
         log = []
@@ -250,7 +251,8 @@ async def flag_of_six_bits(dut, size, place):
                 await out.change()
                 log.append((get_sim_time("ns"), out.read()))
         cocotb.start_soon(edges())
-        await delay((place - .05) * bit)
+        if place:
+            await delay((place - .05) * bit)
         hidden = True
         change.set()
         await delay(size * bit)

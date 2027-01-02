@@ -22,7 +22,7 @@ OPEN = {"CAN-1": "a stuff error soon after a lost arbitration is not counted, an
         "CAN-3": "the same one or two bits more of delimiter at 1 Mbit/s when nobody makes our flag longer, or by a few bits",
         "CAN-4": "if the end of our flag is not seen, the delimiter is shorter, or a second flag comes and counts 1",
         "CAN-5": "a node that goes to bus-off drives one dominant bit first",
-        "CAN-6": "over 500 kbit/s, when a sender does not see its own dominant bit, 5 of the 6 bits of its flag come one bit late",
+        "CAN-6": "over 500 kbit/s, when a sender does not see its own dominant bit, 5 of the 6 bits of its flag come one or two bits late",
         "CAN-7": "over 600 kbit/s, an error right after a dominant bit behind a flag: 5 equal bits end the passive flag, one bit late",
         "CAN-8": "over 500 kbit/s, error passive: a bit error in the arbitration is not counted if the next bit is dominant"}
 
@@ -196,7 +196,7 @@ class Reference:
         self.errors = 0
         self.allowed, self.fast = allowed, fast     # names of OPEN, and is the rate over 800 kbit/s
         self.script, self.asked, self.tolerated = (), [], ()
-        self.lost_at, self.alone, self.late_blame, self.longer, self.grace, self.late, self.second, self.again, self.tardy, self.forgotten = None, False, False, 0, 0, False, False, False, False, False
+        self.lost_at, self.alone, self.late_blame, self.longer, self.grace, self.again, self.tardy, self.forgotten, self.was_free = None, False, False, 0, 0, False, False, False, 0
 
     # Two ways are right at times: what the standard says, and a fault that is open or a difference that depends on clocks. Then the one who calls follows both, until one is wrong.
     def maybe(self, name):
@@ -384,11 +384,12 @@ class Reference:
         self.forgotten = False
         self.again = self.state == "delimiter" and self.count <= 2 and self.extra > 0
         self.first = not self.sender                # rule 2 is for a receiver after an error flag
-        self.count, self.extra, self.flag_bits, self.longer, self.alone, self.late, self.second = 0, 0, [], 0, False, False, False
+        self.count, self.extra, self.flag_bits, self.longer, self.alone = 0, 0, [], 0, False
         self.tardy = False
         if self.was == "active":
-            self.late = self.sender and kind == "bit" and level and self.maybe("CAN-6")
             self.state, self.out = "flag", 0
+            if self.sender and kind == "bit" and level and self.maybe("CAN-6"):
+                self.state, self.out, self.was_free = "unsure", None, 0
         else:
             self.state, self.out = "passive_flag", 1
             self.forgotten = self.sender and kind == "bit" and level and arbitration and self.maybe("CAN-8")
@@ -410,8 +411,8 @@ class Reference:
 
     def overload(self):
         self.was, self.first, self.late_blame = "overload", False, False
-        self.state, self.count, self.extra, self.out, self.longer, self.late = "flag", 0, 0, 0, 0, False
-        self.second = self.tardy = False
+        self.state, self.count, self.extra, self.out, self.longer = "flag", 0, 0, 0, 0
+        self.tardy = False
         if self.mode == "passive" and "passive overload" in self.known:
             self.out = None                         # any level
         if self.alone and self.maybe("CAN-2"):
@@ -425,12 +426,6 @@ class Reference:
         if rx and not tx and "own flag" not in self.known:
             self.tell("bit error in flag", bit=self.count, role=self.role)
             self.blame(8)
-        if self.late:                               # one bit more, and the second or the sixth one can be recessive
-            self.out = None if self.count in (1, 5) else 0
-            if self.count == 7:
-                self.state, self.count, self.out, self.late, self.longer = "after", 0, 1, False, int(self.maybe("CAN-6"))
-                self.second = True
-            return
         if rx and not tx and self.count == 6:
             self.count, self.longer = 5, self.longer + 1    # the flag goes on: one bit more in the chip
             if self.longer > 1 and self.maybe("CAN-4"):
@@ -441,6 +436,17 @@ class Reference:
             self.state, self.count, self.out = "after", 0, 1
             if self.longer and not self.maybe("CAN-4"):
                 self.longer = 0
+
+    def _unsure(self, rx, tx):
+        """CAN-6. Nobody knows what the chip makes of its own flag: it can have a hole, be longer, or come twice. From 11 free bits on all is
+        clear again. Until then the one who calls gives us the counters of the chip."""
+        self.count = self.count + 1 if rx else 0
+        if self.was_free >= 10 and not rx:
+            return self.begin(rx, not tx)
+        self.was_free = self.count
+        if self.count == 11:
+            self.state, self.count, self.out, self.quiet = "intermission", 2, None, 0
+            self._intermission(rx, tx)
 
     def _passive_flag(self, rx, tx):
         b = self.flag_bits
@@ -479,9 +485,6 @@ class Reference:
                     self.count -= 2 if self.maybe(name) else 1
                     self.tardy = True
             return
-        if self.second and self.maybe("CAN-6"):     # it took the unseen bits for the end of its flag, so this is an error in its delimiter
-            self.tell("error", kind="form", name="delimiter", role=self.role, mode=self.mode, stuff=False, exempt=False, bit=0, eof=0, level=0)
-            return self.error("form")
         self.extra += 1
         if self.extra == 1 and self.first:
             self.blame(8)

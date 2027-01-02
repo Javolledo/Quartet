@@ -38,3 +38,27 @@ async def jitter(dut, ppm, hz=60_000_000):
             good = tenths / 10
         print(f"RESULT {hz} Hz, clock {ppm} ppm: all understood up to {75 * good:.0f} ns to the next edge and {45 * good:.0f} ns for pairs; "
               f"with {tenths / 10:.1f} times the limits {missed} of 40 are lost")
+
+
+@cocotb.test()
+@cocotb.parametrize(ppm=(0, 14900, -14900), jitter=(0, .5, 1), hz=(60_000_000, 51_000_000))
+async def both_low_in_the_edges(dut, ppm, jitter, hz):
+    """Each edge has both lines low for a time, up to the 210 ns of table 7-10. The chip takes its bits from D- alone, so its edges come early
+    or late by half of that. How long can it be, beside the jitter and the clock?"""
+    rng, good = random.Random(6), 0
+    async with rig(dut, chip_ppm=ppm, hz=hz) as r:
+        await faults.reset(r)
+        r.wire.jitter = jitter
+        for gap in range(30, 211, 20):
+            missed = 0
+            for _ in range(60):
+                await answer(r, usb.token_bits(usb.SETUP, 0, 0), 18 + rng.random(), gap=gap)
+                body = rng.choice((bytes(8), b"\xff" * 8, bytes([0x80, 6, 0, 1, 0, 0, 0xFC, 0]), rng.randbytes(8)))
+                if usb.unspecified(body) or body[1] == 5:
+                    continue
+                raw, _ = await answer(r, usb.data_bits(usb.DATA0, body), 2 + 5 * rng.random(), gap=gap, more=rng.choice((0, .95)))
+                missed += raw is None
+            if missed:
+                break
+            good = gap
+        print(f"RESULT {hz} Hz, clock {ppm} ppm, jitter {jitter}: all understood with both lines low for {good} ns; with {gap} ns {missed} of 60 are lost")

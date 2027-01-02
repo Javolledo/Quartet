@@ -165,7 +165,7 @@ async def run(dut, protocol, session, limit_ms=200):
             print(f"\n{protocol} seed {seed} FAILED: {type(error).__name__}: {text[0][:300]}", flush=True)
             if os.environ.get("QUARTET_TRACE"):
                 traceback.print_exception(error)
-            for line in s.notes[-12:]:
+            for line in s.notes[-int(os.environ.get("QUARTET_NOTES", "12")):]:
                 print("   " + line, flush=True)
             print(f"repeat: {command(protocol, seed)}\n", flush=True)
             # After the time limit a task of the host may still be alive. Nothing that follows could be trusted.
