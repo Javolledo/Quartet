@@ -13,7 +13,8 @@
         ldi   r0, 0
         st    r0, LU.CTRL       ; both directions and the eFPGA begin again
         st    r0, LU.TXC
-        teste LU.TXE | LU.RXF | LU.EV0
+        ld    r0, LU.RXD        ; clears both rfull and LU.RXF while RXEN is off
+        teste LU.TXE | LU.EV0
         ld    r4, [TAIL]
         own   r4, r4
         ld    r5, [TXC_LONG]

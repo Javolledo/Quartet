@@ -29,7 +29,7 @@ print(head.receive(3))                                  # [(("position", 0), ("p
 - `Head.receive(count)` returns each axis as `("position", n)`, `("position18", n)`, `("command", (code, parameter))` or `("error", bits)`. `Head.send_status([(x, y), ...], kind)` gives one status to each frame, and the last one stays. The one that already waits in the chip goes before them: after the load it is `first` of `add_head`, (0, 0). `counts()`: frames lost without room, and frames without 20 bits.
 - Positions have no sign, 32768 is the centre. sigrok prints 32768 to 65535 as n - 65536. It shows a status without its last bit, `bits >> 1`, and not the first one. It reads 18-bit positions wrong: it takes their low 16 bits for the high ones.
 
-**Resources:** each end 2 threads, 1 line unit, 93 program words, 512 data words. 15 LUTs the controller, 16 the head. With `status=False` the controller is 1 thread, 45 program words, 256 data words.
+**Resources:** each end 2 threads, 1 line unit, 95 program words, 512 data words. 15 LUTs the controller, 16 the head. With `status=False` the controller is 1 thread, 46 program words, 256 data words.
 
 **Limits at 60 MHz, measured on the model:**
 - Controller: 2 MHz without a pause as long as the host sends, and 72,000 frames per second if it also reads each status (host SPI at 8 MHz). Above, CLK waits high between frames. Bursts of 62 frames have no pause up to 7.5 MHz. At 10 MHz CLK waits high 0.5 µs after each frame. The status may come up to one period less 67 ns after the falling edge, 89 with pads: 411 ns at 2 MHz.

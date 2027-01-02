@@ -640,3 +640,65 @@ async def controller_stop_and_start(dut):
             assert model.frames[-5:] == [(frame("position", k),) * 2 for k in range(5)], model.frames
             assert got == [(0x4000, 0x4001)] * 5, got
             chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+async def restart_old_events(dut):
+    """Stop and start both threads with old MAIL0, LU.RXF and LU.EV0: no lost/BAD frame and no ERR2 overrun."""
+    from quartet import isa
+
+    # 1. Unread LU.RXD (LU.RXF + rfull) across a joint stop/start must not raise ERR2.OVERRUN.
+    board, programs = build(busy=False)
+    async with Chip(dut, CONTROLLER, host_hz=None) as chip:
+        await chip.load(board, programs)
+        await chip.stop(1)
+        await chip.host(lambda link: xy.Controller(link).send([(100, 200)]))
+        await delay(15_000)
+        flags = await chip.read(0, isa.sys_address("FLAGS"))
+        assert flags & 0x0600 == 0x0600, f"expected LU0.RXF and LU0.EV0 set, FLAGS={flags:04x}"
+        await chip.stop(0)
+        await chip.write(0, isa.sys_address("ERR2"), 0x3F)       # clear any pre-restart overrun
+        assert await chip.read(0, isa.sys_address("ERR2")) == 0
+        await chip.write(0, 0x600, 3)
+        await delay(1_000)
+        model = HeadModel(chip, xy.CONTROLLER_PINS, clk_hz=2e6, status=[(0x50000, 0x50004)] * 10)
+        await chip.host(lambda link: ((port := xy.Controller(link)).clear(), port.send([(1, 2), (3, 4)])))
+        await delay(30_000)
+        got, counts = await chip.host(lambda link: (
+            (port := xy.Controller(link)).receive(),
+            port.counts(),
+            port.check_errors(),
+        )[:2])
+        assert got == [(0x4000, 0x4001)] * 2, got
+        assert counts == (0, 0), counts
+        assert len(model.frames) == 2
+        chip.report.clean()
+
+    # 2. Old MAIL0 with LU.RXF and LU.EV0 on threads=(1, 0): receive.s must wait for send.s to reset LU.
+    board, programs = build(busy=False, controller={"threads": (1, 0)})
+    async with Chip(dut, CONTROLLER, host_hz=None) as chip:
+        await chip.load(board, programs)
+        await chip.stop(0)
+        await chip.stop(1)
+        await chip.start(1)                                     # send.s raises MAIL0 on stopped thread 0
+        await chip.host(lambda link: xy.Controller(link, threads=(1, 0)).send([(100, 200)]))
+        await delay(15_000)                                     # frame completes: LU0.RXF and LU0.EV0 set
+        await chip.stop(1)
+        await chip.write(0, isa.sys_address("ERR2"), 0x3F)       # clear any pre-restart overrun
+        assert await chip.read(0, isa.sys_address("ERR2")) == 0
+        flags = await chip.read(0, isa.sys_address("FLAGS"))
+        assert flags & 0x0601 == 0x0601, f"expected t0 MAIL0 + LU0.RXF + LU0.EV0, FLAGS={flags:04x}"
+        await chip.write(0, 0x600, 3)                           # start both threads together
+        await delay(1_000)
+        model = HeadModel(chip, xy.CONTROLLER_PINS, clk_hz=2e6, status=[(0x50000, 0x50004)] * 10)
+        await chip.host(lambda link: ((port := xy.Controller(link, threads=(1, 0))).clear(), port.send([(1, 2), (3, 4)])))
+        await delay(30_000)
+        got, counts = await chip.host(lambda link: (
+            (port := xy.Controller(link, threads=(1, 0))).receive(),
+            port.counts(),
+            port.check_errors(),
+        )[:2])
+        assert got == [(0x4000, 0x4001)] * 2, got
+        assert counts == (0, 0), counts
+        assert len(model.frames) == 2
+        chip.report.clean()

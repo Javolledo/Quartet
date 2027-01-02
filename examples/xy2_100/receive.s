@@ -8,13 +8,14 @@
 .equ FIRST, 64          ; the ring: 64 slots up to the end of the page. One is always free
 .equ SLOT, 3
 
+        teste MAIL0
         waite MAIL0
         ld    r4, [HEAD]
         own   r4, r4
 
-frame:  waite LU.RXF
+frame:  waite LU.RXF            ;! old LU.RXF: send.s reads LU.RXD before signal PARTNER
         ld    r1, LU.RXD
-        teste LU.EV0
+        teste LU.EV0            ;! old LU.EV0: send.s clears LU.EV0 before signal PARTNER
         bnz   bad
         st    r1, [r4]
         waite LU.RXF
