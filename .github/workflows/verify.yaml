@@ -72,6 +72,10 @@ jobs:
         run: .venv/bin/python -B verif/timing/examples.py --jobs 4
       - name: The drivers write only what those proofs assume
         run: .venv/bin/python -B verif/timing/ranges.py
+      - name: The tool that looks for old events, against the C++ model
+        run: PYTHONPATH=sw .venv/bin/python -B verif/flags/check.py --seed 1 --programs 2000 --jobs 4
+      - name: Errors planted in that tool
+        run: PYTHONPATH=sw .venv/bin/python -B verif/flags/mutants.py --programs 2000 --seed 1 --jobs 4
       - name: The server of the demo board, and the errors planted in the link
         run: .venv/bin/python -B sw/demo_board/tests/usb_link.py --seed 1
 
