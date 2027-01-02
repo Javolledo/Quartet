@@ -17,7 +17,10 @@ long as nothing reads the differing value.
 python -B verif/flags/check.py --seed 1 --programs 2000 --jobs 4
 python -B verif/flags/check.py --seed 2001 --programs 10000 --jobs 4
 python -B verif/flags/mutants.py --programs 2000 --seed 1 --jobs 4
+python -B verif/flags/examples.py > verif/flags/examples.txt
 ```
+
+The last one runs the tool on every program of the examples and fails if one has a finding that nobody has judged. [`examples.txt`](examples.txt) is its output, with the reason of each finding that was accepted.
 
 **Numbers:**
 

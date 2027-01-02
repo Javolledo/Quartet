@@ -72,6 +72,8 @@ jobs:
         run: .venv/bin/python -B verif/timing/examples.py --jobs 4
       - name: The drivers write only what those proofs assume
         run: .venv/bin/python -B verif/timing/ranges.py
+      - name: No example can take an old event for a new one, or it says why that is right
+        run: .venv/bin/python -B verif/flags/examples.py
       - name: The tool that looks for old events, against the C++ model
         run: PYTHONPATH=sw .venv/bin/python -B verif/flags/check.py --seed 1 --programs 2000 --jobs 4
       - name: Errors planted in that tool

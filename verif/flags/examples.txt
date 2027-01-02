@@ -1,98 +1,108 @@
-# Old event flags in examples/**/*.s (checked with python -m quartet.flags).
-# waits = total `waite` and `teste` instructions in the assembled program.
-# Pins for lin/* and ps2/* come from verif/timing/examples.txt.
-# Summary: 91 files (89 standalone, 2 parts), 0 files with findings.
+# Old event flags in the 90 programs of the examples. Made by verif/flags/examples.py.
+# Programs with a finding that nobody has judged: 0. Findings accepted with a reason: 32.
 
-file                                   waits  findings (line: flags)
---------------------------------------------------------------------------------
-avr_pdi/avr_pdi.s                          1  -
-avr_pdi/target.s                          11  -
-board/intruder.s                           0  -
-board/thief.s                              0  -
-bus_family/port.s                          0  -
-bus_family/sdcard.s                        4  -
-bus_family/shift.s                         5  -
-bus_family/smbus.s                         0  - [unknown jr at line 162]
-can/can.s                                 13  -
-cjtag/cjtag.s                              4  -
-cjtag/front.s                              3  -
-clocked_family/ac97.s                      2  -
-clocked_family/aud_probe.s                 0  -
-clocked_family/aud_source.s                0  -
-clocked_family/flexray.s                  12  -
-clocked_family/lcd.s                       2  -
-clocked_family/maple.s                    11  -
-clocked_family/mw93.s                     13  -
-clocked_family/sda.s                       0  -
-clocked_family/sle_card.s                  0  -
-clocked_family/sle_reader.s                1  -
-clocked_family/tdm.s                       4  -
-clocked_family/tlc5620.s                   2  -
-coded_family/pjdl_in.s                     0  -
-coded_family/sdq_battery.s                 0  -
-coded_family/swim.s                        1  -
-coded_family/swim_device.s                 0  - [unknown jr at line 148, 175]
-coded_family/vpw_out.s                     1  -
-dcf77/receive.s                            0  -
-dcf77/send.s                               0  -
-em4305/reader.s                            0  -
-em4305/tag.s                               0  -
-eth10/eth10.s                              8  -
-external_clock/i2s_receive.s               6  -
-external_clock/spi_ends.s                  3  -
-external_clock/spi_listen.s                6  -
-external_clock/spi_stream.s                4  -
-i2c/controller.s                           1  -
-i2c/target.s                               0  -
-i2c/target_unit.s                         13  -
-i2s/i2s.s                                  3  - [unknown jr at line 154]
-i2s/i2s_controller.s                       3  -
-ir_rc5/ir_rc5.s                            2  -
-jtag/jtag.s                                4  -
-jtag_target/jtag_target.s                  8  - [unknown jr at line 140]
-jtag_target/long.s                         -  part (appended to jtag_target/jtag_target.s)
-jtag_target/mailbox.s                      -  part (appended to jtag_target/jtag_target.s)
-jtag_target/trst.s                         0  -
-lin/commander.s                            0  -
-lin/responder.s                            0  -
-linux_board/dht11.s                        6  -
-linux_board/ds18b20.s                      8  -
-linux_board/i2c_bus.s                     13  -
-linux_board/nec_tx.s                       5  -
-linux_board/rtc_ds1307.s                   1  -
-mdio/phy.s                                10  -
-mdio/station.s                             5  -
-onewire/onewire.s                          4  -
-ps2/host.s                                 0  -
-ps2/keyboard.s                             0  -
-pulse_family/am230x_wake.s                 0  -
-pulse_family/cec_in.s                      0  -
-pulse_family/cec_out.s                     1  -
-pulse_family/pulse_in.s                    2  - [unknown jr at line 124, 238]
-pulse_family/pulse_out.s                   3  -
-sdcard_sd/card_cmd.s                       7  -
-sdcard_sd/card_dat.s                      15  -
-sdcard_sd/host_cmd.s                       7  -
-sdcard_sd/host_dat.s                      10  -
-spacewire/capture.s                       16  -
-spacewire/receive.s                        7  -
-spacewire/schedule.s                       6  -
-spacewire/transmit.s                       8  -
-spdif/spdif_rx.s                           7  -
-spdif/spdif_tx.s                           7  -
-spi/spi.s                                 14  -
-spi_flash/spi_flash.s                     62  -
-spi_tap/tap.s                             17  -
-spi_tap/trigger.s                         28  - [unknown jr at line 57, 120]
-spi_target/spi_target.s                   23  -
-standby/uart_tx.s                          0  -
-standby/uart_tx_v2.s                       0  -
-swd/swd.s                                  4  -
-uart/uart.s                                1  -
-uart_messages/uart_messages.s              1  -
-usb/usb.s                                  5  - [unknown jr at lines 197, 323]
-usb_full/answer.s                          9  - [unknown jr at line 49]
-usb_full/control.s                         3  - [unknown jr at line 202]
-usb_full/receive.s                        15  -
-xy2_100/receive.s                         10  -
-xy2_100/send.s                             1  -
+avr_pdi/avr_pdi.s:32: accepted old LU.RXF: unread frame arrived while stopped goes to RX_RING (avr_pdi.py:163 flushes)
+avr_pdi/target.s: nothing
+board/intruder.s: nothing
+board/thief.s: nothing
+bus_family/port.s: nothing
+bus_family/sdcard.s: nothing
+bus_family/shift.s: nothing
+bus_family/smbus.s:162: note: target of `jr r7` is not known; followed every place after a `call`
+can/can.s: nothing
+cjtag/cjtag.s:32: accepted old MAIL0: start clears COUNT, so early wake loops back to main
+cjtag/front.s:99: accepted old MAIL0: only TAP_TXE (LUX.TXE) is tested
+cjtag/front.s:99: accepted old MAIL1: only TAP_TXE (LUX.TXE) is tested
+cjtag/front.s:99: accepted old LU.EV1: only TAP_TXE (LUX.TXE) is tested
+cjtag/front.s:99: accepted old LUX.RXF: only TAP_TXE (LUX.TXE) is tested
+cjtag/front.s:99: accepted old LUX.EV0: only TAP_TXE (LUX.TXE) is tested
+cjtag/front.s:99: accepted old LUX.EV1: only TAP_TXE (LUX.TXE) is tested
+clocked_family/ac97.s: nothing
+clocked_family/aud_probe.s: nothing
+clocked_family/aud_source.s: nothing
+clocked_family/flexray.s: nothing
+clocked_family/lcd.s: nothing
+clocked_family/maple.s: nothing
+clocked_family/mw93.s: nothing
+clocked_family/sda.s: nothing
+clocked_family/sle_card.s: nothing
+clocked_family/sle_reader.s:17: accepted old MAIL0: host order given before start must run (clocked_family.py:197)
+clocked_family/tdm.s: nothing
+clocked_family/tlc5620.s: nothing
+coded_family/pjdl_in.s: nothing
+coded_family/sdq_battery.s: nothing
+coded_family/swim.s:28: accepted old MAIL0: host order given before start must run (coded_family.py:31)
+coded_family/swim_device.s:148: note: target of `jr r6` is not known; followed every place after a `call`
+coded_family/swim_device.s:175: note: target of `jr r5` is not known; followed every place after a `call`
+coded_family/vpw_out.s:16: accepted old MAIL0: host order given before start must run (coded_family.py:31)
+dcf77/receive.s: nothing
+dcf77/send.s: nothing
+em4305/reader.s: nothing
+em4305/tag.s: nothing
+eth10/eth10.s: nothing
+external_clock/i2s_receive.s:8: accepted old MAIL0: Capture.start clears FLAGS before RUN (external_clock.py:96)
+external_clock/spi_ends.s:14: accepted old MAIL0: Listener.start clears FLAGS for both threads before RUN (external_clock.py:96)
+external_clock/spi_listen.s:10: accepted old MAIL0: Listener.start clears FLAGS before RUN (external_clock.py:96)
+external_clock/spi_stream.s: nothing
+i2c/controller.s:59: accepted old MAIL0: pending host transfer must run on restart (i2c.py _wait)
+i2c/target.s: nothing
+i2c/target_unit.s: nothing
+i2s/i2s.s:154: note: target of `jr r2` is not known; followed every place after a `call`
+i2s/i2s_controller.s: nothing
+ir_rc5/ir_rc5.s: nothing
+jtag/jtag.s:34: accepted old MAIL0: start clears COUNT, so early wake loops back to main
+jtag_target/jtag_target.s:140: note: target of `jr r1` is not known; followed every place after a `call`
+jtag_target/jtag_target.s with its parts:140: note: target of `jr r1` is not known; followed every place after a `call`
+jtag_target/trst.s: nothing
+lin/commander.s: nothing
+lin/responder.s: nothing
+linux_board/dht11.s: nothing
+linux_board/ds18b20.s: nothing
+linux_board/i2c_bus.s: nothing
+linux_board/nec_tx.s: nothing
+linux_board/rtc_ds1307.s:44: accepted old MAIL0: merge_dirty returns if DIRTY==0, else applies pending write
+mdio/phy.s: nothing
+mdio/station.s:42: accepted old MAIL0: start clears COUNT, so early wake loops back to main
+onewire/onewire.s: nothing
+ps2/host.s: nothing
+ps2/keyboard.s: nothing
+pulse_family/am230x_wake.s: nothing
+pulse_family/cec_in.s: nothing
+pulse_family/cec_out.s:27: accepted old MAIL0: host order given before start must run (pulse_family.py:47)
+pulse_family/pulse_in.s:163: accepted old LU.RXF: only reached via words: which clears both (false path from give ret)
+pulse_family/pulse_in.s:163: accepted old LU.EV0: only reached via words: which clears both (false path from give ret)
+pulse_family/pulse_in.s:124: note: target of `jr r5` is not known; followed every place after a `call`
+pulse_family/pulse_in.s:238: note: target of `jr r5` is not known; followed every place after a `call`
+pulse_family/pulse_out.s:22: accepted old MAIL0: host or partner order given before start must run (pulse_family.py:47)
+sdcard_sd/card_cmd.s: nothing
+sdcard_sd/card_dat.s: nothing
+sdcard_sd/host_cmd.s:33: accepted old MAIL0: start clears JOB, so early wake loops back to main
+sdcard_sd/host_dat.s:21: accepted old MAIL0: start clears PAIR.0, so early wake jumps back to start
+spacewire/capture.s: nothing
+spacewire/receive.s: nothing
+spacewire/schedule.s: nothing
+spacewire/transmit.s: nothing
+spdif/spdif_rx.s: nothing
+spdif/spdif_tx.s: nothing
+spi/spi.s:43: accepted old MAIL0: start clears CTRL1, so early wake loops back to main
+spi_flash/spi_flash.s: nothing
+spi_tap/tap.s: nothing
+spi_tap/trigger.s:60: accepted old LU.EV0: tap.s clears LU.EV0 right after signal PAIR0 (tap.s:178)
+spi_tap/trigger.s:57: note: target of `jr r6` is not known; followed every place after a `call`
+spi_tap/trigger.s:120: note: target of `jr r6` is not known; followed every place after a `call`
+spi_target/spi_target.s: nothing
+standby/uart_tx.s: nothing
+standby/uart_tx_v2.s: nothing
+swd/swd.s:43: accepted old MAIL0: start clears OP, so early wake loops back to main
+uart/uart.s:27: accepted old LU.RXF: unread frame arrived while stopped must be delivered with lost mark
+uart_messages/uart_messages.s: nothing
+usb/usb.s:128: accepted old LU.EV0: reset enters eop with r1=0, so bz alive skips any r7 read
+usb/usb.s:128: accepted old LU.EV1: reset enters eop with r1=0, so bz alive skips any r7 read
+usb/usb.s:197: note: target of `jr r5` is not known; followed every place after a `call`
+usb/usb.s:323: note: target of `jr r1` is not known; followed every place after a `call`
+usb_full/answer.s:49: note: target of `jr r0` is not known; followed every place after a `call`
+usb_full/control.s:202: note: target of `jr r7` is not known; followed every place after a `call`
+usb_full/receive.s: nothing
+xy2_100/receive.s:16: accepted old LU.RXF: send.s reads LU.RXD before signal PARTNER
+xy2_100/receive.s:18: accepted old LU.EV0: send.s clears LU.EV0 before signal PARTNER
+xy2_100/send.s: nothing
