@@ -25,7 +25,7 @@
 
         hi SWIM
 ; r3 address, r4 count
-host:   waite MAIL0
+host:   waite MAIL0             ;! old MAIL0: host order given before start must run (coded_family.py:31)
         ldi r0, 0
         st r0, [STATUS]
         ld r0, [TRIES]

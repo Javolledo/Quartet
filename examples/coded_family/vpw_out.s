@@ -13,7 +13,7 @@
 .equ DATA, 16           ; the bits, the first one in the highest place of its word
 
 ; r0 time, r1 bits, r2 bits left in r1, r3 address, r4 bits left in the frame
-send:   waite MAIL0
+send:   waite MAIL0             ;! old MAIL0: host order given before start must run (coded_family.py:31)
 again:  ld r0, [IFS]
         sync r0
         waitp BUS, 1, to        ; z: it stayed quiet
