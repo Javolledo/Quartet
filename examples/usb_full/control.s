@@ -59,6 +59,7 @@
 .equ N_CODING, 7                ; bytes. With the CRC they are 5 words, and 8 bits in the last one or 9 with a stretched bit
 .equ W_CODING, 5
 
+        teste MAIL0 | MAIL1     ; drop any old request from before a stop
         ld    r5, [RECEIVER]
 reset:  mov   r1, r5
         ldi   r2, N_STATE

@@ -1254,3 +1254,41 @@ async def wait_is_not_short(dut):
         except usb.UsbError:
             pass
         assert 120_000 <= clock - start < 125_000, (start, clock)
+
+
+@cocotb.test()
+async def restart_old_mail(dut):
+    """Old MAIL0/MAIL1 on answer.s or control.s after RUN restart must not emit a spurious packet or replay an old SETUP."""
+    async with Bus(dut) as bus:
+        host = bus.host
+        await bus.configure()
+
+        # 1. answer.s (thread 2): stop thread 2, send SETUP+DATA0 so receive.s sets JOB=J_SETUP and raises FAR0 (MAIL0).
+        await bus.chip.stop(2)
+        await host.send(dev.token(dev.SETUP, host.address, 0))
+        await host.time.wait((host.gap - 1) * BIT)
+        await host.send(dev.data(0, struct.pack("<4H", 0x0900, 1, 0, 0)))
+        await host.time.wait(20 * BIT)
+        flags = await bus.chip.read(0, isa.sys_address("FLAGS"))
+        assert flags & (1 << 4), f"expected thread 2 MAIL0 set, FLAGS={flags:04x}"
+        moved = []
+
+        async def watch():
+            await host.pair[0].change()
+            moved.append(True)
+
+        task = bus.chip.spawn(watch())
+        await bus.chip.start(2)
+        await delay(5_000)
+        task.cancel()
+        assert not moved, "spurious USB packet from restarted answer.s"
+
+        # 2. control.s (thread 1): stop thread 1, send SET_CONFIGURATION(1) SETUP so receive.s raises PAIR0 (MAIL0).
+        await bus.chip.stop(1)
+        await host.packet(dev.SETUP, 0, 0, struct.pack("<4H", 0x0900, 1, 0, 0))
+        flags = await bus.chip.read(0, isa.sys_address("FLAGS"))
+        assert flags & (1 << 2), f"expected thread 1 MAIL0 set, FLAGS={flags:04x}"
+        await bus.chip.start(1)
+        await delay(10_000)
+        cfg = await bus.chip.read(0, isa.data_address(1, 0))            # CONFIG on control.s page
+        assert cfg == 0, f"restarted control.s replayed old SETUP and set CONFIG={cfg}"

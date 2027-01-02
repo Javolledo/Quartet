@@ -33,6 +33,7 @@
 ; r1, r2: address and bytes of the next data of endpoint 1, ready since the last job. r3, r5: good CRC. r6: TXC_WORD
 ; r4: page of the receiver
 
+        teste MAIL0 | MAIL1     ; drop any old request from before a stop
         ld    r4, [RECEIVER]
         ld    r3, [GOOD]
         ld    r5, [GOOD_LONG]
