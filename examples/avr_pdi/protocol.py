@@ -801,6 +801,32 @@ async def test_collision(dut):
         chip.report.expect("BOTH")          # it was the programmer that broke in
 
 
+@cocotb.test()
+@cocotb.parametrize(keeper=[False, True], late=[112] if RTL else [0, 60, 112])
+async def test_break_in_guard(dut, keeper, late):
+    """The programmer gives up a read while the device counts its guard time, 128 bits: `late` bits after the instruction
+    it sends two BREAKs and another read. All is aborted (32.5.4), and the only answer is that of the second read."""
+    board = Board()
+    add(board, role="device", locked=False, keeper=keeper, memory=b"\x5a\xc3\x11\x22")
+    async with Chip(dut, WIRES) as chip:
+        other, listener = start(chip, "device", hz=4e6 if RTL else 1e6)
+        await chip.load(board)
+        await other.enable()
+        base = IO_BASE.to_bytes(4, "little")
+        for size in (1, 4):                             # with late=112 the first answer already waits in the line unit
+            assert await other.ask([0x0C, *base], 1) == [0x5A]
+            other.send([0x0B + size, *base])
+            other.bits.extend([1] * late)
+            other.send_break()
+            other.send_break()
+            assert await other.ask([0x0C, 1, *base[1:]], 1, bits=700) == [0xC3]
+            await delay(300 * other.period)
+            assert len(other.answers) == 1, other.answers
+        assert tuple(await chip.read(0, avr_pdi.ERRORS, 2)) == (0, 4)
+        assert await chip.read(0, isa.sys_address("ERR"), 2) == [0, 0]
+        chip.report.clean()
+
+
 @cocotb.test(skip=RTL)
 async def test_both_ends(dut):
     """The programmer of one line unit and the device of the other, on the same two wires, at 4 MHz."""
