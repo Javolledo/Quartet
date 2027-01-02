@@ -266,26 +266,24 @@ class Monitor:
             if self.ref.at == 10:
                 self.rig.chip.transport.limit = 4
             elif self.ref.at == 20:
-                self.counted(self.rig.peek(can.TEC), self.rig.peek(can.REC))
+                self.counted(*(self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS)))
             elif self.ref.at > 20:
                 self.rig.chip.transport.limit = 512
         # After a flag the counters are ready before its delimiter ends. That tells the references apart when one flag follows the other.
         if len(self.refs) > 1 and not self.rig.chip.hardware and self.ref.state in ("flag", "passive_flag", "after", "delimiter"):
             self.rig.chip.transport.limit = 4
             if self.ref.state == "delimiter" and self.ref.count == 6:
-                self.refs = [r for r in self.refs if r.state != "delimiter" or
-                             (r.tec, min(r.rec, 128)) == (self.rig.peek(can.TEC), self.rig.peek(can.REC))]
-                if not self.refs:
-                    self.refs = good
-                    self.counted(self.rig.peek(can.TEC), self.rig.peek(can.REC))
+                now = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS)]
+                self.refs = [r for r in self.refs if r.state != "delimiter" or r.counters() == now] or self.refs
+                if all(r.state == "delimiter" for r in self.refs):
+                    self.counted(*now)
         self.tell()
 
-    def counted(self, tec, rec, errors=None):
-        """These are the counters of the chip."""
-        good = [r for r in self.refs if (r.tec, min(r.rec, 128)) == (tec, rec) and
-                errors in (None, self.rig.errors + sum(e.kind == "error" for e in r.events) & 0xFFFF)]
+    def counted(self, *chip):
+        """These are TEC, REC and the errors of the chip."""
+        good = [r for r in self.refs if r.counters() == list(chip)]
         if not good:
-            self.fail(f"the chip has counted TEC, REC = {(tec, rec)}, and it is {(self.ref.tec, self.ref.rec)}")
+            self.fail(f"the chip has counted TEC, REC, errors = {list(chip)}, and it is {self.ref.counters()}")
         self.refs = good
 
     def tell(self):
@@ -306,7 +304,7 @@ class Monitor:
                 f"{e.when[0]:.0f} {e.kind} " + " ".join(f"{k}={v}" for k, v in e.info.items() if k != "message") for e in ref.events[-4:]))
         if not self.rig.chip.hardware:
             words = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS, can.GROUPS)]
-            self.rig.s.note(f"the chip has TEC, REC, errors, groups {words}, and {self.rig.errors} errors were told")
+            self.rig.s.note(f"the chip has TEC, REC, errors, groups {words}")
         tail = " ".join(f"{p[0][:5]}{p[1]}:{rx}{tx}" for p, rx, tx in self.trace[-24:])
         self.rig.s.note(f"place:seen,driven  {tail}")
         raise AssertionError(f"at {ns():.0f} ns, bit {self.bits}: {text}")
@@ -365,7 +363,7 @@ class Rig:
         self.chip_bit = self.bit / (1 + c["chip_ppm"] * 1e-6)
         self.saboteur = None
         self.flipped = self.held = False
-        self.expected, self.given, self.sent, self.known, self.errors = [], None, 0, set(), 0
+        self.expected, self.given, self.sent, self.known = [], None, 0, set()
         self.lost, self.taken, self.log = 0, 0, []
         self.hold = self.off = False
         self.one = Lock()                     # one call of `receive` at a time
@@ -474,7 +472,6 @@ class Rig:
             cover(START, role=i["role"], state=mode, after=i["quiet"])
             self.attempts += i["role"] == "sender"
         elif kind == "error":
-            self.errors += 1
             name = i["name"] + (f" {i['eof']}" if i["name"] == "eof" else "")
             cover(ERROR, what=f"{i['kind']}, {name}, {i['role']}", kind=i["kind"], role=i["role"], state=mode, phase=int(clocks % 4 * 4),
                   fast=self.c["rate"] > 500_000)
@@ -691,7 +688,7 @@ class Rig:
         self.monitor.counted(status.transmit_errors, status.receive_errors, status.errors)
         self.monitor.refs = [min(self.monitor.refs, key=lambda ref: len(ref.tolerated))]    # from here on they all say the same
         self.monitor.tell()
-        mine = (self.ref.mode, self.ref.tec, min(self.ref.rec, 128), self.errors & 0xFFFF)
+        mine = (self.ref.mode, self.ref.tec, min(self.ref.rec, 128), self.ref.errors & 0xFFFF)
         if status[:4] != mine:
             self.monitor.fail(f"the driver says {status}, and it is {mine}")
         while await self.take():
@@ -812,7 +809,8 @@ async def bus_off(rig):
     while await rig.take():
         pass
     rig.watch.cancel()
-    rig.monitor = Monitor(rig, rig.reference())
+    errors, rig.monitor = rig.ref.errors, Monitor(rig, rig.reference())
+    rig.ref.errors = errors
     rig.watch = rig.spawn(rig.monitor.run())
     rig.mode, rig.attempts, rig.acks, rig.off = "active", 0, True, False
     if not talk:

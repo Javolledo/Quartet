@@ -190,6 +190,7 @@ class Reference:
         self.quiet = 99                     # bits since the last frame, without the intermission
         self.flag_bits = []
 
+        self.errors = 0
         self.allowed, self.fast = allowed, fast     # names of OPEN, and is the rate over 800 kbit/s
         self.script, self.asked, self.tolerated = (), [], ()
         self.lost_at, self.alone, self.late_blame, self.longer, self.grace = None, False, False, 0, 0
@@ -203,6 +204,9 @@ class Reference:
         if answer and name in OPEN:
             self.tolerated += (name,)
         return answer
+
+    def counters(self):
+        return [self.tec, min(self.rec, 128), self.errors & 0xFFFF]
 
     def copy(self):
         new = copy.copy(self)
@@ -245,6 +249,7 @@ class Reference:
         return self.parser.name() if self.state == "frame" else self.state
 
     def tell(self, what, **info):
+        self.errors += what == "error"
         self.events.append(Event(what, info))
 
     def step(self, rx, tx):
@@ -452,6 +457,8 @@ class Reference:
 
     def _delimiter(self, rx, tx):
         self.count += 1
+        if self.count <= 1:
+            return                          # CAN-3: the delimiter of the chip has not begun, and it does not look at these bits
         if not rx:
             if self.count == 8:
                 self.tell("overload", why="delimiter", role=self.role, mode=self.mode)
