@@ -15,7 +15,7 @@ HERE = Path(__file__).parent
 HZ = 60_000_000
 LONGEST = 32_766                        # clocks of one wait
 
-SenderPort = namedtuple("SenderPort", "cluster thread hz times buffer size")          # size: words
+SenderPort = namedtuple("SenderPort", "cluster thread hz times buffer size second")   # size: words. second: see add_sender
 ReceiverPort = namedtuple("ReceiverPort", "cluster thread hz slots buffer size")     # size: words of a slot
 
 
@@ -64,20 +64,27 @@ def _steps(steps, times, hz):
     return words
 
 
+def _wait(word):
+    """Clocks of one of the TIMES waits of a step."""
+    return 2 * (word & 0x7FFF)
+
+
 def add_sender(board, pin, zero, one, *, idle=1, thread=0, cluster=0, group=0, hz=HZ, open_drain=False, buffer=None):
     """zero, one: the two steps of each bit, [(level, us), (level, us)]. buffer: (address, words) for the bits of long
     messages; without it the page has room for 3,072."""
-    lengths = [_clocks(us, hz) for _, us in [*zero, *one]]
-    if min(lengths[0] + 4, *lengths[1:]) < 20 or min(sum(lengths[:2]), sum(lengths[2:])) < 76:
-        raise ValueError("too fast: a step has 20 clocks at least, the first one of a 0 has 16, and a bit has 76")
-    times = max(1, -(-max(lengths) // LONGEST))
+    times = max(1, -(-max(_clocks(us, hz) for _, us in [*zero, *one]) // LONGEST))
+    words = _steps(zero, times, hz) + _steps(one, times, hz)
+    lengths = [_wait(word) for word in words]
+    if min(lengths[0] + 8, *lengths[1:]) < 24 or min(sum(lengths[:2]), sum(lengths[2:])) < 76:
+        raise ValueError("too fast: a step has 24 clocks at least, the first one of a 0 has 16, and a bit has 76. In a "
+                         "table with a step over %d clocks, %d times as many" % (LONGEST, times))
     address, size = buffer or (isa.data_address(thread, BITS), 256 - BITS)
-    data = dict(enumerate(_steps(zero, times, hz) + _steps(one, times, hz) + [times, address]))
+    data = dict(enumerate(words + [times, address]))
     data.update({word: 0 for word in range(DATA + 1, DONE + 1)})    # an early order sends nothing
     data[REPEAT] = 1
     board.thread(thread, _program("pulse_out.s", LINE=pin), data=data, group=group, cluster=cluster)
     board.pin(pin, enable="opendrain" if open_drain else "thread", idle=idle, group=group, cluster=cluster)
-    return SenderPort(cluster, thread, hz, times, address, size)
+    return SenderPort(cluster, thread, hz, times, address, size, min(lengths[1], lengths[3]))
 
 
 class Sender(_Page):
@@ -94,14 +101,21 @@ class Sender(_Page):
         head, tail = (_steps(steps, self.port.times, self.port.hz) for steps in (head, tail))
         if len(words) > self.port.size or max(len(head), len(tail)) > 24:
             raise ValueError("the message is too long: %d bits, room for %d" % (len(bits), 16 * self.port.size))
+        gap = _clocks(gap, self.port.hz)
+        waits = -(-gap // LONGEST)
+        gap = gap // max(waits, 1)
+        # What the program does between two edges takes longest around the bits, and from one message to the next
+        again = repeat != 1 and not waits
+        needs = 184 if again else 72 if words or head and tail else 28
+        steps = [_wait(word) for word in head + tail] + [self.port.second] * bool(words and (tail or again))
+        if min(steps, default=0 if again else needs) < needs or repeat != 1 and waits and gap < 140:
+            raise ValueError("too fast: here a step of head and tail, and the second one of a bit, has %d clocks at least, "
+                             "and a gap between two messages has 140" % needs)
         if words and store:
             self.link.write(self.port.cluster, self.port.buffer, words)
         for where, steps in ((HEAD_STEPS, head), (TAIL_STEPS, tail)):
             if steps:
                 self._put(where, steps)
-        gap = _clocks(gap, self.port.hz)
-        waits = -(-gap // LONGEST)
-        gap = gap // max(waits, 1)
         self._put(DATA, [self.port.buffer, len(words), first, len(head), len(tail), gap, waits, repeat])
 
     def start(self, *others):

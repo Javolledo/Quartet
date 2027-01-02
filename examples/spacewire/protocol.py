@@ -309,6 +309,31 @@ async def faults_before_start(dut):
 
 
 @cocotb.test(skip=not MODEL)
+async def error_in_a_stream(dut):
+    """An escape error while received characters wait for the program: ErrorWait has its 12.8 us also then, 8.5.2.3."""
+    async with Rig(dut, check=False) as rig:
+        async def peer():
+            for _ in range(6):
+                await rig.node.send_packet(bytes(range(200)))
+
+        async def reader():
+            while True:
+                await rig.host("packets")
+                await delay(1000)
+        tasks = [rig.chip.spawn(peer()), rig.chip.spawn(reader())]
+        await delay(60_000)
+        rig.chip.spawn(rig.node.inject_escape_error("ESC"))
+        times = []
+        for state in range(3):                          # ErrorReset, ErrorWait, Ready
+            await rig.chip.until("c0.data%d" % (ds.STATUS + 1), state, 0xFFFF, 400_000)
+            times.append(dev.now() / 1000)
+        for task in tasks:
+            task.cancel()
+        print("RESULT ErrorReset %.2f us, ErrorWait %.2f us" % (times[1] - times[0], times[2] - times[1]), flush=True)
+        assert 11.64 <= times[2] - times[1] <= 14.33 and times[1] - times[0] >= 5.82, times
+
+
+@cocotb.test(skip=not MODEL)
 async def early(dut):
     for kind in ("DATA", "EOP", "EEP", "TIME"):
         async with Rig(dut, early=kind, check=False) as rig:

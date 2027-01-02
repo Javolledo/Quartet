@@ -19,8 +19,9 @@ BUFFER_WORDS = 9
 DIAGNOSTIC_IDS = (0x3C, 0x3D)               # their checksum is always the classic one
 SLOT_BITS = 200                             # what a commander waits for a response: 8 bytes take 90, and may take 126
 LOWEST_BAUD = 1_000                         # of the standard, which goes to 20,000
-# clocks of the shortest bit of each program, above the standard: 400 and 200 kbit/s at 60 MHz
-SHORTEST_BIT = {"commander": 150, "responder": 300}
+# clocks of the shortest bit of each program, above the standard: 312.5 and 200 kbit/s at 60 MHz. With less, a commander comes late to the
+# start edge of a byte that follows another one, and nothing says it
+SHORTEST_BIT = {"commander": 192, "responder": 300}
 MAX_MISS = 0.005                            # of the rate: what LIN 2.2A allows a commander
 
 

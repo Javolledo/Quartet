@@ -180,9 +180,13 @@ class Sle4442Reader:
 
     @classmethod
     def add(cls, board, *, cluster=0, thread=0, group=0, pins=None, hz=50_000):
+        """hz: of CLK. The card takes 7 to 50 kHz."""
+        half = round(30e6 / hz)
+        if not 36 <= half <= 32_767:
+            raise ValueError("hz is 916 to 845,070, got %s" % hz)
         pins = {**cls.PINS, **(pins or {})}
         program = assemble_file(HERE / "sle_reader.s", pins={key.upper(): value for key, value in pins.items()})
-        board.thread(thread, program, data={1: round(30e6 / hz), 5: 0}, group=group, cluster=cluster)
+        board.thread(thread, program, data={1: half, 5: 0}, group=group, cluster=cluster)
         board.pin(pins["io"], group=group, cluster=cluster, enable="opendrain")
         return program
 
