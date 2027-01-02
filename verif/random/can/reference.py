@@ -467,7 +467,7 @@ class Reference:
         self.count, self.out = self.count + 1 if rx else 0, None
         free, self.was_free = self.was_free, self.count
         if free >= 10 and not rx and not (self.mode == "passive" and free < 18 and tx and (self.doubt or self.errors > self.blamed) and self.maybe("CAN-6")):
-            self.was_free = 0
+            self.was_free, self.quiet = 0, max(free - 10, 0 if tx else 1)
             return self.begin(rx, not tx)
         if free >= 10 and not rx:
             self.doubt, self.blamed = False, self.errors    # again only if the chip has counted one more error, or this one would go on for ever

@@ -355,6 +355,8 @@ class Rig:
         size = min(longest, rng.choice((rng.randrange(14), rng.randrange(14, 60), 59, 60, 61, longest, longest, longest - 1, rng.randrange(min(61, longest), longest + 1), rng.randrange(60, 64))))
         if self.c["brief"]:
             size = min(size, rng.randrange(60, 200))
+        if self.c["full"] and rng.random() < .5:
+            size = longest
         size = size if given is None else min(given, longest)
         content = rng.choice(CONTENT[:-1])
         frame = body(rng, size, content, rng.randbytes(12) + b"\x88\xb5")       # a type that the checker does not look into
@@ -398,6 +400,8 @@ def make(rng, c):
     fault = rng.choice(FAULTS) if rng.random() < c["faults"] else ""
     top = min(longest, 300) if c["brief"] and rng.random() < .9 else longest
     size = min(longest, rng.choice((64, 64, rng.randrange(64, min(longest, 70) + 1), rng.randrange(64, top + 1), top, max(64, top - 1))))
+    if c["full"] and rng.random() < .7:
+        size = rng.choice((longest, max(64, longest - 1)))
     if fault.startswith("short"):
         size = rng.choice((rng.randrange(1, 5), rng.randrange(5, 14), rng.randrange(14, 60), rng.randrange(60, 64), 63))
     elif fault == "long":
@@ -474,9 +478,10 @@ def settings(s):
             break
         except (eth10.EthernetError, ValueError):
             pass                                                # it does not fit
+    full = min(c["longest_send"], c["longest_receive"]) > 1500 and rng.random() < .5        # the longest frames that there are: rare by chance, because they take long
     repeater = rng.random() < .35                               # the gap is shorter behind one, and then nobody sends at the same time
     return dict(c, neighbours=rng.choice((0, 0, 1, 2, 3)), chip_ppm=rng.choice(PPM), ppm=rng.choice(PPM), jitter=rng.choice((0, 4, 8)), repeater=repeater,
-                faults=rng.choice((0, .2, .5)), noise=rng.choice((0, 0, .1, .3)), pause=rng.choice((300, 1000, 10_000)), brief=rng.random() < .7,
+                faults=rng.choice((0, .2, .5, .7 if full else .5)), noise=rng.choice((0, 0, .1, .3)), pause=rng.choice((300, 1000, 10_000)), brief=not full and rng.random() < .7, full=full,
                 items=rng.randrange(5, 40), sends=0 if repeater else rng.choice((0, 5, 20)), slow=rng.choice((1_000, 30_000, 30_000, 400_000)),
                 link=rng.choice(("", "", "", "", "pulses", "close", "lost")))
 
