@@ -124,26 +124,44 @@ def run_test(rig, name, bitstream, before):
     except Exception as error:                  # noqa: BLE001 - every test reports and the run goes on
         rig.check(False, "ran to its end", "%s: %s" % (type(error).__name__, error))
     finally:
-        rig.unwind()
-        try:
-            rig.close_card()
-        except Exception as error:              # noqa: BLE001
-            rig.check(False, "closing OpenOCD", str(error))
-        restore(rig, before)
+        with common.no_interrupts():            # also between the steps
+            rig.unwind()
+            try:
+                rig.close_card()
+            except Exception as error:          # noqa: BLE001
+                rig.check(False, "closing OpenOCD", str(error))
+            restore(rig, before)
     rig.check(rig.controls > 0, "its negative control ran")
-    rig.log.add("end", name, "passed" if rig.passed else "FAILED", rig.passed, "%.0f s" % (rig.pi.now() - start))
+    missed = rig.passed and name in rig.unmeasured
+    rig.log.add("end", name, common.NOT_MEASURED if missed else "passed" if rig.passed else "FAILED", common.NOT_MEASURED if missed else rig.passed,
+                "%.0f s" % (rig.pi.now() - start))
     return rig.passed
 
 
-def final(rig, before):
-    """Rule 5: wires released, and the Pi as it was."""
+NO_RESET = "NO RESET and no load of the FPGA before `acorn.py release` has ended with 0"
+
+
+def final(rig, before, loaded):
+    """Rule 5: wires and flash released, and the Pi as it was. loaded: our design has to be there. If another one answers nothing is
+    written. Twice, if the first time fails: an OpenOCD that has died is no reason to leave the flash with the chip."""
     rig.name, rig.passed = "END", True
     with common.no_interrupts():
-        try:
-            rig.fresh()
-            rig.close_card()
-        except Exception as error:              # noqa: BLE001 - before T0 there is no chip to release
-            rig.info("the card could not be reached: %s" % error)
+        released, error = None, None
+        for _ in range(2):
+            try:
+                try:
+                    released = rig.release_flash()
+                finally:                        # OpenOCD ends also if it is not our design that answers
+                    rig.close_card()
+            except Exception as failure:        # noqa: BLE001 - before T0 there is no chip to release
+                error = failure
+                rig.info("the card could not be reached: %s" % failure)
+            if released is not None:
+                break
+        if released is not None:
+            rig.check(released, "the guard has released the flash: a Reset or a load may come", None if released else NO_RESET)
+        elif loaded:
+            rig.check(False, "our design still answers", "%s. %s" % (error, NO_RESET))
         restore(rig, before)
         after = step(rig, "look at the Pi", snapshot, rig)
         rig.check(after == before, "the pins and the overlays of the Pi are as before")
@@ -209,10 +227,12 @@ def run(rig, names, args, bitstream, state, boot):
         rig.log.add("info", "-", "interrupted by the user")
         results["interrupted"] = False
     finally:
-        final(rig, before)
-    good = sum(results.values())
-    rig.log.add("summary", "-", "%d of %d tests passed" % (good, len(names)), good == len(names) and rig.passed and not rig.log.lost,
-                " ".join("%s=%s" % (name, "pass" if ok else "fail") for name, ok in results.items()))
+        final(rig, before, results.get("T0", firsts_before))
+    missed = {name for name, ok in results.items() if ok} & rig.unmeasured
+    good = sum(results.values()) - len(missed)
+    whole = good + len(missed) == len(names) and rig.passed and not rig.log.lost
+    rig.log.add("summary", "-", "%d of %d tests passed" % (good, len(names)), common.NOT_MEASURED if whole and missed else whole,
+                " ".join("%s=%s" % (name, common.NOT_MEASURED if name in missed else "pass" if ok else "fail") for name, ok in results.items()))
     if rig.log.lost:
         print("%d lines of the log could not be written: this run is not a pass" % rig.log.lost)
     return good == len(names) and rig.passed and not rig.log.lost
@@ -227,6 +247,7 @@ def main(arguments=None):
     parser.add_argument("--commit", help="of the sources, if there is neither commit.txt nor git")
     parser.add_argument("--ignore-who", action="store_true", help="a login that is listed is your own")
     parser.add_argument("--dry", action="store_true", help="no board: the fake of fake.py")
+    parser.add_argument("--mhz", type=int, choices=(30, 60), default=30, help="with --dry: the clock of the chip")
     parser.add_argument("--fault", action="append", default=[], help="with --dry: an error on purpose, see fake.FAULTS")
     args = parser.parse_args(arguments)
     unknown = [name for name in args.tests if name not in TESTS]
@@ -237,7 +258,7 @@ def main(arguments=None):
     folder = args.out / time.strftime("%Y%m%d-%H%M%S")
     if args.dry:
         import fake                             # only here: the board does not need it
-        pi = fake.FakePi(faults=args.fault)
+        pi = fake.FakePi(faults=args.fault, hz=args.mhz * 1_000_000)
         rig = common.Rig(pi, common.Log(folder))
         bitstream = args.bit or pi.bitstream(folder)
         rig.reference = pi.reference

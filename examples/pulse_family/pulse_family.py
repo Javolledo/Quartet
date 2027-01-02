@@ -143,6 +143,9 @@ class Sender(_Page):
 HEAD, TAIL, LOST, TABLES, SLOT_WORDS = 0, 1, 2, 24, 16
 SPOILT, OVER, SPOILT_MARK, CUT_MARK = 0x10, 0x20, 0x8000, 0x4000
 LATENCY = 20                            # clocks from an edge to the start of the time of the next level
+# Clocks that pulse_in.s needs before the first border of a time, if the time before it was none, 1, 2, 3 or more bits
+# (up to 15), in the worst case: the slot is full then. Each one is proved by quartet.timing.
+FIRST = (280, 516, 540, 564, 1_072)
 
 
 def _classes(known, end, idle, hz):
@@ -158,6 +161,18 @@ def _classes(known, end, idle, hz):
             words += [width, meaning]
             at += width
     return words + [0, OVER | (0 if idle else SPOILT)]
+
+
+def _tables(low, high, hz):
+    """The words of both tables, if the program is in time with them."""
+    for what, table, before in (("low", low, high), ("high", high, low)):
+        first = FIRST[min(max(meaning & 15 for meaning in before[1::2]), len(FIRST) - 1)]
+        if table[0] < first:
+            raise ValueError("too fast: the shortest time %s is %.1f us at least"
+                             % (what, (first + LATENCY) * 1e6 / hz))
+        if min(table[2:-2:2], default=60) < 60:
+            raise ValueError("two limits of the time %s are nearer than 60 clocks" % what)
+    return dict(enumerate(low + high, TABLES))
 
 
 def _add_receiver(board, pins, data, thread, cluster, group, hz, buffer, slot):
@@ -176,7 +191,7 @@ def add_length_receiver(board, pin, low, high, end, *, idle=1, thread=0, cluster
     """low, high: the lengths that each level can have and the bits that they are, [(from us, to us, bits)]."""
     low, high = (_classes(known, end, idle == level, hz) for level, known in ((0, low), (1, high)))
     page = isa.data_address(thread)
-    data = {3: 0, 4: page + TABLES, 5: page + TABLES + len(low), **dict(enumerate(low + high, TABLES))}
+    data = {3: 0, 4: page + TABLES, 5: page + TABLES + len(low), **_tables(low, high, hz)}
     if max(data) >= 128:
         raise ValueError("the table of lengths is too long")
     return _add_receiver(board, {"LINE": pin}, data, thread, cluster, group, hz, buffer, slot)
@@ -185,7 +200,9 @@ def add_length_receiver(board, pin, low, high, end, *, idle=1, thread=0, cluster
 def add_sampling_receiver(board, clock, data, sample, end, *, thread=0, cluster=0, group=0, hz=HZ, buffer=None,
                           slot=SLOT_WORDS):
     """A bit is the level of `data`, `sample` us after `clock` rises. `end` us without an edge end the message."""
-    waits = -(-_clocks(end, hz) // LONGEST)
+    waits = max(1, -(-_clocks(end, hz) // LONGEST))
+    if _clocks(end, hz) // waits < 96:
+        raise ValueError("end is 1.6 us at least, with a clock of 60 MHz")
     words = {3: 1, 6: max(4, _clocks(sample, hz) - 14), 7: _clocks(end, hz) // waits, 8: waits}
     return _add_receiver(board, {"LINE": clock, "DATA": data}, words, thread, cluster, group, hz, buffer, slot)
 

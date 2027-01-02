@@ -19,6 +19,11 @@ from host import ADAPTER, Host
 
 PROGRAMS = re.compile(r"openocd|openFPGALoader|picocom|minicom|screen|SCREEN|fpgas-|litex|ttyUSB|tcpdump|wireshark|tshark|dumpcap|ethtool|"
                       r"\btio\b|%s" % ADAPTER)
+# What the site itself runs on every Pi with an Acorn: two services of root, and what the first login of anybody starts, which stays.
+# A program that a visitor starts from there has its own line, and is seen.
+SERVICES = re.compile(r"/usr/bin/python3 /usr/local/lib/fpgas-online/fleet/fleet_agent\.py$|/bin/bash -x /usr/local/bin/fpgas-gst-libcam\.sh$")
+WELCOME = re.compile(r"(/usr)?/lib/systemd/systemd --user$|\(sd-pam\)$|tail -f /dev/null$|"
+                     r"tmux new-session -d -s default -n h cat '/usr/share/fpgas-online-setup-pi/tmux-help'; exec tail -f /dev/null$")
 LOGIN = re.compile(r"sshd(-session)?: \S+@")    # the process of a login, which runs as its user
 HOME = Path("/home/pi")
 TREES = (HOME, HOME / "Uploads")
@@ -89,22 +94,34 @@ def people(processes, since, me, started, users=None):
     return found * bool(new), ["%d older logins by ssh" % logins]
 
 
-def look(host, since):
+def of_the_site(processes, owners):
+    """Numbers of the processes that the site starts by itself, from {pid: (parent, command line)} and {pid: user}."""
+    found = {pid for pid, (_, text) in processes.items() if (SERVICES if owners[pid] == 0 else WELCOME).match(text.strip())}
+    return {pid for pid in found if not processes[pid][1].startswith("tail") or processes[pid][0] in found}     # the tail of that tmux only
+
+
+def terminals(text, site=False):
+    """Lines of `who` with somebody at a terminal. site: not the window of a tmux, which is there also if nobody looks at it: whether
+    a session is attached is asked apart."""
+    return [line for line in text.splitlines() if "pts/" in line and not (site and re.search(r"\(tmux\(\d+\)\.%\d+\)$", line.strip()))]
+
+
+def look(host, since, acorn=False):
     """(reasons to leave, notes)."""
-    found = ["a terminal is open: " + " ".join(line.split()[1:4]) for line in host.read("who").splitlines() if "pts/" in line]
+    found = ["a terminal is open: " + " ".join(line.split()[1:4]) for line in terminals(host.read("who"), acorn)]
     attached = [line for line in host.read("tmux", "list-sessions", "-F", "#{session_attached}").splitlines()
                 if line.strip().isdigit() and int(line)]
     if attached:
         found.append("%d sessions of tmux are attached" % len(attached))
-    processes, users = {}, set()
+    processes, owners = {}, {}
     for line in host.read("ps", "-eo", "pid=,ppid=,uid=,args=").splitlines():
         pid, parent, user, text = (line.split(None, 3) + [""])[:4]
-        processes[int(pid)] = int(parent), text
-        if int(user) == os.getuid():
-            users.add(int(pid))
+        processes[int(pid)], owners[int(pid)] = (int(parent), text), int(user)
+    site = of_the_site(processes, owners) if acorn else set()
+    users = {pid for pid, user in owners.items() if user == os.getuid()} - site
     mine = set(line_of(os.getpid(), {pid: parent for pid, (parent, _) in processes.items()}))
     found += ["a program uses the board or the adapter: process %d" % pid for pid, (_, text) in processes.items()
-              if pid not in mine and PROGRAMS.search(text) and "ps -eo" not in text and not text.startswith("[")]
+              if pid not in mine | site and PROGRAMS.search(text) and "ps -eo" not in text and not text.startswith("[")]
     found += ["process %d has a port of the board open" % pid for pid in holders() - mine]
     reasons, notes = people(processes, since, os.getpid(), started, users)
     new = []
@@ -121,6 +138,8 @@ def look(host, since):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--since", required=True, help="date and time in UTC")
+    parser.add_argument("--acorn", action="store_true", help="on a Pi with an Acorn: without the question about the network adapter, and "
+                        "what the site itself runs there is nobody")
     args = parser.parse_args()
     print("here it is " + clock())
     try:
@@ -128,10 +147,11 @@ def main():
     except ValueError as error:
         parser.error(str(error))
     host = Host()
-    reasons, notes = look(host, since)
-    reasons += ["the adapter: " + reason for reason in host.wrong_adapter()]
+    reasons, notes = look(host, since, args.acorn)
+    if not args.acorn:
+        reasons += ["the adapter: " + reason for reason in host.wrong_adapter()]
     print("\n".join(notes))
-    print("\n".join("LEAVE: " + reason for reason in reasons) or "nobody is here, and the adapter is the right one")
+    print("\n".join("LEAVE: " + reason for reason in reasons) or "nobody is here" + ", and the adapter is the right one" * (not args.acorn))
     return int(bool(reasons))
 
 

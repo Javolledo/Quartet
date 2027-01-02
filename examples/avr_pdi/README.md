@@ -27,12 +27,13 @@ Instructions: `lds sts ldcs stcs key`, and `read write` with REPEAT.
 **Device, bytes**: `add(board, role="device", memory=bytes)`, then `PdiDevice(link)`: `received()` returns all good bytes of the programmer, instructions too; call it every 128 bytes.
 It answers alone: LDS, LD, STS, ST, LDCS, STCS, KEY, REPEAT. What it will send is `memory`, or `write(offset, bytes)`. Outside the window, before the key, and after any write of STATUS, it reads 0. `read counters registers` show the rest.
 
-**Resources**: programmer 1 thread, 1 line unit, 10 LUTs, 62 program words, 256 data words. Device 2 threads (0, 1 or 2, 3), 1 line unit, 13 LUTs, 352 program words, 512 data words.
+**Resources**: programmer 1 thread, 1 line unit, 10 LUTs, 62 program words, 256 data words. Device 2 threads (0, 1 or 2, 3), 1 line unit, 13 LUTs, 366 program words, 512 data words.
 
 **Limits at 60 MHz, chip ±100 ppm**
 - Programmer: 14.65 kHz to 7.5 MHz, the highest of the Atmel-ICE: the manual gives no maximum. The device may answer up to 75 ns after the falling edge, with one stop bit or two. One `transfer` takes 128 bytes of answer.
 - Device: PDI_CLK up to 4 MHz, 30 to 70 % low with halves of 121 ns or more, with jitter. The delay of the pads, [up to 22 ns](../../docs/layout.md#outside-the-tile), is not in these numbers. Its data comes 50 to 85 ns after the falling edge. Above 4.4 MHz a long ST with REPEAT loses bytes. The guard time is the one of CTRL or a little more.
-- Frame errors stop the device until a BREAK, and 150 µs without a clock turn it off, as in the standard.
+- Frame errors stop the device until a BREAK, and 150 µs without a clock turn it off, as in the standard. Two BREAKs in the guard time end the answer before it begins.
+- The device is on from the first clock: it answers also without the enable sequence (PDI_DATA high and 16 clocks), which a real one asks for.
 
 **Missing**: PDI over JTAG, the commands of the NVM controller (`sts` can send them), repeat counts above 65,535, REPEAT of LDS, STS, LDCS and STCS, and in the device a stop of collisions without `keeper`.
 

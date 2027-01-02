@@ -24,7 +24,8 @@ SLOT = 4000 / 60                    # ns between two instructions of a thread
 AROUND = 15.5 + 6.5 + 5
 ID, STATUS, ENABLE, DISABLE, READ, FAST_READ, PROGRAM, ERASE = 0x9F, 0x05, 0x06, 0x04, 0x03, 0x0B, 0x02, 0x20
 FASTEST = {READ: 200, STATUS: 190, ID: 190, ENABLE: 190, DISABLE: 190, FAST_READ: 170, PROGRAM: 170, ERASE: 200}  # ns of a clock
-FASTEST_OTHER = 270                 # 03h in another thread, or with less than 512 bytes
+SMALL = {**FASTEST, READ: 270}       # with less than 512 bytes
+OTHER = {**SMALL, STATUS: 208, ID: 208, ENABLE: 208, DISABLE: 208}     # in another thread
 SHORTEST_HIGH = 50                  # ns of select high
 SHORTEST_EDGE = 5                   # ns from the select to SCK, and back
 SHORTEST_SCK, SHORTEST_LOW = 18, 80 # ns of SCK high, and of SCK low, which has to be long enough for MISO
@@ -195,7 +196,7 @@ async def test_complete_use(dut):
         await bus.read(0, 4)
         await bus.enable()
         assert await bus.status(2) == [ENABLED] * 2
-        if not RTL:                                 # 512 words, two or three in each poll
+        if not RTL:                                 # 512 words, one or two in each poll
             await bus.erase(0x000123)
             await bus.read(1000, 30, FAST_READ)
         await bus.program(0x10, bytes(0xE0 ^ k for k in range(32)))
@@ -241,16 +242,16 @@ async def test_limits(dut):
 
     What stops 03h is the way from A1 to the first data bit, 1.5 clocks of SCK: the pins (2 clocks of the chip), up to 4
     until the thread sees the word, 3 instructions, the output, and then the pads. 05h and 9Fh have 2.5 clocks for 6
-    instructions. 0Bh has the dummy byte, and its limit is the 19 instructions from A0 to the first byte."""
+    instructions. 0Bh has the dummy byte, and its limit is the 20 instructions from A0 to the first byte."""
     points = [(0, 512, mode, period, ppm) for mode in (0, 3) for ppm in (100, -100) for period in (None, 200, 201.7)]
     await _sweep(dut, points, rounds=8)
 
 
 @cocotb.test(skip=RTL)
 async def test_other_threads(dut):
-    """In another thread, or with a small image, 03h needs a sum: 3.7 MHz."""
+    """In another thread, or with a small image, 03h needs a sum: 3.7 MHz. There 05h and 9Fh have an instruction more: 4.8 MHz."""
     points = [(0, 16), (0, 64), (0, 128), (1, 16), (1, 512), (2, 32), (2, 256), (2, 128)]
-    await _sweep(dut, [(*point, k % 2 * 3, FASTEST_OTHER + k, 0) for k, point in enumerate(points)], rounds=8)
+    await _sweep(dut, [(*point, k % 2 * 3, OTHER[READ] + k, 0) for k, point in enumerate(points)], rounds=8)
 
 
 @cocotb.test(skip=RTL)
@@ -418,6 +419,162 @@ async def test_short_times(dut):
             chip.report.clean()
 
 
+async def place(chip, clocks):
+    """Waits until the outside is at this place, 0 to 4, of the four turns of the threads. It may be a part of a clock."""
+    now = get_sim_time("ps") - chip.start_ps
+    await delay(((clocks * chip.period - now) % (4 * chip.period)) / 1000)
+
+
+OPCODE_END = [([STATUS, 0], 16), ([STATUS, 0, 0], 13), ([STATUS, 0], 12), ([DISABLE], 8), ([ENABLE], 8), ([ID, 0, 0, 0], 32), ([0xAA], 6)]
+READ_CUTS = [([command, 0, 1, 0x35, 0, 0, 0], bits) for command, cuts in ((READ, (9, 31, 32, 34, 43)), (FAST_READ, (9, 22, 32, 35, 43, 45)))
+             for bits in cuts]
+WRITE_CUTS = [([PROGRAM, 0, 1, 0x80, 0x0F], bits) for bits in (9, 17, 32, 36)] + [([ERASE, 7, 0xF0, 0], bits) for bits in (9, 12, 25)]
+WRITE_CUTS += [([ERASE, 0, 0, 0, 0], 40)]                         # one byte more: nothing happens
+
+
+async def _every_turn(dut, thread, words, rates, mode, parts):
+    """All the limits of the README at the same time, in the four turns of the threads and in `parts` parts of each clock.
+
+    What counts is the way back to `idle`: the next command starts 50 ns after the select rises, and its first six bits tell the
+    thread if it has to answer. So each pair is a command, complete or cut, and another one at once. Its answer has to be right, and
+    the chip has to be as if the first one had been alone. Then a program, and a 05h that has to see BUSY."""
+    image = picture(2 * words)
+    board, programs = build(image, mode, words=words, thread=thread, busy_clocks=20)
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, programs)
+        bus = Bus(chip, mode, image, 2 * words)
+        bus.time.jitter_ns = 0
+        bus.controller.lead = bus.controller.lag = SHORTEST_EDGE
+        wrong, step = Counter(), 0
+
+        async def send(what, bits=None, high=SHORTEST_HIGH):
+            """The select is high for `high` before it. SCK is high as short as it can be, half of the time, or as long."""
+            period = rates.get(what[0], FASTEST[FAST_READ])
+            up = (SHORTEST_SCK, period / 2, period - SHORTEST_LOW)[step % 3]
+            bus.controller.pulse, bus.controller.idle = [period - up, up], high
+            return await bus.controller.transfer(what, 8 * len(what) - (bits or 8 * len(what)))
+
+        async def pair(first, bits, then, size, want):
+            nonlocal step
+            for k in range(4 * parts):
+                step += 1
+                await send([ENABLE], high=300)
+                await delay(300)
+                await place(chip, k / parts)
+                await send(first, bits, high=0.001)
+                got = (await send(then))[size:]
+                wrong[f"{first[0]:02x}h of {bits} bits, and {then[0]:02x}h: {got}"] += got != want
+
+        at = 0x134 % (2 * words)
+        fast = [FAST_READ, 0, at >> 8, at & 0xFF, 0, 0, 0], 5, list(bus.memory[at:at + 2])
+        slow = [READ, 0, at >> 8, at & 0xFF, 0, 0], 4, list(bus.memory[at:at + 2])
+        for first, bits in OPCODE_END + READ_CUTS + WRITE_CUTS:
+            await pair(first, bits, *fast)
+            if not RTL:
+                await pair(first, bits, [ID, 0, 0, 0], 1, JEDEC)
+                await pair(first, bits, *slow)
+        await send([DISABLE], high=300)
+        await pair([STATUS], 8, [STATUS, 0, 0], 1, [ENABLED] * 2)
+        # 06h, a program and 05h without a pause, and polls until it is ready. Then the next command.
+        for k in range(4 * parts):
+            step += 1
+            await delay(300)
+            await place(chip, k / parts)
+            await send([ENABLE], high=0.001)
+            byte = bus.random.randrange(256)
+            await send([PROGRAM, 0, 0, k, byte] if k % 3 else [ERASE, 0, 0x10, 0])
+            bus.memory[k] &= byte if k % 3 else 0xFF
+            seen = [(await send([STATUS, 0]))[1]]
+            while seen[-1] and len(seen) < 9:
+                seen.append((await send([STATUS, 0]))[1])
+            wrong[f"polls after a write: {seen}"] += seen[0] != BUSY or seen[-1] != 0
+            got = (await send(fast[0]))[5:]
+            wrong[f"polls, and 0bh: {got}"] += got != list(bus.memory[at:at + 2])
+        wrong = +wrong
+        assert not wrong, (f"thread {thread}, {2 * words} bytes, mode {mode}: {sum(wrong.values())} answers are wrong, "
+                           f"in {len(wrong)} cases", wrong.most_common(8))
+        await delay(3_000)
+
+        def look(link):
+            flash = flash_mod.SpiFlash(link, thread=thread)
+            flash.check_errors()
+            return flash.read_bytes(0, flash.size_bytes)
+
+        assert await chip.host(look) == bus.memory
+
+
+@cocotb.test()
+async def test_every_turn(dut):
+    """The next command at once, after each command and each cut, in all the turns of the threads."""
+    await _every_turn(dut, 0, 512, FASTEST, 0, 1 if RTL else 4)
+
+
+@cocotb.test(skip=RTL)
+async def test_every_turn_mode_3(dut):
+    """The same in mode 3."""
+    await _every_turn(dut, 0, 512, FASTEST, 3, 2)
+
+
+@cocotb.test(skip=RTL)
+async def test_every_turn_small(dut):
+    """The same with a small image."""
+    await _every_turn(dut, 0, 128, SMALL, 0, 2)
+
+
+@cocotb.test(skip=RTL)
+async def test_every_turn_other_thread(dut):
+    """The same in another thread."""
+    await _every_turn(dut, 1, 512, OTHER, 0, 2)
+
+
+@cocotb.test(skip=RTL)
+async def test_first_bits(dut):
+    """The first data bits of each command that answers, at its highest rate: the checker looks at MISO in all the turns."""
+    for thread, words, rates in ((0, 512, FASTEST), (0, 128, SMALL), (1, 512, OTHER), (2, 256, OTHER)):
+        image = picture(2 * words)
+        board, programs = build(image, words=words, thread=thread)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, programs)
+            bus = Bus(chip, 0, image, 2 * words, high=TURN)
+            bus.time.jitter_ns = 0
+            for command in sorted((STATUS, ID, READ, FAST_READ), key=rates.get, reverse=True):     # a checker stays until the end
+                period = bus.period = rates[command]
+                await delay(300)
+                bus.check(period)
+                for k in range(32):
+                    await delay(300)
+                    await place(chip, k / 8)
+                    bus.controller.idle, bus.controller.pulse = 0.001, [period / 2] * 2
+                    head = {STATUS: [STATUS], ID: [ID]}.get(command) or [command, k % 4, k % 3, 2 * words - 3 + k & 0xFF]
+                    head += [0xFF * (k // 4 % 2)] * (command == FAST_READ)
+                    got = (await bus.controller.transfer(head + [0] * 3))[len(head):]
+                    first = int.from_bytes(bytes(head[1:4]), "big")
+                    want = {STATUS: [0] * 3, ID: JEDEC}.get(command) or [bus.memory[(first + n) % len(image)] for n in range(3)]
+                    assert got == want, f"thread {thread}, {2 * words} bytes, {command:02x}h at {k / 8}: {got}, not {want}"
+                chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+async def test_poll_whole_erase(dut):
+    """The polls of a whole erase, in one select and in many: the thread has the time of a byte for a word of the image."""
+    image, words = picture(512), 256
+    for k in range(8):
+        board, programs = build(image, k % 2 * 3, words=words)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, programs)
+            bus = Bus(chip, k % 2 * 3, image, 2 * words)
+            bus.controller.lead = bus.controller.lag = SHORTEST_EDGE
+            await bus.enable()
+            await place(chip, k / 2)
+            await bus.transfer([ERASE, 0, 0, 0])
+            bus.memory[:] = b"\xFF" * len(bus.memory)
+            seen = (await bus.status(words + 40) if k % 4 < 2 else
+                    [(await bus.status())[0] for _ in range(words + 40)])
+            assert seen == sorted(seen, reverse=True) and seen[0] == BUSY and seen[-1] == 0, seen
+            await bus.read(5, 4, FAST_READ)
+            await bus.finish()
+
+
 @cocotb.test(skip=RTL)
 async def test_first_status(dut):
     """05h right after a write sees BUSY, with the shortest times around the select, for every command and place."""
@@ -493,37 +650,42 @@ async def test_chip_neighbours(dut):
     image = picture(256)
 
     async def capture(noisy):
+        """For each place in the turns of the threads, the clocks of the chip from the select to each edge of MISO."""
         board, programs = build(image, words=128, noisy=noisy)
-        edges = []
+        edges, found = [], []
         async with Chip(dut, PIN_MAP) as chip:
             await chip.load(board, programs)
             pins = [chip.wire(flash_mod.DEFAULT_PINS[name], None if name == "miso" else 0) for name in ORDER]
-            controller = Controller(pins, Timebase(), Format(mode=0, width=8), period=FASTEST[FAST_READ], lead=50, lag=50, idle=200)
+            controller = Controller(pins, Timebase(), Format(mode=0, width=8), period=FASTEST[FAST_READ], lead=50, lag=50, idle=0.001)
 
             async def record():
                 while True:
                     await pins[3].change()
-                    edges.append((get_sim_time("ps"), pins[3].read()))
+                    edges.append((chip.clock, pins[3].read()))
 
             async def host_reads():
-                for _ in range(15):
+                while True:
                     await chip.read(0, 0x200)
 
             chip.spawn(record())
-            reads = chip.spawn(host_reads()) if noisy else None
-            await delay(200)
-            while chip.clock % 4:   # both times at the same turn of the threads
-                await delay(1000 / 60)
-            got = await controller.transfer([FAST_READ, 0, 0, 0, 0] + [0] * 16)
-            if reads:
-                await reads
-            await delay(200)
-            assert bytes(got[5:]) == image[:16]
-        return [(at - edges[0][0], level) for at, level in edges]
+            if noisy:
+                chip.spawn(host_reads())
+            for k in range(16):
+                await delay(200)
+                await place(chip, k / 4 + 1 / 8)    # an edge of the outside is never at one of the clock
+                edges.clear()
+                start = chip.clock
+                got = await controller.transfer([FAST_READ, 0, 0, k, 0] + [0] * 16)
+                await delay(200)
+                assert bytes(got[5:]) == image[k:k + 16]
+                found.append([(clock - start, level) for clock, level in edges])
+        return found
 
     alone = await capture(noisy=False)
     busy = await capture(noisy=True)
-    assert alone and alone == busy, f"MISO moved:\nalone={alone[:10]}\nbusy={busy[:10]}"
+    assert all(alone) and len({str(edges) for edges in alone[:4]}) > 1      # a part of a clock can be seen
+    for k, (a, b) in enumerate(zip(alone, busy, strict=True)):
+        assert a == b, f"MISO moved at {k / 4}:\nalone={a[:10]}\nbusy={b[:10]}"
 
 
 @cocotb.test(skip=RTL)

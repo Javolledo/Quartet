@@ -26,6 +26,11 @@ A gate counts for the block that it drives. The power is an estimate for 1.20 V 
 The period is 16.6 ns; 5 % of derate and 0.25 ns of clock uncertainty are already taken off. The PDK only has nominal wires. With 15 % more resistance and capacitance the slow corner has no margin left
 (0.005 ns), the typical one has 6.0 ns, and three memory outputs have a load of 0.067 pF, over their limit of 0.064.
 
+**The smallest margin is the hold through a latch, 0.04 ns in the fast corner.** It is computed with the nominal wires, as all the table: the PDK has no model of the fastest wires, no chip has been measured, and a slower clock does not help a hold.
+
+**The supply was only computed at low activity:** at 15.9 mW and 1.20 V the worst static drop is 0.28 mV on VPWR and 0.18 on VGND. That estimate gives the four memories 0.27 mW, and by their data sheet they take about 8 when all work in every clock.
+The drop with everything busy, the short peaks, and the power switch of Tiny Tapeout and the package were not computed or measured.
+
 ## Outside the tile
 
 A signal also passes a pad and the multiplexer of Tiny Tapeout. This is computed, not measured on this process: Liberty for the pads, OpenSTA on the netlists and parasitics of Tiny Tapeout.
@@ -33,11 +38,16 @@ The wires of their top level are a guess (length from the layout), and the pad t
 
 | ns, outputs at 40 pF | Slow | Typical | Fast |
 |---|---|---|---|
-| Input, pin to tile | 3.3 to 6.3 | 2.4 to 4.9 | 1.8 to 4.2 |
-| Output, tile to pin | 10.3 to 15.2 | 6.5 to 11.1 | 4.7 to 8.5 |
-| Output enable, on and off | 6.7 to 13.7 | 4.4 to 9.7 | 3.2 to 7.4 |
+| Input `ui` or `uio`, pin to tile | 3.4 to 6.2 | 2.4 to 4.8 | 1.8 to 4.1 |
+| Clock | 4.6 to 6.1 | 3.4 to 4.7 | 2.7 to 3.9 |
+| Reset | 4.5 to 5.9 | 3.4 to 4.6 | 2.7 to 3.8 |
+| Output `uo` or `uio`, tile to pin | 10.3 to 15.1 | 6.5 to 11.1 | 4.7 to 8.5 |
+| Output enable, on | 10.8 to 13.6 | 6.9 to 9.6 | 4.9 to 7.4 |
+| Output enable, off | 6.4 to 10.2 | 4.2 to 7.1 | 3.1 to 5.5 |
 
-Between two input pins of one tile the difference is at most 1.5 ns, or 3.0 with the worst of the guesses, and a rising edge comes 0.1 to 0.5 ns later than a falling one.
+Between two input pins of one tile, `ui` or `uio`, the difference is at most 1.6 ns, or 3.0 with the worst of the guesses, and a rising edge comes 0.1 to 0.5 ns later than a falling one.
+
+**The answer of the host port** comes up to three clocks after the rising edge of its clock, and passes all of this: 50 ns at 60 MHz, 6.5 in, 2.6 in the chip and 15.5 out are about 75 ns. At 10 MHz the host has 25 ns left for the board and its own set-up, at 8 MHz 50.
 
 Our pages use 6.5 in and 15.5 out. [How to repeat it](../phys/flow/pads/README.md). Sources:
 [PDK](https://github.com/IHP-GmbH/IHP-Open-PDK/tree/main/ihp-sg13cmos5l/libs.ref), [multiplexer](https://github.com/TinyTapeout/tt-multiplexer/tree/ihp-sg13cmos5l), [shuttle](https://github.com/TinyTapeout/tinytapeout-ihp-27a).

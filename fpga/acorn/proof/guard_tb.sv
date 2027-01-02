@@ -1,7 +1,13 @@
 // Every first byte through flash_guard.sv, against a flash that counts real edges at the pads: plain, with a clock
 // that stops, with CS up in the middle, with a glitch of one clock on each input at each moment, and with a reset at each
-// moment. See guard.py.
+// moment. See guard.py. HALF_NS is half a clock of the chip: 16.667 at 30 MHz, 8.333 at 60.
 `timescale 1ns/1ps
+`ifndef HALF_NS
+`define HALF_NS 16.667
+`endif
+`ifndef CLOSED
+`define CLOSED dut.closed_q
+`endif
 module guard_tb;
    localparam int LENGTH = 72;                     // clocks of one order with 3 bytes behind it, and some more
 
@@ -21,7 +27,7 @@ module guard_tb;
       .cs_n_o(cs_n), .sck_o(sck), .mosi_o(mosi), .released_o(released), .ready_o(ready), .closed_o(closed)
    );
 
-   always #16.667 clk = !clk;
+   always #(`HALF_NS) clk = !clk;
 
    // The flash. An order counts when it has its 8 bits.
    always @(negedge pad_cs_n) begin edges = 0; seen = '0; end
@@ -43,11 +49,10 @@ module guard_tb;
 
    task automatic load();                          // a new load of the FPGA
       on = 1'b0; rst_n = 1'b0; cs_n_in = 1'b1; sck_in = 1'b0; mosi_in = 1'b0;
-`ifdef BUILT
-      dut.closed_ff.Q = 1'b0;                      // the same flip-flop, in the netlist that built.py makes
-`elsif NETLIST
-`else
-      dut.closed_q = 1'b0;
+`ifndef NETLIST
+`ifndef NEVER_CLOSED
+      `CLOSED = 1'b0;                              // in a netlist built.py says where that flip-flop is
+`endif
 `endif
       gone = 0; orders = 0; edges = 0; seen = '0;
       repeat (2) @(negedge clk);
@@ -106,7 +111,7 @@ module guard_tb;
          order(first, -1, 0, 99, -1, 0);
          begin
             repeat (at) @(negedge clk);
-            #8 had = edges;
+            #(`HALF_NS * 0.48) had = edges;
             rst_n = 1'b0;
             on    = at[0];
             repeat (6) @(negedge clk);

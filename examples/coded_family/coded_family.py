@@ -40,7 +40,7 @@ def _either_receiver(board, pin, low, high, end, *, thread=0, cluster=0, group=0
     """pf.add_length_receiver for a line that may rest at either level."""
     low, high = (pf._classes(known, end, True, hz) for known in (low, high))
     page = isa.data_address(thread)
-    data = {3: 0, 4: page + pf.TABLES, 5: page + pf.TABLES + len(low), **dict(enumerate(low + high, pf.TABLES))}
+    data = {3: 0, 4: page + pf.TABLES, 5: page + pf.TABLES + len(low), **pf._tables(low, high, hz)}
     return pf._add_receiver(board, {"LINE": pin}, data, thread, cluster, group, hz, None, pf.SLOT_WORDS)
 
 
@@ -335,6 +335,8 @@ def add_swim(board, pin="uio0", *, thread=0, cluster=0, group=0, hz=HZ):
 
 def add_swim_device(board, pin="uio0", *, thread=1, cluster=0, group=0, hz=HZ):
     """The chip as a device with 128 bytes of memory."""
+    if hz < HZ:
+        raise ValueError("a bit of 0.2 us needs the clock of 60 MHz")
     return _add_swim(board, pin, "swim_device.s", thread, cluster, group, hz)
 
 
@@ -525,6 +527,8 @@ class PjdlSender(pf.Sender):
 
 
 def add_pjdl_receiver(board, pin="uio1", *, mode=1, thread=0, cluster=0, group=0, hz=HZ):
+    if hz < 6_000_000:                  # from a byte to the next pad there are 76 clocks of work in half a bit
+        raise ValueError("the receiver of PJDL needs a chip clock of 6 MHz or more")
     bit, pad, less, more = PJDL_MODES[mode]
     # behind a 1 the pad is measured from where the last bit should end: both errors add up. 10: that of a busy bit
     times = [pf._clocks(us, hz) for us in (pad - 2 * less - 2, bit / 2, bit, 200, pad + 2 * more + 2, 11 * bit,

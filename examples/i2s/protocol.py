@@ -6,6 +6,7 @@ from cocotb.simtime import get_sim_time
 
 from bench import Chip
 from common import Timebase, delay
+from quartet import isa
 from quartet.asm import assemble
 from quartet.board import Board
 
@@ -903,6 +904,83 @@ async def test_controller_top_rates(dut):
                 got_rx = await chip.host(host_end)
             assert got_tx == [frames[k % ring] for k in range(total)], (sck_hz, slot, turn)
             assert got_rx == rx, (sck_hz, slot, turn)
+
+
+@cocotb.test()
+async def test_controller_busy_host(dut):
+    """Both directions at 5.6448 MHz with a host that is slow at first and then does what it can. So the receive ring gets
+    full and the other one empty, again and again. Only whole frames are lost, all of them counted, and only whole frames
+    of silence go out between those of the host."""
+    bits, slot, ring, sck_hz = 24, 32, 16, 5_644_800
+    count = 5 * ring
+    sent, answer = tagged_samples(count, bits), tagged_samples(count, bits)
+    board = Board()
+    programs = i2s_mod.add_controller(board, bits=bits, slot=slot, sck_hz=sck_hz, tx_preload=sent[:5])
+    async with Chip(dut, CTRL_PIN_MAP) as chip:
+        pins = [chip.wire(i2s_mod.DEFAULT_CTRL_PINS[n], 0 if n == "sd_in" else None) for n in CTRL_ORDER]
+        target = chip.spawn(I2sTargetDevice(pins, slot=slot, bits=bits).exchange(answer))
+        await chip.load(board, programs)
+        await delay(1.3 * ring * 2 * slot * 1e9 / sck_hz)           # until the receive ring is full
+
+        def host(link):
+            dev = i2s_mod.I2sController(link, bits=bits, slot=slot)
+            rest, got = sent[5:], []
+            while not target.done():
+                room = min(dev.tx_free(), len(rest), 5)
+                if room:
+                    dev.send(rest[:room])
+                    del rest[:room]
+                got.extend(dev.receive(min(dev.rx_waiting(), 7)))
+            got.extend(dev.receive())
+            dev.check_errors()
+            return got, dev.stats()
+
+        got, (lost, silent) = await chip.host(host)
+        heard = [frame for frame in await target if frame != (0, 0)]
+    while got and got[-1] == (0, 0):                                # SCK goes on after the last answer
+        got.pop()
+    places = [answer.index(frame) for frame in got]                 # a frame of two halves is in no list
+    assert heard == sent[:len(heard)] and len(heard) > ring and silent > ring // 2, (len(heard), silent)
+    assert places == sorted(set(places)) and len(places) > ring, places
+    assert 0 < places[-1] + 1 - len(places) <= lost, (places, lost)
+
+
+@cocotb.test()
+async def test_controller_restart(dut):
+    """RUN stops and starts again in all places of a frame. The frame that was cut is gone, and both directions go on with
+    the left word of the next one."""
+    bits, slot, count, sck_hz = 24, 32, 3, 3_072_000
+    words, ring = endless(slot)
+    frames, answer, places = make_samples(ring, bits, seed=61), make_samples(count, bits, seed=67), set()
+    board = Board()
+    programs = i2s_mod.add_controller(board, bits=bits, slot=slot, sck_hz=sck_hz, tx_preload=frames)
+    async with Chip(dut, CTRL_PIN_MAP) as chip:
+        pins = [chip.wire(i2s_mod.DEFAULT_CTRL_PINS[n], 0 if n == "sd_in" else None) for n in CTRL_ORDER]
+        await chip.load(board, programs)
+        for word, value in words:
+            await chip.write(0, word, value)
+        for place in range(8):
+            await delay((1 + place / 8) * 2 * slot * 1e9 / sck_hz)
+            await chip.stop(0)
+            await delay(12_000)                                     # the words in the line unit go out
+            tail, head = [await chip.read(0, word) for word in (i2s_mod.TX_TAIL, i2s_mod.RX_HEAD)]
+            places.add(tail % 4)
+            await chip.write(0, isa.sys_address("ERR2"), 0xFFFF)    # nobody fed the line unit: that is right here
+            target = chip.spawn(I2sTargetDevice(pins, slot=slot, bits=bits).exchange(answer))
+            await chip.start(0)
+            heard = await target
+
+            def host(link):
+                dev = i2s_mod.I2sController(link, bits=bits, slot=slot)
+                dev.check_errors()
+                dev.tail = head
+                return dev.receive(count)
+
+            got = await chip.host(host)
+            first = (tail + 3) // 4
+            assert heard == [frames[(first + k) % ring] for k in range(count)], (place, tail)
+            assert got == answer, (place, head)
+    assert places == {0, 1, 2, 3}, places
 
 
 @cocotb.test(skip=RTL)

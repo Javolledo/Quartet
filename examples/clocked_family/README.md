@@ -10,7 +10,7 @@ Resources are threads + line units, program words and LUTs of 16. Names are thos
 | DAC TLC5620 | `Tlc5620`, `...Writer` | 1 MHz | `tlc5620` | 31+13+47 | 1+1, 28, 5 |
 | Display ST7735 | `St7735Display`, `...Driver` | 15 MHz | `st7735` | 18+14+70 | 1+1, 15, 5 |
 | TDM 4 or 8 x 16 bits | `TdmTarget`, `TdmController` | 48 kHz frames | `tdm_audio` | 132+28+89 | 1+1, 113, 10 or 14 |
-| EEPROM SDA2506 | `Sda2506`, `...Controller` | 100 kHz; 20 kHz | `sda2506` | 56+17+70 | 1+0, 52; 1+1, 211, 5 |
+| EEPROM SDA2506 | `Sda2506`, `...Controller` | 100 kHz; 20 kHz | `sda2506` | 56+17+70 | 1+0, 52; 1+1, 214, 5 |
 | AC'97 | `Ac97Controller` | 12.288 MHz | `ac97` | 126+25+47 | 1+1, 107, 8 |
 | Maple bus | `Maple`: host, peripheral | 2 Mbit/s | `maple_bus` | 110+29+42 | 1+1, 101, 16 |
 | FlexRay, one channel | `FlexRay`: sends, receives | 10, 5 and 2.5 Mbit/s | `flexray` | 196+44+56 | 1+1, 187, 16 |

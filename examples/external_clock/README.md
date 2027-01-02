@@ -38,7 +38,7 @@ The eFPGA looks at the clock once in each clock of the chip, so it has to see ev
 - 25 MHz with that jitter needs halves of 49 to 51 %. 24.576 MHz (384 kHz, 32 bits) works with 49 % too.
 - **The data** have to stand still from 2 ns before the rising edge to 17.5 ns after it. A transmitter that changes them with the falling edge does, up to
   18 ns late at 25 MHz. One that changes them right after the rising edge, as I2S allows, does not work here, and does with [i2s](../i2s/README.md).
-- **The pins**: in one tile the pads delay two inputs by [up to 1.5 ns](../../docs/layout.md#outside-the-tile) differently, 3.0 with the worst guesses. Put the
+- **The pins**: in one tile the pads delay two inputs by [up to 1.6 ns](../../docs/layout.md#outside-the-tile) differently, 3.0 with the worst guesses. Put the
   clock on the lowest `ui` pin of the protocol, as here: then the data come 0.2 ns before to 1.6 ns after it. Each ns that they come earlier is a ns more of hold.
 - **SPI select**: low until 20 ns after the last edge. 0.15 us from its rise to the next edge, and 0.75 us between two ends (only transfers of one or
   two bytes come closer than that at 25 MHz). 100 ns to a clock for another device.

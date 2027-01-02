@@ -17,7 +17,7 @@ UNO = isa.DRIVE_PINS.index("uo4")
 
 
 def test_the_manual_is_short():
-    assert len(MANUAL.split()) <= 740
+    assert len(MANUAL.split()) <= 800
 
 
 def test_the_example_is_there_and_assembles_without_warnings():

@@ -4,6 +4,7 @@ does of the programs only what the host and the drivers can see: rings of the UA
 It runs no program. The chip itself is checked by fpga/acorn/sim and by the test bench."""
 import acorn
 import board as lb
+import card_flash
 import spi_flash
 from acorn import C_FLASH, C_OD, C_ON, C_SEL, GPIO, PINS, REG_W, STATUS, USER1, USER2, WIRES
 from quartet import isa
@@ -11,9 +12,10 @@ from rig import CHIP_INPUTS
 from uart import RX_HEAD, RX_RING, RX_SIZE, RX_TAIL, TX_HEAD, TX_RING, TX_SIZE, TX_TAIL
 
 LEVEL, ENABLE = isa.PIN_LEVEL, isa.PIN_ENABLE
-HZ = 30_000_000
+GUARD_HOLDS = "guard-holds"                     # the guard keeps the flash for ever once it has had it
 SCAN_S = 0.0003                                 # a guess: the round trip to OpenOCD, besides the bits
 TCK_HZ = 600_000                                # a guess, T0 measures it
+MISO_NS = 26                                    # the way to the flash of the card and back: between the samples of run 5
 
 
 class Wires:
@@ -62,23 +64,29 @@ class Wires:
 
 
 class FakeChip:
-    def __init__(self, world):
-        self.world, self.fault = world, world.fault
+    def __init__(self, world, hz):
+        self.world, self.fault, self.hz = world, world.fault, hz
         self.memory, self.pin_words = {}, {}
         self.control, self.loaded = 0, False
+        self.trespasses = 0                     # scans that change the design of somebody else
         self.sum, self.kinds = 0, ()
         self.wires = Wires(self, world.pi_side)
         self.to_chip, self.budget = bytearray(), [0.0, 0.0]
         self.remote = []                        # scancodes on their way
         self.flash_closed, self.selection = 0, b""     # the guard, and what the flash of the card got since CS fell
         self.flash_orders = []                  # all that it got
+        self.flash_scans = 0                    # scans with the flash in hand
 
     # -- JTAG ---------------------------------------------------------------------------
     def scan(self, ir, data, bits):
         self.world.scans += 1
         self.world.bits += bits
+        if self.control >> C_FLASH & 1:
+            self.flash_scans += 1
+        self.world.scanned()
         self.world.advance(SCAN_S + bits / (60_000 if self.fault("slow-jtag") and self.kind("target") else TCK_HZ))
         if not self.loaded:
+            self.trespasses += ir == USER1 or ir == USER2 and data >> REG_W - 1 & 1
             return 0
         if ir == USER2:
             answer = self.status()
@@ -94,8 +102,9 @@ class FakeChip:
         return acorn.spi_to_scan(self.host(acorn.scan_to_spi(data, bits // 8)))
 
     def status(self):
-        values = {"magic": acorn.MAGIC, "clk_div": 40, "control": self.control & (1 << C_FLASH) - 1,
-                  "flash_on": self.control >> C_FLASH, "flash_ready": self.control >> C_FLASH, "flash_here": 1,
+        values = {"magic": acorn.MAGIC, "clk_div": acorn.VCO_HZ // self.hz, "control": self.control & (1 << C_FLASH) - 1,
+                  "flash_on": self.control >> C_FLASH, "flash_here": 1,
+                  "flash_ready": self.control >> C_FLASH | (self.fault(GUARD_HOLDS) and self.flash_scans > 0),
                   "flash_closed": self.flash_closed, "flash_started": 1,
                   "uio": sum(self.uio_in(n) << n for n in range(8)),
                   "uo": sum(int(bool(self.pin_words.get("uo%d" % n, 0) & LEVEL)) << n for n in range(8))}
@@ -114,7 +123,10 @@ class FakeChip:
 
     # -- memory and registers ---------------------------------------------------------------
     def reset(self):
+        """After a reset the memories may hold anything: block RAM can lose words in it. Here they lose all of them, so a
+        test that counts on what was there fails."""
         self.pin_words, self.kinds, self.to_chip = {}, (), bytearray()
+        self.memory = {at: word ^ 0xA5C3 for at, word in self.memory.items()}
         for c in (0, 1):
             self.memory[c, isa.sys_address("RUN")] = 0
 
@@ -125,7 +137,7 @@ class FakeChip:
         self.memory[cluster, address] = word & 0xFFFF
 
     def read(self, cluster, address):
-        ticks = int(self.world.t * (HZ - (1_000_000 if self.fault("slow-clock") else 0)))
+        ticks = int(self.world.t * (self.hz - (1_000_000 if self.fault("slow-clock") else 0)))
         if cluster == isa.CHIP:
             fixed = {isa.CHIP_ID: isa.ID_VALUE, isa.CHIP_SIZE: 0x0102, isa.CHIP_SUM: self.sum, isa.CHIP_HERR: 0}
             return fixed.get(address, 0)
@@ -265,7 +277,9 @@ class FakeChip:
         before, self.selection = len(self.selection), self.selection + sent[:max(0, 4 - len(self.selection))] + bytes(
             len(sent) - max(0, min(len(sent), 4 - len(self.selection))))
         back = self.flash_answer(before, len(sent))
-        if div == 2 and late == 0 and not self.fault("card-flash-easy"):         # every bit is the one before it
+        taken = card_flash.back_ns(self.hz, div, late)
+        if taken < MISO_NS + 20 * self.fault("card-flash-late") and not self.fault("card-flash-easy"):
+            # every bit is the one before it
             back = (int.from_bytes(back, "big") >> 1).to_bytes(len(back), "big")
         for i in range(count):
             self.put(0, 8 + i, back[2 * i] << 8 | back[2 * i + 1])

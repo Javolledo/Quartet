@@ -18,12 +18,17 @@ from pathlib import Path
 CORNERS = {"slow": ("slow_1p08V_125C", "slow_1p08V_3p0V_125C"), "typical": ("typ_1p20V_25C", "typ_1p2V_3p3V_25C"),
            "fast": ("fast_1p32V_m40C", "fast_1p32V_3p6V_m40C")}
 PAD = "sg13cmos5l_IOPad"
-UI = range(2, 10)                   # pad_ui_in[0] is clk and [1] is rst_n
+# {row: [(port of the controller, its pad)]}, in the order of the bits that go to a tile: {uio_in, ui_in, rst_n, clk}
+INPUTS = {"clock": [("pad_ui_in[0]", "In")], "reset": [("pad_ui_in[1]", "In")],
+          "input ui": [(f"pad_ui_in[{i}]", "In") for i in range(2, 10)],
+          "input uio": [(f"pad_uio_in[{i}]", "InOut30mA") for i in range(8)]}
+INWARD = [(row, port, pad) for row, ports in INPUTS.items() for port, pad in ports]
 MUXES = {"bot": 11, "top": 13}      # multiplexers on each half of the spine
 SPINE = {("bot", "iw"): 3.075, ("top", "iw"): 3.15, ("bot", "ow"): 3.07, ("top", "ow"): 3.20}      # mm of wire
 PIN_CAP = 0.008                     # pF, the gates on a spine net of one multiplexer: guess
 INPUT_EDGE = 1.2                    # ns, edge at an input pad: guess
-TILE_EDGE, TILE_CAP = 0.2, 0.006    # ns and pF at the pins of our tile: guess
+TILE_EDGE, TILE_CAP = 0.2, 0.006    # ns and pF at the pins of our tile: guess. Its own wires and gates have 0.004 at most
+CLOCK_CAP = 0.144                   # pF at clk: 0.1257 of wire (SPEF of our layout), a buf_16 and a buf_2
 OUTPUTS = ([("uo_out", f"pad_uo_out[{i}]") for i in range(8)] + [("uio_out", f"pad_uio_out[{i}]") for i in range(8)]
            + [("uio_oe", f"pad_uio_oex[{i}]") for i in range(8)])
 EDGES = ("rise", "fall")
@@ -161,29 +166,31 @@ def corner_times(folder, corner, wires, cap_mm, ohm_um, loads):
 
     # input pads
     inward = {}
-    for k in UI:
-        mm = length(f"pad_ui_in[{k}]")
+    for b, (_, port, pad) in enumerate(INWARD):
+        mm = length(port)
         for edge in EDGES:
-            d, slew = pads.arc("In", "p2c", "pad", edge, INPUT_EDGE, mm * cap_mm + 0.01)
-            inward[k, edge] = (d + 0.7 * elmore(mm, 0.01), math.hypot(slew, 2.2 * elmore(mm, 0.01)))
+            d, slew = pads.arc(pad, "p2c", "pad", edge, INPUT_EDGE, mm * cap_mm + 0.01)
+            inward[b, edge] = (d + 0.7 * elmore(mm, 0.01), math.hypot(slew, 2.2 * elmore(mm, 0.01)))
 
     # the controller, inward
     lines = [f"set_load {spine[side, 'iw']:.3f} [get_ports {{spine_{side}_iw[{i}]}}]" for side in MUXES for i in range(30)]
-    lines += [f"set_input_transition {max(inward[k, e][1] for e in EDGES):.3f} [get_ports {{pad_ui_in[{k}]}}]" for k in UI]
-    paths = {f"{side}_{k}": (f"pad_ui_in[{k}]", f"spine_{side}_iw[{11 + k}]") for k in UI for side in MUXES}
+    lines += [f"set_input_transition {max(inward[b, e][1] for e in EDGES):.3f} [get_ports {{{port}}}]"
+              for b, (_, port, _) in enumerate(INWARD)]
+    paths = {f"{side}_{b}": (port, f"spine_{side}_iw[{11 + b}]") for b, (_, port, _) in enumerate(INWARD) for side in MUXES}
     ctrl_in = sta(folder, f"ctrl_in_{corner}", cells, "tt_ctrl", lines, paths)
 
     # a multiplexer, both ways, all 16 places
     slew = max(v[1] for v in ctrl_in.values())
     lines = ["set_case_analysis one [get_pins bus_pull_ow_I*/TE_B]", f"set_input_transition {TILE_EDGE} [get_ports um_ow*]",
              f"set_load {TILE_CAP} [get_ports um_iw*]"]
+    lines += [f"set_load {CLOCK_CAP} [get_ports {{um_iw[{18 * s}]}}]" for s in range(16)]
     lines += [f"set_input_transition {slew:.3f} [get_ports -quiet {{spine_iw[{i}]}}]" for i in range(31)]
     lines += [f"set_load {spine['top', 'ow'] - mux_ow:.3f} [get_ports {{spine_ow[{i}]}}]" for i in range(1, 25)]
-    paths = {f"in_{s}_{b}": (f"spine_iw[{11 + b}]", f"um_iw[{18 * s + b}]") for s in range(16) for b in UI}
-    paths |= {f"out_{s}_{b}": (f"um_ow[{24 * s + b}]", f"spine_ow[{1 + b}]") for s in range(16) for b in range(16)}
+    paths = {f"in_{s}_{b}": (f"spine_iw[{11 + b}]", f"um_iw[{18 * s + b}]") for s in range(16) for b in range(18)}
+    paths |= {f"out_{s}_{b}": (f"um_ow[{24 * s + b}]", f"spine_ow[{1 + b}]") for s in range(16) for b in range(24)}
     mux = sta(folder, f"mux_{corner}", cells, "tt_mux", lines, paths)
-    mux_in = {e: [v[0] for (t, f), v in mux.items() if f == e and t.startswith("in_")] for e in EDGES}
-    mux_out = {e: [v[0] for (t, f), v in mux.items() if f == e and t.startswith("out_")] for e in EDGES}
+    mux_in = {(b, e): [mux[f"in_{s}_{b}", e][0] for s in range(16)] for b in range(18) for e in EDGES}
+    mux_out = {(b, e): [mux[f"out_{s}_{b}", e][0] for s in range(16)] for b in range(24) for e in EDGES}
 
     # the spine, from the nearest and to the farthest multiplexer
     near_in, far_in = (0.7 * ohm_um * mm * spine["top", "iw"] * share for mm, share in ((0.3, 1), (3.15, 0.5)))
@@ -197,31 +204,38 @@ def corner_times(folder, corner, wires, cap_mm, ohm_um, loads):
     paths = {f"{side}_{n}": (f"spine_{side}_ow[{1 + n}]", port) for n, (_, port) in enumerate(OUTPUTS) for side in MUXES}
     ctrl_out = sta(folder, f"ctrl_out_{corner}", cells, "tt_ctrl", lines, paths)
 
-    result = {"input": []}
-    for edge in EDGES:
-        for k in UI:
-            through = [ctrl_in[f"{side}_{k}", edge][0] for side in MUXES]
-            result["input"] += [inward[k, edge][0] + min(through) + near_in + min(mux_in[edge]),
-                                inward[k, edge][0] + max(through) + far_in + max(mux_in[edge])]
+    result, tiles = {}, {}
+    for side in MUXES:
+        for spine_ns in (near_in, far_in):
+            for s in range(16):
+                tiles[side, spine_ns, s] = [[inward[b, e][0] + ctrl_in[f"{side}_{b}", e][0] + spine_ns + mux_in[b, e][s]
+                                             for e in EDGES] for b in range(18)]
+    for times in tiles.values():
+        for (row, _, _), both in zip(INWARD, times):
+            result.setdefault(row, []).extend(both)
+
     for load in loads:
         for edge in EDGES:
             for n, (kind, port) in enumerate(OUTPUTS):
-                through = [ctrl_out[f"{side}_{n}", edge] for side in MUXES]
+                if kind != "uio_oe":
+                    ways = {f"output {load} pF": (edge, "c2p", "combinational")}
+                else:                                           # an enable rises to turn the pad on, whatever its level
+                    ways = {f"enable {way} {load} pF": (move, "c2p_en", f"three_state_{state}")
+                            for way, move, state in (("on", "rise", "enable"), ("off", "fall", "disable"))}
                 mm = length(port)
-                at_pad = math.hypot(max(v[1] for v in through), 2.2 * elmore(mm, 0.035))
-                before = (min(v[0] for v in through) + min(mux_out[edge]) + near_out + 0.7 * elmore(mm, 0.035),
-                          max(v[0] for v in through) + max(mux_out[edge]) + far_out + 0.7 * elmore(mm, 0.035))
-                if kind == "uo_out":
-                    arcs = {f"output {load} pF": pads.arc("Out30mA", "pad", "c2p", edge, at_pad, load)}
-                elif kind == "uio_out":
-                    arcs = {f"output {load} pF": pads.arc("InOut30mA", "pad", "c2p", edge, at_pad, load)}
-                else:
-                    arcs = {f"enable {way} {load} pF": pads.arc("InOut30mA", "pad", "c2p_en", edge, at_pad, load,
-                                                                f"three_state_{state}")
-                            for way, state in (("on", "enable"), ("off", "disable"))}
-                for key, (d, _) in arcs.items():
-                    result.setdefault(key, []).extend(b + d for b in before)
-    return result
+                for key, (move, source, arc) in ways.items():
+                    through = [ctrl_out[f"{side}_{n}", move] for side in MUXES]
+                    at_pad = math.hypot(max(v[1] for v in through), 2.2 * elmore(mm, 0.035))
+                    d, _ = pads.arc("Out30mA" if kind == "uo_out" else "InOut30mA", "pad", source, edge, at_pad, load, arc)
+                    d += 0.7 * elmore(mm, 0.035)
+                    result.setdefault(key, []).extend((
+                        d + min(v[0] for v in through) + min(mux_out[n, move]) + near_out,
+                        d + max(v[0] for v in through) + max(mux_out[n, move]) + far_out))
+    return result, tiles
+
+
+def sum_all(times):
+    return sum(sum(pin) for pin in times)
 
 
 def main():
@@ -230,23 +244,31 @@ def main():
     parser.add_argument("--ff-um", type=float, default=0.175, help="capacitance of the top wires: guess")
     parser.add_argument("--ohm-um", type=float, default=0.8, help="resistance of the top wires: guess")
     parser.add_argument("--load", type=int, nargs="+", default=[15, 30, 40], help="pF on an output")
-    parser.add_argument("--pins", action="store_true", help="also ui0 to ui7 one by one, in the nearest and the farthest tile")
+    parser.add_argument("--pins", action="store_true", help="also each input, in the nearest and the farthest tile")
     args = parser.parse_args()
     folder = args.folder.resolve()
     (folder / "work").mkdir(exist_ok=True)
     subprocess.run(["klayout", "-b", "-r", str(Path(__file__).with_name("wires.py")), "-rd", f"dir={folder}"], check=True)
     wires = json.loads((folder / "work/wires.json").read_text())
-    table = {corner: corner_times(folder, corner, wires, args.ff_um, args.ohm_um, args.load) for corner in CORNERS}
+    found = {corner: corner_times(folder, corner, wires, args.ff_um, args.ohm_um, args.load) for corner in CORNERS}
+    table = {corner: result for corner, (result, _) in found.items()}
     print(f"ns, outside the tile, wires of {args.ff_um} fF/um and {args.ohm_um} ohm/um")
     print(f"{'':20}" + "".join(f"{corner:>14}" for corner in CORNERS))
     for key in table["slow"]:
         print(f"{key:20}" + "".join(f"{f'{min(t[key]):.1f}-{max(t[key]):.1f}':>14}" for t in table.values()))
     if args.pins:
-        print("\nui0 to ui7, rising edge / falling edge. In one tile only the difference between two pins counts")
-        for corner, times in table.items():
-            for place, way in enumerate(("nearest", "farthest")):
-                rise, fall = (times["input"][2 * len(UI) * edge + place:2 * len(UI) * (edge + 1):2] for edge in range(2))
-                print(f"{corner + ', ' + way:20}" + "  ".join(f"{r:.2f}/{f:.2f}" for r, f in zip(rise, fall)))
+        print("\nrising edge / falling edge at one tile: only the difference between two pins counts")
+        names = ["clk", "rst_n"] + [f"ui{i}" for i in range(8)] + [f"uio{i}" for i in range(8)]
+        for corner, (_, tiles) in found.items():
+            near, far = min(tiles.values(), key=sum_all), max(tiles.values(), key=sum_all)
+            for place, times in (("nearest", near), ("farthest", far)):
+                print(f"{corner}, {place}")
+                both = [f"{name} {r:.2f}/{f:.2f}" for name, (r, f) in zip(names, times)]
+                for first, last in ((0, 2), (2, 10), (10, 18)):
+                    print("   " + "  ".join(both[first:last]))
+            moves = [[pin[e] for pin in times[2:]] for times in tiles.values() for e in (0, 1)]
+            spread = max(max(pins) - min(pins) for pins in moves)
+            print(f"   the most between two pins of ui and uio in one tile: {spread:.2f}")
 
 
 if __name__ == "__main__":
