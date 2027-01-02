@@ -16,12 +16,21 @@ ld r0, [BITS7] | r0 = 443..19966
 ld r0, [BITS6] | r0 = 328..18456
 
 = i2c/controller.s
-ld r1, [A] | r1 = 8..260
-ld r2, [B] | r2 = 28..2483
-ld r3, [C] | r3 = 8..233
-ld r4, [PAUSE] | r4 = 36..288
+# from 1 kbit/s to the fastest with this program, a clock that is up to 1 % fast, any stretch_us
+ld r1, [A] | r1 = 56..264
+ld r2, [B] | r2 = 39..31479
+ld r3, [C] | r3 = 28..31632
+ld r4, [PAUSE] | r4 = 84..292
 # `stretch` starts the time again when SCL is high: it is due there, and the time of SCL high counts from that clock
 waitt r3 | may be late
+
+= i2c/controller.s:fast
+# above 400 kbit/s the driver takes the deadline of SCL high out
+~ waitt r3 ->
+~ bnz zero_up -> bnz fall
+ld r1, [A] | r1 = 8
+ld r2, [B] | r2 = 24..120
+ld r4, [PAUSE] | r4 = 36
 
 = onewire/onewire.s
 ld r1, [SETTLE] | r1 = 360
@@ -34,13 +43,18 @@ ld r1, [PRES_WAIT] | r1 = 1800
 waitt r2 | may be late
 
 = lin/commander.s BUS=uio0
-# the rates of the standard, 1 to 20 kbit/s
-ld r0, [HALF] | r0 = 1500..30000
+# Limit that the driver should have: half a bit of 96 clocks, 312,500 bit/s. It takes up to 400,000
+ld r0, [HALF] | r0 = 96..32767
 # after the wait for an edge has given up, it is due
 waitt r0 #5 | may be late
 
 = lin/responder.s BUS=uio0
-ld r0, [HALF] | r0 = 1500..30000
+# up to 200 kbit/s. Over 88 kbit/s two waits may be late, and the one after them is in time again
+ld r0, [HALF] | r0 = 150..32767
+# a sample of a low time: a break has 26 half bits at least, and 21 are enough
+waitt r0 #1 | may be 190 late
+# the first half of the pause before a response
+waitt r0 #2 | may be 110 late
 
 = ps2/host.s DATA=uio0 CLK=uio1
 ld r1, [FILTER] | r1 = 120
@@ -75,6 +89,9 @@ waitt r3 #1 | may be 3 late
 + delay=30088 first=65535 age=30042
 
 = usb/usb.s
+# the size of the table of requests, from the driver
+~ N_REQUESTS, 24 -> N_REQUESTS, 26
+~ N_CONFIGURED, 5 -> N_CONFIGURED, 6
 ld r7, [T_TURN] | r7 = 150
 # "only the wait counts": the answer may go later than this, up to 300 clocks after the `sync`, which are 7.5 bits
 waitt r7 | may be 147 late
@@ -183,7 +200,7 @@ waitt r0 #5 | may be 20 late
 
 = pulse_family/pulse_out.s
 # Limits that the driver should have: clocks of one wait, after the rounding. A bit is two steps: 24 each, 16 for the first
-# of a 0, and 76 together. So either the first step is short or the second one: four cases. A word is half of that, and bit 15
+# of a 0, and 76 together. Every way to share the 76 is a case. A word is half of that, and bit 15
 # is the level, which changes no time. first0 to second1: the steps of the bits. step: those of head and tail
 ld r6, [BIT0] | r6 = {first0}/2..16383
 ld r6, [BIT0+1] | r6 = {second0}/2..16383
@@ -202,18 +219,12 @@ ld r0, [15] | r0 = {left}
 waitt r6 | may be late
 waitt r0 | may be late
 # once. Bits, and a head of steps of 72. With a tail the second step of a bit has 72, too. Only a head, or only a tail: 28
-+ first0=16 second0=60 first1=24 second1=52 step=72 head=0..24 words=0..65535 tail=0 gaps=0..65535 gap=0 left=1
-+ first0=16 second0=60 first1=52 second1=24 step=72 head=0..24 words=0..65535 tail=0 gaps=0..65535 gap=0 left=1
-+ first0=52 second0=24 first1=24 second1=52 step=72 head=0..24 words=0..65535 tail=0 gaps=0..65535 gap=0 left=1
-+ first0=52 second0=24 first1=52 second1=24 step=72 head=0..24 words=0..65535 tail=0 gaps=0..65535 gap=0 left=1
++ first0=[16:52:2] second0=76-first0 first1=[24:52:2] second1=76-first1 step=72 head=0..24 words=0..65535 tail=0 gaps=0..65535 gap=0 left=1
 + first0=16 second0=72 first1=24 second1=72 step=72 head=0..24 words=0..65535 tail=0..24 gaps=0..65535 gap=0 left=1
 + first0=16 second0=72 first1=24 second1=72 step=28 head=0..24 words=0 tail=0 gaps=0..65535 gap=0 left=1
 + first0=16 second0=72 first1=24 second1=72 step=28 head=0 words=0 tail=0..24 gaps=0..65535 gap=0 left=1
 # again and again, with waits of 140 behind the message
-+ first0=16 second0=60 first1=24 second1=52 step=72 head=0..24 words=0..65535 tail=0 gaps=1..65535 gap=140 left=0..65535
-+ first0=16 second0=60 first1=52 second1=24 step=72 head=0..24 words=0..65535 tail=0 gaps=1..65535 gap=140 left=0..65535
-+ first0=52 second0=24 first1=24 second1=52 step=72 head=0..24 words=0..65535 tail=0 gaps=1..65535 gap=140 left=0..65535
-+ first0=52 second0=24 first1=52 second1=24 step=72 head=0..24 words=0..65535 tail=0 gaps=1..65535 gap=140 left=0..65535
++ first0=[16:52:2] second0=76-first0 first1=[24:52:2] second1=76-first1 step=72 head=0..24 words=0..65535 tail=0 gaps=1..65535 gap=140 left=0..65535
 + first0=16 second0=72 first1=24 second1=72 step=72 head=0..24 words=0..65535 tail=0..24 gaps=1..65535 gap=140 left=0..65535
 + first0=16 second0=72 first1=24 second1=72 step=28 head=0..24 words=0 tail=0 gaps=1..65535 gap=140 left=0..65535
 + first0=16 second0=72 first1=24 second1=72 step=28 head=0 words=0 tail=0..24 gaps=1..65535 gap=140 left=0..65535
