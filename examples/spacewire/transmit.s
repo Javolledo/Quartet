@@ -8,6 +8,7 @@
 .equ ESC8, 23
         ldi   r0, 0
         ldi   r6, 128
+        teste MAIL1
 park:   st    r0, LU.CTRL
         waite MAIL1
         teste MAIL0

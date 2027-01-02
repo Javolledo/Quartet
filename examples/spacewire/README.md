@@ -34,15 +34,15 @@ earlier ones. The host supplies the time. There is no tick validation.
 
 ## Resources
 
-4 threads, 2 line units, 15 + 12 LUTs. 451 program words and 670 data words
+4 threads, 2 line units, 15 + 12 LUTs. 454 program words and 670 data words
 reserved out of 1024 each.
 
 | Thread | Program | Data | Job |
 |---|---:|---:|---|
-| 0 | 125 | 16 + 128 | Capture FIFO, NULL latch and TX length table |
+| 0 | 126 | 16 + 128 | Capture FIFO, NULL latch and TX length table |
 | 1 | 194 | 256 | Link states, checks and receive ring |
-| 2 | 47 | 14 | Shared counters, TX handoff and NULL fill |
-| 3 | 85 | 256 | Send ring, time codes and flow control |
+| 2 | 48 | 14 | Shared counters, TX handoff and NULL fill |
+| 3 | 86 | 256 | Send ring, time codes and flow control |
 
 Parity covers the previous payload and the next flag. RX waits for both
 following bits before delivering a word. The first idle NULL sets a latch.

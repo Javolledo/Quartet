@@ -8,6 +8,7 @@
 ; machine through word 1. Repeated NULLs never fill the capture FIFO.
         ldi   r0, 0
         ldi   r2, 0
+        ld    r1, LU.RXD
 slot0:  waite LU.RXF
         ld    r1, LU.RXD
         addi  r1, -46

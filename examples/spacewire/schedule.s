@@ -4,6 +4,7 @@
         ldi   r1, 0
         ldi   r5, 0
         ldi   r6, 11
+        teste MAIL1
 park:   waite MAIL1
         teste MAIL0
         teste LU.EV0

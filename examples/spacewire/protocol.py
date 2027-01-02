@@ -463,3 +463,84 @@ async def no_peer(dut):
             assert low <= changes[i + 1][1] - changes[i][1] <= high
         assert await chip.read(0, ds.STATUS + 13) == 0
         chip.report.clean()
+
+
+@cocotb.test(skip=not MODEL)
+async def restart_old_events(dut):
+    """Old LU.RXF on capture.s and old MAIL1 on transmit.s/schedule.s across RUN restart must not emit traffic or corrupt ErrorWait."""
+    from quartet import isa
+    async with Rig(dut, check=False, hz=None) as rig:
+        await rig.node.wait_run(400_000)
+
+        # 1. capture.s (thread 0): stop thread 0 while peer sends a byte so LU0.RXF is set; then let link reset to ErrorWait.
+        await rig.chip.stop(0)
+        await rig.node.send_packet(b"\x20hello")
+        await delay(5_000)
+        flags = await rig.chip.read(0, isa.sys_address("FLAGS"))
+        assert flags & 0x0200, f"expected LU0.RXF set, FLAGS={flags:04x}"
+        # Disable peer, wait for ErrorReset, clear RXD overrun, and wait for ErrorWait (state 1).
+        rig.node.set_control(link_disabled=True)
+        for _ in range(200):
+            if await rig.chip.read(0, ds.STATUS + 1) == 0:
+                break
+            await delay(100)
+        await rig.host("clear_overrun")
+        for _ in range(400):
+            if await rig.chip.read(0, ds.STATUS + 1) == 1:
+                break
+            await delay(100)
+        assert await rig.chip.read(0, ds.STATUS + 1) == 1
+        assert await rig.chip.read(0, isa.sys_address("FLAGS")) & 0x0200
+        await rig.chip.start(0)
+        await delay(1_000)
+        state_after = await rig.chip.read(0, ds.STATUS + 1)
+        pc0 = await rig.chip.read(0, isa.sys_address("PC0"))
+        assert state_after == 1 and pc0 == rig.port.programs[0].names["slot0"]["value"], (
+            f"restarted capture.s consumed old LU.RXF: state={state_after}, pc0={pc0:#x}")
+
+        # 2. schedule.s (thread 3): let peer drive link into Connecting with thread 3 stopped (sets t3 MAIL1),
+        #    then disable peer so receive.s returns to ErrorWait (state 1), and restart thread 3.
+        await rig.chip.stop(3)
+        rig.node.set_control(link_disabled=False)
+        while not (await rig.chip.read(0, isa.sys_address("FLAGS")) & (1 << 7)):
+            await delay(200)
+        rig.node.set_control(link_disabled=True)
+        while await rig.chip.read(0, ds.STATUS + 1) != 0:
+            await delay(100)
+        while await rig.chip.read(0, ds.STATUS + 1) != 1:
+            await delay(100)
+        assert await rig.chip.read(0, isa.sys_address("FLAGS")) & (1 << 7)
+        await rig.chip.start(3)
+        await delay(3_000)
+        slot = await rig.chip.read(0, ds.STATUS)
+        assert slot == 0, f"restarted schedule.s queued word {slot:#x} during ErrorWait"
+
+    # 3. transmit.s (thread 2): stop thread 2 before Ready->Started so receive.s raises t2 MAIL1,
+    #    then wait for ErrorWait (state 1) and restart thread 2.
+    board = Board()
+    port = ds.add(board)
+    chip = Chip(dut, dict(zip(ds.PINS, range(4))), host_hz=None)
+    for pin in ds.PINS:
+        chip.pull(pin, 0)
+    async with chip:
+        await chip.load(board, port.programs)
+        await chip.stop(2)
+        while await chip.read(0, ds.STATUS + 1) != 3:
+            await delay(100)
+        while await chip.read(0, ds.STATUS + 1) != 1:
+            await delay(100)
+        flags = await chip.read(0, isa.sys_address("FLAGS"))
+        assert flags & (1 << 5), f"expected t2 MAIL1 set, FLAGS={flags:04x}"
+
+        moved = []
+
+        async def watch(pin):
+            await chip.wire(pin).change()
+            moved.append(pin)
+
+        w0, w1 = chip.spawn(watch(ds.PINS[2])), chip.spawn(watch(ds.PINS[3]))
+        await chip.start(2)
+        await delay(3_000)                                          # still inside 12.8 us ErrorWait: must stay silent
+        w0.cancel()
+        w1.cancel()
+        assert not moved, f"restarted transmit.s drove pins during ErrorWait: {moved}"
