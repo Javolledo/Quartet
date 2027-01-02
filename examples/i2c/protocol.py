@@ -1864,7 +1864,7 @@ async def resources(dut):
     words = len(controller.words), len(target.words), len(unit.words)
     data = lib.LIST + lib.LIST_SIZE, 4 + lib.REGISTERS
     print("resources: controller 1 thread, 0 line units, 0 LUTs, %d program words, %d data words, 883.2 kbit/s; target "
-          "1 thread, 0 line units, 0 LUTs, %d program words, %d data words, 492 kbit/s; target 1 thread, 1 line unit, "
+          "1 thread, 0 line units, 0 LUTs, %d program words, %d data words, 541 kbit/s; target 1 thread, 1 line unit, "
           "%d LUTs, %d program words, %d data words, 1179 kbit/s"
           % (words[0], data[0], words[1], data[1], luts, words[2], data[1]), flush=True)
     text = readme_text()

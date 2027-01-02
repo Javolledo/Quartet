@@ -52,7 +52,7 @@ Every one is counted on all paths ([timing](../../verif/timing/README.md)). Cloc
 | A thread that joins: the second of its three waits | 411 | 19 | 411 | 19 |
 
 The first of those three waits can find its time passed, by 105 clocks at most. That is why there are more: no pin moves
-before the next slot. The I2C target books no time. Alone it keeps up to 492 kbit/s ([i2c](../i2c/README.md)); here
+before the next slot. The I2C target books no time. Alone it keeps up to 541 kbit/s ([i2c](../i2c/README.md)); here
 it runs at 400.
 
 ## What a stopped thread leaves

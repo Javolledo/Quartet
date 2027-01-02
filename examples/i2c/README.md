@@ -23,8 +23,8 @@ sensor.set(0, 2500); print(i2c.transfer(0x2B, [0], read=2))
 
 One thread each. Controller: 256 program words, 256 data words; 99.3, 394.7 and 883.2 kbit/s (slowest pull-ups); `ppm=0`: 1000 kbit/s without rise, 884 kbit/s at 120 ns; sustained 79 and 59 kB/s (write, read).
 
-Target: 217 program words, 132 data words, up to 492 kbit/s; 1179 kbit/s with the line unit (`speed`>400,000): 15 LUTs, 170 program words. No stretching.
-The 492 kbit/s sweep uses 300 ns of SDA hold. A separate read at that rate uses zero hold and SCL high for 601 ns.
+Target: 217 program words, 132 data words, up to 541 kbit/s; 1179 kbit/s with the line unit (`speed`>400,000): 15 LUTs, 170 program words. No stretching.
+The 541 kbit/s sweep uses 300 ns of SDA hold. A separate read at 492 kbit/s uses zero hold and SCL high for 601 ns.
 
 50 ns spikes are filtered (line unit: 49.9), but not high ones on SCL by a thread alone: the controller sees them, and the target
 can take one for a START or a STOP when it comes just after SDA has changed.
