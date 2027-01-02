@@ -13,8 +13,8 @@ import time
 
 import bitstreams
 import board as lb
-from acorn import Card, GPIO
-from fakechip import FakeChip
+from acorn import C_FLASH, Card, GPIO
+from fakechip import GUARD_HOLDS, FakeChip
 from quartet import isa
 
 # name of the fault: (test that it has to make fail, what is wrong)
@@ -60,6 +60,7 @@ FAULTS = {
     "somebody": (None, "another openocd runs: nothing starts"),
     "no-tool": (None, "openFPGALoader is not installed: nothing starts"),
 }
+LEFT = "flash-left"                             # a run that was killed has left our design there, with the flash in hand
 LATE = "selftest-late"                          # not a fault of a test: JTAG is too slow for the check of CAP
 CARD_FLASH = random.Random(9000).randbytes(0x400000 + 2_281_320)    # what the flash of the card holds here
 FUNCTIONS = {14: "TXD0", 15: "RXD0"}
@@ -109,7 +110,7 @@ class FakePi:
 
     def __init__(self, faults=(), stop_at=None, stop_with=Injected, hz=30_000_000):
         """stop_at: the n-th change of the state of the Pi raises stop_with, after the change."""
-        unknown = set(faults) - set({*FAULTS, LATE})
+        unknown = set(faults) - set({*FAULTS, LATE, LEFT, GUARD_HOLDS})
         if unknown:
             raise ValueError("no fault %s" % " ".join(unknown))
         self.faults, self.stop_at, self.stop_with = set(faults), stop_at, stop_with
@@ -126,8 +127,11 @@ class FakePi:
         self.counted = {}
         self.reference = CARD_FLASH
         self.chip = FakeChip(self, hz)
-        if "already-loaded" in faults:
-            self.chip.loaded = True
+        self.chip.loaded = "already-loaded" in faults or LEFT in faults
+        self.chip.control = (LEFT in faults) << C_FLASH
+        self.at_scan = None                                 # (n, function): what happens at the n-th scan with the flash in hand
+        self.ignored = False                                # a signal came while signals wait
+        self.dead, self.no_more = False, False              # OpenOCD has died; and no other one starts
 
     def initial(self):
         """The state that a run has to leave behind."""
@@ -155,6 +159,14 @@ class FakePi:
             return                                  # no Ctrl-C while things are put back
         self.stop_at = None
         raise self.stop_with("injected at change %d" % self.changes)
+
+    def scanned(self):
+        """Called in each scan, before anything of it has happened."""
+        if self.dead:
+            raise RuntimeError("openocd ended with status 1")
+        if self.at_scan and self.chip.flash_scans == self.at_scan[0]:
+            (_, happens), self.at_scan = self.at_scan, None
+            happens()
 
     def missing(self, tools):
         gone = {"ir-keytable"} | ({"openFPGALoader"} if self.fault("no-tool") else set())
@@ -266,6 +278,8 @@ class FakePi:
         return 0, ""                                        # modprobe, dtc
 
     def load_fpga(self):
+        if self.chip.control >> C_FLASH & 1:
+            self.chip.wires.fights.append("the FPGA was loaded with the flash in hand")
         if self.pcie:
             return 1, "the Pi reboots: the card is still on the PCIe bus"
         for gpio in (8, 10, 11):
@@ -536,8 +550,9 @@ class FakePi:
 
     # -- the chip -------------------------------------------------------------------------
     def open_card(self):
-        if self.card_open:
+        if self.card_open or self.no_more:
             raise RuntimeError("openocd does not open its Tcl port")
+        self.dead = False
         self.card_open = True
         try:
             self.changed()

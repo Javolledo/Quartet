@@ -68,8 +68,8 @@ class Log:
 
 @contextlib.contextmanager
 def no_interrupts():
-    """While things are put back, Ctrl-C and a closed terminal wait."""
-    names = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    """While things are put back, Ctrl-C, a closed terminal and the time limit wait."""
+    names = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM)
     old = [signal.signal(name, signal.SIG_IGN) for name in names]
     try:
         yield
@@ -230,6 +230,10 @@ class Rig:
         """All wires released and the chip reset: no pin driven, no thread running."""
         self.card.clear()
         self.card.reset()
+
+    def release_flash(self):
+        """fresh(), and whether the guard has let go of the flash."""
+        return self.card.release()
 
     def load(self, kinds, board, previous=None, **options):
         self.pi.load(self.card, kinds, board, previous, **options)

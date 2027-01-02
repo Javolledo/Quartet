@@ -1,8 +1,8 @@
 # The chip on the Acorn at 60 MHz, with Vivado
 
 The whole chip, two clusters, closes at **60 MHz** on the xc7a200tfbg484-3 with Vivado 2025.2 and its default strategy. The
-open tools reach 44.58 MHz. The flash guard is proved on Vivado's netlist. **This bitstream has not been loaded anywhere, and must not
-be before another model has read that proof:** T0 refuses it until then (`held` in [`pi/bitstreams.py`](pi/bitstreams.py)).
+open tools reach 44.58 MHz. The flash guard is proved on Vivado's netlist, and a second reader has read that proof: it may be loaded, under
+[three conditions](#the-second-reader). **On 2 January 2027 it has not been loaded anywhere yet.**
 
 ## The bitstream
 
@@ -96,7 +96,40 @@ The guard in the netlist: 27 flip-flops, 70 cells of logic and 8 inputs, from th
 | The good source in the same way | 8 of 8 proved, and the bench passes at both clocks |
 
 **What it does not cover:** how Vivado turns that netlist into the bits; the models of the primitives (those of Yosys);
-a fault in the FPGA; the analogue shape of the signals; and JTAG, through which another tool can write the flash.
+a fault in the FPGA; the analogue shape of the signals; and JTAG, through which another tool can write the flash. And what the second reader
+found, all of it in the checks and none in the design:
+
+| Limit | What is known without it | To close, after the run |
+|---|---|---|
+| **After the pad buffers.** `built.py` starts at the inputs of the four buffers and of STARTUPE2. Two buffers with their ports exchanged, a second driver on a port, or a pull the other way give the same proof | read by hand in the netlist of this `.bit`: one buffer for each of the four ports, the right one, with the right pull, and no other cell there. The balls: condition 2 below | `built.py` checks the ports and the pulls, and `vivado.tcl` the balls against a list of its own |
+| **The clock.** In the proof every flip-flop moves at the same step. One on the falling edge, or on TCK, is not seen by the rules, and the release on the falling edge not by the bench either | read by hand: the 27 flip-flops have the clock of the chip, on the rising edge | `built.py` checks the clock and the edge of each |
+| **The wait for EOS,** the end of the start of the FPGA. No rule names it, and the bench has it at 1 from the start. Without it STARTUPE2 could swallow the first three clocks of an order | the source waits, and the netlist does the same as the source. The flash is asked for over JTAG, long after EOS | a ninth rule, EOS low at the start of the bench, and a spoiled copy without the wait |
+| **A reset in the middle of a clock,** if the MMCM loses its lock during an order. The rules hold for whole clocks | at worst the eighth bit of an order is another one, with CS already high: nothing that the flash carries out | it stays: this reset is what raises CS when the clock stops |
+| **A load or a Reset in the middle of an order.** The pads go off together, and the guard cannot raise CS first | the same worst case | condition 3 below |
+
+### The second reader
+
+On 2 January 2027 Mythos 5.2, a model that had written none of it, read the guard, its rules, both proofs, the constraints and the netlist of this
+`.bit`, with the data sheet of the flash. It ran the proofs again on that netlist and tried spoiled copies of its own. **Result: load it.** It found no
+way for this design to send a first byte other than `9F`, `05` or `03`, and no state of the flash in which those three, an order that is cut off or a
+select without a clock write, erase or change a register. Somebody else then ran `built.py` once more on the same netlist: proved, 69 of 69 copies
+rejected, 52,450 runs at each clock.
+
+| Condition | How it is kept |
+|---|---|
+| 1. This `.bit` and no other: the proof is of the netlist of the same run of Vivado | T0 compares the SHA-256 with [`pi/bitstreams.py`](pi/bitstreams.py) before the load |
+| 2. Somebody looks at the balls in [`acorn.xdc`](acorn.xdc) | done on 2 January 2027. The flash has T19, P22, R22, P21 and R21, the Pi J2, K2, J5 and H5, the LEDs G3, H3, G4 and H4: no wire and no LED is on a ball of the flash |
+| 3. **No load of the FPGA while a program has the flash,** and no Reset of the Pi, which is the same for the card | below |
+
+**Condition 3 in the scripts.** Whatever ends a test, `run.py` takes the flash from the chip, and at the end it asks the guard: it has raised CS and is
+off, or the run fails and the log says `NO RESET`. If OpenOCD has died, a new one is started for that. After a run that was killed there is
+`python3 acorn.py release`, which does the same and ends with 0 only if the guard is off. **It runs before every Reset.** T0 never loads over our own
+design, and nothing starts while another program reads the flash. On the fake Pi ([`pi/dry.py`](pi/dry.py)) each of these ends T9 to T12 at about ten
+moments with the flash in hand: an error, SIGINT, SIGTERM, SIGHUP, the time limit, an OpenOCD that dies, and one that does not come back. In the last
+case the flash stays with the chip, and the log has to say so. Planted faults: a guard that does not let go, a card left with the flash in hand, and a load
+at that moment.
+
+**What no script can close:** a loss of power, or a Reset or a load by somebody else, in the middle of a read.
 
 ## What was changed for a second clock
 
@@ -125,7 +158,7 @@ counts in clocks. LED 0 beats at 0.9 Hz and not at 0.45. `CLK_DIV = 40` stays th
 | What | 30 MHz | 60 MHz |
 |---|---|---|
 | `proof/guard.py`: eight rules, 52,450 runs at each clock, 15 spoiled copies | passes | passes |
-| `pi/dry.py --mhz`: T0 to T12 on the fake Pi, and 37 planted faults | passes, all noticed | passes, all noticed |
+| `pi/dry.py --mhz`: T0 to T12 on the fake Pi, and 42 planted faults | passes, all noticed | passes, all noticed |
 | `sim/run.py`: the 13 tests on `top.sv` | 13 pass | 13 pass |
 | The `CAP` part of stage `efpga`, over JTAG, in the four line units | passes, window of 7,123 clocks of 65,536 with a TCK of 1.5 MHz | passes, window of 14,248 |
 | `sim/at30`: the programs of T7 with models of the drivers | passes | passes |

@@ -14,7 +14,8 @@ sudo python3 fpga/acorn/pi/run.py --bit ../quartet-acorn-d40-s3.bit
 
 Keep the folder `quartet-log/`. Before any change, `run.py` stops if a tool is missing, if `ttyAMA0` is taken, or if
 somebody else seems to be on the board. T0, T1 and T2 run first; later ones can be run alone (`run.py --bit FILE T4`).
-Afterwards: Reset on the board page.
+Afterwards: `PYTHONPATH=sw python3 fpga/acorn/acorn.py release`, and if it ends with 0, Reset on the board page. **Not before:** a Reset or a load
+while the chip has the flash of the card would cut an order off in the middle.
 
 The pack brings `words.json`, the eFPGA words: the Pi has no Yosys and no python-sat.
 

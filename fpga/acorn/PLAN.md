@@ -94,8 +94,8 @@ documentation). The four wires have the weak pull-up of the FPGA.
 3. To use GPIO14 and 15 for something else than `uart0`: `pinctrl set 14 ip pu` and the same for 15, with nothing that
    has `ttyAMA0` open, and `a4` afterwards. The driver stays: the kernel of these Pis has no `unbind` for it.
 4. T0, T1 and T2 first, in this order. If one fails, no later test runs.
-5. At the end: wires released, overlays removed, UART on its pins, Reset on the board page (the card's flash image
-   returns).
+5. At the end: wires and flash released, overlays removed, UART on its pins, then `acorn.py release`, and only if it ends with 0 Reset on
+   the board page (the card's flash image returns).
 6. Random data is `random.Random(seed)`. The log of every run is kept, with the SHA-256 of the bitstream and the
    commit.
 
@@ -373,6 +373,8 @@ one, 2,051,024 bytes at address 0, is `a508e0c421569fcc2501857211bc4e763c7d0df4e
 8. Before and after: `quartet-before.bin` and, after the Reset, a second dump. Their SHA-256 must be equal. **If they are
    not, that is the first thing reported**, to the owners of the card too.
 9. A Reset empties `/home/pi`: the log and the first SHA-256 are copied before it.
+10. **No load and no Reset while the chip has the flash.** `acorn.py release` ends with 0 before either of them
+    ([why](60MHZ.md#the-second-reader)). If it cannot, there is no Reset, and a person decides.
 
 ### T9: identity
 
@@ -448,8 +450,8 @@ and PACK to 0 and KEYCLEARB to 1); the routes to the pads, which the timing repo
 Written on 2 January 2027, before it. The same RTL, the same tests and the same seeds as runs 3, 4 and 5, all in one run and after one load,
 with the bitstream of Vivado that [`60MHZ.md`](60MHZ.md) describes: `quartet-acorn-vivado-d20-base.bit`, SHA-256
 `1ea74a464bb140de956c2439738b19a2d9aa977fe1dfd095dd87a468c575d76f`. It was built from commit 1f790a8. Everything that goes into it (`src/`, the
-`.sv` and `.xdc` files of this folder and `vivado.tcl`) is the same in the commit of the run. T0 loads it only when `held` is empty in
-[`pi/bitstreams.py`](pi/bitstreams.py), which needs the second reader of the proof of the guard.
+`.sv` and `.xdc` files of this folder and `vivado.tcl`) is the same in the commit of the run. A second reader has read the proof of its guard, and [its three conditions](60MHZ.md#the-second-reader) are rules here:
+this file and no other, the balls looked at, and no load nor Reset while the chip has the flash.
 
 **Pass:** T0 to T8b and T9 to T12, 14 of 14, each with the conditions above and its negative control noticed, the end as planned, and the 32 MiB
 of the flash the same before and after.
@@ -488,19 +490,22 @@ pass:** it is "13 of 14, and T1 not measured".
 
 The rules above, and those of the run on the Arty ([its plan](../arty/PLAN.md)):
 
-1. **A board without files of others, and nobody on it.** The first look only reads: `look.py --acorn` with a `--since` of an hour ago, and the list of
-   the home folder. If somebody is there, or the home folder has files of others, we leave it. No shared session, no key of ours, and nothing private on the screen or in a
+1. **A board without files of others, and nobody on it.** The first look only reads: `look.py --acorn` with a `--since` of an hour ago, and how many files
+   the home folder and `Uploads` have. If somebody is there, or the home folder has files of others, we leave it. No shared session, no key of ours, and nothing private on the screen or in a
    file name.
 2. **Look again right before the load,** with the time of the first look, or of the start of the Pi if it had to be reset. If anything has changed, nothing is loaded.
 3. **One run.** No condition changes on the way, and there is no second try.
 4. **Nothing is written into the flash.** No command here has an option to write, the guard lets only reads through, and two dumps by another tool are compared.
-5. **The end always comes,** also after a fail, a time limit, a signal or a lost connection (`setsid`): the wires released, the chip reset, the overlays
-   removed, the pins of the Pi as before.
+5. **The end always comes,** also after a fail, a time limit, a signal or a lost connection (`setsid`): the wires and the flash released, the chip reset, the
+   overlays removed, the pins of the Pi as before. If the card cannot be reached, it is tried once more with a new OpenOCD. The end is a condition of the run: the
+   guard says that it has released the flash, or the log says `NO RESET`.
 6. **An end that is ours only.** Before the first write of each test, and at the end, our registers have to answer `AC07`. If they do not, nothing is written, and
    the run has failed. Our OpenOCD has a free port and a secret word, so nothing goes to one of somebody else.
-7. **Reset only if nobody has come.** It starts the Pi again, which empties the home folder and brings the image of the flash back into the FPGA. So: look again with
-   the time of the load, then Reset. If somebody is there, or there are files of others, no Reset: our files are deleted by their names, the chip stays with all its wires released until the next load,
-   and we say so in the result. Then there is no second dump either, and the flash counts as not compared.
+7. **Reset only if nobody has come, and only after the release.** It starts the Pi again, which empties the home folder and brings the image of the
+   flash back into the FPGA. So: look again with the time of the load, then `acorn.py release`, and Reset only if that has ended with 0. If it has
+   not, the board stays as it is, and a person decides. If somebody is there, or there are files of others, no Reset: our files are deleted by their
+   names, the chip stays with its wires and the flash released until the next load, and we say so in the result. Then there is no second dump
+   either, and the flash counts as not compared.
 8. The log is copied to our computer during the run, and with the first SHA-256 once more before the Reset.
 
 What no script can close: somebody who loads between our question and our next write.
@@ -516,7 +521,8 @@ sudo setsid python3 fpga/acorn/pi/run.py --bit ../quartet-acorn-vivado-d20-base.
    T0 T1 T2 T3 T4 T5 T6 T7 T8a T8b T9 T10 T11 T12 > ../quartet-run.out 2>&1 < /dev/null &
 # wait for the line "summary", copy the log, then
 python3 fpga/arty/pi/look.py --acorn --since "TIME OF THE LOAD"
-# only if nobody is there: Reset on the board page, the archive again, and
+# only if nobody is there:
+PYTHONPATH=sw python3 fpga/acorn/acorn.py release               # and only if it ends with 0: Reset on the board page, the archive again, and
 python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-after.bin && sha256sum quartet-after.bin
 ```
 
@@ -528,8 +534,14 @@ All of it with the scripts and the RTL of this commit, at 30 and at 60 MHz:
 
 - `sim/run.py`, `top.sv` behind a TAP: the 13 tests pass at both clocks.
 - **With a real OpenOCD 0.12** on that simulation, at both clocks: `test_openocd`, now also with the four scans in one line of Tcl, and `test_cli`.
-- `pi/dry.py`: T0 to T12 on the fake Pi, and 40 planted faults, each noticed. New: somebody who loads another design after T1. Nothing is written into it, and the run fails. And
+- `pi/dry.py`: T0 to T12 on the fake Pi, and 42 planted faults, each noticed. New: somebody who loads another design after T1. Nothing is written into it, and the run fails. And
   a JTAG too slow for `CAP`: T1 is not measured, the others run, and the run is not a pass.
+- The flash, in every way out: an error, each of the signals, the time limit and a dead OpenOCD at about ten moments of each of T9 to T12. The chip has
+  released it at the end, or the log says `NO RESET`. Two new faults: a guard that does not let go fails the end, and a card that a killed run has left with the
+  flash in hand fails T0, which loads nothing. `acorn.py release` ends with 0 only if the guard is off, also in `test_cli` with OpenOCD 0.12.
+- `look.py --acorn` on four of these Pis on 2 January 2027, only reading: what the site itself runs there (two services of root, and the tmux with the help that the first
+  login starts) is nobody. In a container, and with lists in [`../arty/pi/test_host.py`](../arty/pi/test_host.py): beside them a person at a terminal, a shell in that tmux and a
+  program that reads the flash are seen. Before, `look.py` took the site for a visitor.
 - An error and a Ctrl-C after every fifth change of the Pi: it is left as before.
 - `sim/at30`: the programs of T7 with models of the drivers pass, and programs built for the other clock fail.
 - [`../arty/pi/test_ocd.py`](../arty/pi/test_ocd.py): an OpenOCD of somebody else on our port gets one harmless question and lives, with the class of the Acorn too.
@@ -538,4 +550,4 @@ All of it with the scripts and the RTL of this commit, at 30 and at 60 MHz:
 - `proof/guard.py`: the eight rules, and the spoiled copies rejected.
 
 **Not checked before the run:** the chip at 60 MHz on any board; the time that OpenOCD needs between the scans of one line, and with it whether `CAP` can be measured;
-whether `look.py` knows all the programs that always run on these Pis (one that it takes for a visitor stops us, and then a person decides); the way back of the flash at 30 MHz.
+the way back of the flash at 30 MHz.
