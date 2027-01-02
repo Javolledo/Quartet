@@ -245,10 +245,8 @@ data:   tsti  r7, 8             ; seventh one, even if it ended the last byte
         bz    setup
         cmpi  r2, OUT
         bnz   listen
-        cmpi  r0, DATA0
-        bz    ack               ; the stages after SETUP start with DATA1. The wrong one gets ACK and no more: 8.6
         cmpi  r0, DATA1
-        bnz   bad
+        bnz   old
         or    r6, r6
         bn    stall
         ld    r7, [SET_REPORT]
@@ -267,6 +265,8 @@ nak:    ld    r0, [W_NAK]
 stall:  ld    r0, [W_STALL]
         jmp   reply
 
+old:    cmpi  r0, DATA0         ; duplicate OUT data get an ACK and no more (8.6)
+        bz    ack
 bad:    ld    r7, [BAD]
         addi  r7, 1
         st    r7, [BAD]

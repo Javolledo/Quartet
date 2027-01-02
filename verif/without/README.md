@@ -1,6 +1,6 @@
 # What does the eFPGA give?
 
-**Its logic receives UART at 20 Mbaud, where wires reach 7.5 and a thread alone 6. It takes any SPI clock up to 5.1 MHz, where a thread takes 2.58. In 10BASE-T it checks the CRC. It leaves the thread more time: 32 % against 8 % on a full CAN bus, 66 % against 33 % in a USB transfer. It gives no speed in UART send, I2S receive, CAN or 10BASE-T: there the same eFPGA used only as wires is at least as fast.**
+**Its logic receives UART at 20 Mbaud, where wires reach 7.5 and a thread alone 6. It takes any SPI clock up to 5.1 MHz, where a thread takes 2.58. In 10BASE-T it checks the CRC. It leaves the thread more time: 32 % against 8 % on a full CAN bus, 67 % against 33 % in a USB transfer. It gives no speed in UART send, I2S receive, CAN or 10BASE-T: there the same eFPGA used only as wires is at least as fast.**
 
 All the cases of a protocol have the same device models, busy neighbours, both clocks at the limits of the standard, and several phases:
 
@@ -23,7 +23,7 @@ Each cell: rate, **clocks of the chip for a bit that pass / that fail** (SPI: ns
 | I2S, receive, known clock | 7.6 MHz, 7.87 / 7.8, 125 | | | |
 | CAN, 1 Mbit/s | chip from 56 MHz, 56 / 52, 432 | 52 MHz, 52 / 48, 366 | the example | 60 MHz, 60 / 56, 256 |
 | 10BASE-T, receive | 3.33 Mbit/s, 18.01 / 18, 126. No CRC | 10 Mbit/s, 6 / 5.9, 428. No CRC | the example | 10 Mbit/s, 6, 191. **CRC** |
-| USB low speed | chip from 54 MHz, 36 / 32, 480 | 54 MHz, 36 / 32, 508 | the example | 51 MHz, 34 / 33, 256 |
+| USB low speed | chip from 54 MHz, 36 / 32, 480 | 54 MHz, 36 / 32, 508 | the example | 49.5 MHz, 33 / 32, 256 |
 
 ## Free time of the thread
 
@@ -35,7 +35,7 @@ Measured with real work (`spare.py`): steps of three instructions that add to a 
 | UART send, 5 Mbaud | 39 % | **77 %** | | 43 % |
 | CAN, frames without a pause | 8 % | 23 % | | **32 %** |
 | CAN, nobody sends | 43 % | 60 % | | **75 %** |
-| USB, a control transfer | 33 % | 30 % | | **66 %** |
+| USB, a control transfer | 33 % | 30 % | | **67 %** |
 | USB, only keep-alives | 66 % | 59 % | | **93 %** |
 
 We published 93 % for CAN before, and 40 % for the thread alone. That counted every wait as free. But an error can come in any bit, so the thread has to look for it every few instructions, or its flag comes late.
