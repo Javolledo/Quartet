@@ -656,6 +656,23 @@ low. No read with the resets of a good one lost its order. But the pass conditio
 
 **More orders were lost than in run 6,** 3 of 11 and not 1 of 11, though in run 6 only the first read could show it. The recorder kept one core of the Pi busy with a higher priority, and that may have made it worse: a guess.
 
+**Counted afterwards, by another reader of the same log. It does not change the result.** `w1_therm` sends one reset before each order. It sends Convert T (80 bits) again only if there was no presence, and the
+read of the scratchpad (80 bits, and 72 of the answer) until its CRC is right. The judge leaves out a complete read of 152 bits. After each low that is long enough for a reset it also leaves out the lows of the first 500 µs, as they could be the
+presence: in the middle of an order that is room for 6 or 7 bits. So where an order was cut, its bits are the first piece, 1 for the long low, those 6 or 7, and the second piece:
+
+| Read | Convert T | A read that Linux had to repeat | Resets in the recording, with the complete read | Resets that the chip counted |
+|---|---|---|---|---|
+| 3, **lost** | 49 + 1 + 6 + 24 = **80** | | 3 | 3 |
+| 4, right | 80, not cut | 47 + 1 + 6 + 98 = **152** | 4 | 4 |
+| 5, **lost** | 31 + 1 + 6 + 41 = 79, and up to 4 hidden | 49 + 1 + 6 + 96 = **152** | 5 | 6 |
+| 7, right | 80, not cut | 47 + 1 + 6 + 98 = **152** | 4 | 4 |
+| 8, **lost** | 47 + 1 + 6 + 26 = **80** | 39 + 1 + 6 + 106 = **152** | 5 | 5 |
+| the other six | 80, not cut | | 2 | 2 |
+
+With 6 the lengths come out right in six of the seven cuts, and the seventh is one bit short with some hidden. So in each of the three lost orders Linux held one bit low for about 480 µs or more, and then went on with the next one. In no order that
+the chip carried out does the recording show such a cut. The Pi and the chip, each on its own side of the wire, agree on the number of resets in 10 of the 11 reads. **So the three orders were lost by Linux, as far as this log can say it.** A
+recording that also recognises a good order is still missing, and with it the proof that the chip never misses one on this board.
+
 There is no run 8 planned.
 
 **One difference with the commands above:** after the Reset the site checks its board by itself. The second dump waited until that had ended and `look.py` found nobody.

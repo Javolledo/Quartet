@@ -120,7 +120,7 @@ An SD card acknowledged a write and lost it if the host raised the select at onc
 Five of the 67 still fail: four ask an SDQ battery for its data without the CRC that comes first, and the fifth wants the first bit of an AD7920 in 22 ns, where the chip needs 33 to 50. Since then the device is written from the standard by another model than the program.
 
 **A real board.** The same RTL, with both clusters, runs in an FPGA next to a Raspberry Pi 5, on public boards of [fpgas.online](https://fpgas.online). The two runs of the table are at 30 MHz. A later one is at the 60 MHz of the chip: below the table.
-[The plan](../fpga/acorn/PLAN.md) with the condition and the planted error of each test was public before the run it applies to, and [the output of every run](../fpga/acorn/results) is next to it, also of the three that failed.
+[The plan](../fpga/acorn/PLAN.md) with the condition and the planted error of each test was public before the run it applies to, and [the output of every run](../fpga/acorn/results) is next to it, also of the four that failed.
 The programs of the other side are the drivers that the kernel of the Pi has for everybody:
 
 | Test | Result on each of two boards |
@@ -139,9 +139,10 @@ so a guard in the FPGA lets only read orders through. It is [proved](../fpga/aco
 The first runs found mistakes in our self-test and in our scripts, none in the chip. About 3 in 1,000 first searches of the 1-Wire thermometer fail, and that is Linux: it counts the time of each bit in software, and an interrupt makes a bit longer.
 Without interrupts none of 238 failed.
 
-**The same board at 60 MHz: 13 of 14 tests.** With Vivado the whole chip closes its timing at 60 MHz in this FPGA, and it ran there once, with all the tests after one load. The self-test, the UART, the three flash tests at up to 30 MHz on the wire
-and the replacements under traffic passed. One test failed: while other threads were replaced, the first of 11 reads of the 1-Wire thermometer gave the temperature from before, whole and with a right CRC. So the order to measure had been lost.
-The Pi makes the bits of that order in software and was busy, but the log does not show whether the order was good on the wire, so it can also be our program. [The result](../fpga/acorn/PLAN.md#result-run-6) says what the next run has to record.
+**The same card at 60 MHz: 13 of 14 tests, twice.** With Vivado the whole chip closes its timing at 60 MHz in this FPGA, and it ran there twice, each time with all the tests after one load. The self-test, the UART, the three flash tests at up to 30 MHz on the wire
+and the replacements under traffic passed. One test failed both times: while other threads were replaced, the 1-Wire thermometer gave the temperature from before, whole and with a right CRC, in 1 of 11 reads and then in 3 of 11. So the order to measure had been lost.
+The Pi makes the bits of that order in software. On the model at 60 MHz the program carries out 144 of 144 good orders, and loses one exactly in this way if an interrupt makes one bit 25 µs longer. In the second run we recorded the wire with the Pi. The three lost
+orders were cut in two by a long low, and the others were not, but the recording was too coarse to recognise a good order, so the condition that we had published was not met and [the run counts as failed](../fpga/acorn/PLAN.md#result-run-7).
 
 **A real Ethernet PHY: one test of five failed.** On an Arty A7-35T, also of fpgas.online, the chip wrote by MDIO what a DP83848J offers over the cable, and the network adapter of a Raspberry Pi at the other end saw exactly that in 8 of 8 rounds.
 The run has failed all the same, because one condition was not met: for the way back, the pause bit that the chip read from the PHY is not the one that Linux gives for its own adapter. [The result](../fpga/arty/RESULT.md) has the log, and what we know of the cause.
