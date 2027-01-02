@@ -1384,6 +1384,34 @@ async def target_restart_with_high_byte(dut):
 
 
 @cocotb.test()
+@cocotb.parametrize(sending=[True, False])
+async def target_unit_resume(dut, sending):
+    """RUN stops only the thread. On return it drops the old byte and any START seen while it was stopped."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, "fast_plus", rise_ns=0, check=False, registers=bytes(4))
+        await bench.load()
+        master = bench.master
+        master.clocks = 0
+        if sending:
+            await master._start()
+            assert await master._send(SENSOR << 1 | 1, device.I2cResult())
+            await delay(3_000)
+            assert not bench.sda.read()
+            await chip.stop(0)
+        else:
+            await chip.stop(0)
+            await master._start()
+            await master._clock(1)
+        await chip.start(0)
+        await delay(3_000)
+        assert bench.sda.read()
+        if not sending:
+            assert not await master._send(SENSOR << 1 | 1, device.I2cResult())
+        await master._stop()
+        assert (await bench.transfer(SENSOR, read=1)).data == [0]
+
+
+@cocotb.test()
 async def target_restart_in_direction_bit(dut):
     """Where the read bit would be, a repeated START. The next address has eight bits again."""
     async with Chip(dut, TROUTES) as chip:

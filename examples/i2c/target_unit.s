@@ -28,6 +28,9 @@
         ldi r0, 0                   ; a read before any write starts at register 0
         st r0, [HELD]               ; RUN keeps the page, but the old write cannot continue
         ldi r4, 0
+        li r1, LISTEN - 1           ; TXEN off: drop the byte and the one queued behind it
+        st r1, LU.CTRL
+        teste LU.EV0 | LU.EV1       ; a START seen while stopped need not be at the address any more
 
 idle:   li r1, LISTEN
         st r1, LU.CTRL
