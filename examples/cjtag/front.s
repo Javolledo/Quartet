@@ -96,7 +96,7 @@ reset:  ldi   r0, TAP_OFF
         st    r0, LUX.TXD
 taken:  ldi   r0, TAP_OFF           ; again: the other thread may write CTRL too
         st    r0, LUX.CTRL
-        ld    r0, SYS.FLAGS
+        ld    r0, SYS.FLAGS         ;! old MAIL0 MAIL1 LU.EV1 LUX.RXF LUX.EV0 LUX.EV1: only TAP_TXE (LUX.TXE) is tested
         swap  r0, r0
         tsti  r0, TAP_TXE
         bnz   taken
