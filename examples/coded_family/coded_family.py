@@ -40,7 +40,7 @@ def _either_receiver(board, pin, low, high, end, *, thread=0, cluster=0, group=0
     """pf.add_length_receiver for a line that may rest at either level."""
     low, high = (pf._classes(known, end, True, hz) for known in (low, high))
     page = isa.data_address(thread)
-    data = {3: 0, 4: page + pf.TABLES, 5: page + pf.TABLES + len(low), **dict(enumerate(low + high, pf.TABLES))}
+    data = {3: 0, 4: page + pf.TABLES, 5: page + pf.TABLES + len(low), **pf._tables(low, high, hz)}
     return pf._add_receiver(board, {"LINE": pin}, data, thread, cluster, group, hz, None, pf.SLOT_WORDS)
 
 
@@ -335,6 +335,8 @@ def add_swim(board, pin="uio0", *, thread=0, cluster=0, group=0, hz=HZ):
 
 def add_swim_device(board, pin="uio0", *, thread=1, cluster=0, group=0, hz=HZ):
     """The chip as a device with 128 bytes of memory."""
+    if hz < HZ:
+        raise ValueError("a bit of 0.2 us needs the clock of 60 MHz")
     return _add_swim(board, pin, "swim_device.s", thread, cluster, group, hz)
 
 
