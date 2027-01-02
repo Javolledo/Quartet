@@ -20,7 +20,8 @@ KNOWN = {"third": "a start bit in the third bit of the intermission makes us a r
 OPEN = {"CAN-1": "a stuff error soon after a lost arbitration is not counted, and a long flag counts as that of a sender",
         "CAN-2": "an error passive sender that was alone counts an overload flag",
         "CAN-3": "the same one or two bits more of delimiter at 1 Mbit/s when nobody makes our flag longer, or by a few bits",
-        "CAN-4": "if the end of our flag is not seen, the delimiter is shorter"}
+        "CAN-4": "if the end of our flag is not seen, the delimiter is shorter, or a second flag comes and counts 1",
+        "CAN-5": "a node that goes to bus-off drives one dominant bit first"}
 
 
 @dataclass(frozen=True)
@@ -225,6 +226,8 @@ class Reference:
     def same(self, other):
         """Will both say the same from here on?"""
         skip = ("events", "script", "asked", "tolerated", "parser")
+        if self.state not in ("flag", "passive_flag", "after"):         # what only the flags need
+            skip += ("kind", "exempt", "was", "first", "extra", "flag_bits", "late_blame", "lost_at")
         a, b = ({k: v for k, v in vars(r).items() if k not in skip} for r in (self, other))
         return a == b and (self.state != "frame" or vars(self.parser) == vars(other.parser))
 
@@ -383,6 +386,8 @@ class Reference:
         if self.tec > 255 and self.state != "off":
             self.tell("bus-off")
             self.state, self.out = "off", 1
+            if self.maybe("CAN-5"):
+                self.out, self.grace = None, 2
 
     def overload(self):
         self.was, self.first, self.late_blame = "overload", False, False
@@ -402,6 +407,9 @@ class Reference:
             self.blame(8)
         if rx and not tx and self.count == 6:
             self.count, self.longer = 5, self.longer + 1    # the flag goes on: one bit more in the chip
+            if self.longer > 1 and self.maybe("CAN-4"):
+                self.tell("error", kind="form", name="delimiter", role=self.role, mode=self.mode, stuff=False, exempt=False, bit=0, eof=0, level=1)
+                return self.error("form")
         self.out = 0
         if self.count == 6:
             self.state, self.count, self.out = "after", 0, 1

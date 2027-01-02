@@ -176,5 +176,30 @@ async def own_flag_not_seen(dut, first, size, rate):
         assert free >= 11, free
 
 
+@cocotb.test()
+@cocotb.parametrize(rate=(125_000, 250_000, 500_000, 1_000_000))
+async def silent_in_bus_off(dut, rate):
+    """An error passive node with a transmit counter of 250 sends, and a recessive bit of its data is dominant on the bus. Its counter goes to
+    258: it is bus-off and has no influence on the bus any more: 12.1, and 12.2, rule 10."""
+    async with Rig(dut, rate) as rig:
+        await rig.counters(250, 0)
+        await rig.play(device.encode(FRAME)[0] + [1] * 30)           # a good frame, after which the program looks at the counters
+        fall = cocotb.start_soon(falling(rig.wire))
+        await rig.host("start", 0x100, b"\x55")
+        await fall
+        wire = device.encode(Frame(0x100, b"\x55"))[0]
+        place = next(i for i in range(25, 60) if wire[i - 1:i + 1] == [0, 1])
+        await delay(place * rig.bit)
+        rig.hand.open_drain(0)
+        await delay(rig.bit)
+        rig.hand.open_drain(1)
+        low = 0
+        for _ in range(200):
+            await delay(.1 * rig.bit)
+            low += 1 - tx(rig)
+        status = await rig.host("status")
+        assert status[:2] == ("bus-off", 258) and not low, (low / 10, status)
+
+
 async def falling(wire):
     await wire.falling()

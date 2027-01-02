@@ -1,0 +1,316 @@
+"""What a USB low speed keyboard has to answer to any packet, from chapters 8 and 9 of USB 2.0 and from HID 1.11. It knows nothing about the chip.
+
+`hear(packet)` gives every answer that is right and what the device is after it: [(answer, reference)]. There is more than one where the
+standard leaves it open, or where the host did something that the standard does not describe. Numbers U-xx are rows of PLAN.md.
+"""
+import copy
+import struct
+from dataclasses import dataclass
+
+OUT, IN, SOF, SETUP = 0xE1, 0x69, 0xA5, 0x2D
+DATA0, DATA1, ACK, NAK, STALL = 0xC3, 0x4B, 0xD2, 0x5A, 0x1E
+DATA = DATA0, DATA1
+NAMES = {OUT: "OUT", IN: "IN", SETUP: "SETUP", DATA0: "DATA0", DATA1: "DATA1", ACK: "ACK", NAK: "NAK", STALL: "STALL"}
+
+
+def crc(bits, width, polynomial):
+    """8.3.5: starts with ones, highest power first, sent inverted."""
+    reg = (1 << width) - 1
+    for bit in bits:
+        top = reg >> width - 1 ^ bit
+        reg = reg << 1 & (1 << width) - 1
+        if top:
+            reg ^= polynomial
+    return [1 - (reg >> i & 1) for i in range(width - 1, -1, -1)]
+
+
+def low_first(value, width):
+    return [value >> i & 1 for i in range(width)]
+
+
+def octets(data):
+    return [bit for byte in data for bit in low_first(byte, 8)]
+
+
+def token_bits(pid, address, endpoint):
+    body = low_first(address, 7) + low_first(endpoint, 4)
+    return octets([pid]) + body + crc(body, 5, 0b00101)
+
+
+def data_bits(pid, payload):
+    return octets([pid]) + octets(payload) + crc(octets(payload), 16, 0x8005)
+
+
+def stuffed(bits):
+    """After SYNC, whose last bit is the first 1 of a run (7.1.9.1). Gives the bits of the wire and the places of the stuff bits."""
+    wire, places, run = [], [], 1
+    for bit in bits:
+        wire.append(bit)
+        run = run + 1 if bit else 0
+        if run == 6:
+            places.append(len(wire))
+            wire.append(0)
+            run = 0
+    return wire, places
+
+
+@dataclass(frozen=True)
+class Packet:
+    """What the device hears. damaged: why it has to ignore it, or None."""
+    pid: int = 0
+    address: int = 0
+    endpoint: int = 0
+    payload: bytes = b""
+    damaged: str | None = None
+    late: bool = False              # so many bits after our data that it may not count any more (7.1.19.1)
+
+
+class Answers:
+    """The descriptors and the strings, in the terms of chapter 9: {(type, request, value, index): bytes}."""
+
+    def __init__(self, vendor, product, release, name, report, interval, self_powered, milliamps):
+        device = [18, 1, 0x00, 0x02, 0, 0, 0, 8, vendor & 255, vendor >> 8, product & 255, product >> 8, release & 255, release >> 8,
+                  0, 1 if name else 0, 0, 1]                                                # table 9-8
+        hid = [9, 0x21, 0x11, 0x01, 0, 1, 0x22, len(report), 0]                             # HID 6.2.1
+        config = [9, 2, 34, 0, 1, 1, 0, 0xC0 if self_powered else 0x80, milliamps // 2]     # table 9-10
+        interface = [9, 4, 0, 0, 1, 3, 1, 1, 0]                                             # table 9-12: HID, boot, keyboard
+        endpoint = [7, 5, 0x81, 3, 8, 0, interval]                                          # table 9-13: IN 1, interrupt
+        self.fixed = {(0x80, 6, 0x0100, 0): bytes(device), (0x80, 6, 0x0200, 0): bytes(config + interface + hid + endpoint),
+                      (0x81, 6, 0x2100, 0): bytes(hid), (0x81, 6, 0x2200, 0): report}
+        if name:
+            text = name.encode("utf-16-le")
+            self.fixed[0x80, 6, 0x0300, 0] = bytes([4, 3, 9, 4])                            # table 9-15
+            self.fixed[0x80, 6, 0x0301, 0x0409] = bytes([2 + len(text), 3]) + text
+        self.self_powered = self_powered
+
+
+class Device:
+    def __init__(self, answers):
+        self.answers = answers
+        self.leds, self.led_writes = 0, 0
+        self.reports, self.last = (), bytes(8)          # waiting for the host, and the one before
+        self.taken = 0                                  # how many the host has
+        self.frames = self.since = 0                    # keep-alives, and how many there were at the last report
+        self.reset()
+
+    def reset(self):
+        self.address = self.config = 0
+        self.token = self.open = None                   # a token that waits for its data; our data that wait for their ACK
+        self.stage, self.key, self.rest, self.toggle = "none", None, b"", 1
+        self.ended = self.loose = False
+        self.halted, self.ep1, self.idle, self.protocol = False, 0, 125, 1
+        self.stale, self.sending = getattr(self, "sending", None), None     # the report that was sent and has no ACK yet
+        self.early = False
+
+    def copy(self):
+        return copy.copy(self)
+
+    def same(self, other):
+        return vars(self) == vars(other)
+
+    @property
+    def state(self):
+        return "configured" if self.config else "address" if self.address else "default"
+
+    # ---- everything that is not a packet
+    def keep_alive(self):
+        self.frames += 1
+        self.token = self.open = None
+        return self
+
+    def give(self, report):
+        """The program of the computer next to the chip gives a report."""
+        self.reports += (report,)
+
+    # ---- a packet
+    def hear(self, p):
+        waiting, token = self.open, self.token
+        me = self.copy()
+        me.open = me.token = None
+        if p.damaged:
+            return [(None, me)]
+        if p.pid in (SETUP, IN, OUT):
+            if p.address != self.address or p.endpoint > 1 or p.endpoint == 1 and p.pid != IN:
+                return [(None, me)]
+            if p.pid != IN:
+                me.token = p.pid
+                return [(None, me)]
+            return me.interrupt() if p.endpoint else me.control_in()
+        if p.pid == ACK:
+            if waiting is None:
+                return [(None, me)]
+            done = me.copy()
+            done.acknowledged(waiting)
+            return [(None, done), (None, me)] if p.late else [(None, done)]
+        if p.pid in DATA and token:
+            taken = me.setup(p) if token == SETUP else me.control_out(p)
+            return taken + [(None, me)] if p.late else taken
+        return [(None, me)]                                     # the PIDs that are not for a low speed device
+
+    def refuse(self):
+        return [(bytes([STALL]), self)]
+
+    def setup(self, p):
+        if p.pid != DATA0 or len(p.payload) != 8:
+            return [(None, self)]                               # 8.5.3
+        kind, request, value, index, length = struct.unpack("<BBHHH", p.payload)
+        self.toggle, self.ended, self.loose, self.early, self.key = 1, False, False, False, (kind, request, value, index)
+        self.rest, self.stage = b"", "refused"
+        found = self.look_up(kind, request, value, index, length)
+        if found is not None:
+            self.rest = found[:length]
+            self.stage = "in" if kind & 0x80 and length else "out" if length else "status in"
+            self.wants = length
+        if self.stage == "status in" and (kind, request) in ((0, 9), (1, 11), (2, 1), (2, 3), (0x21, 10), (0x21, 11)):
+            # The device may do it now or in the status stage. Only the address has to wait (9.4.6).
+            now = self.copy()
+            now.do()
+            now.early = True
+            return [(bytes([ACK]), self), (bytes([ACK]), now)]
+        return [(bytes([ACK]), self)]
+
+    def look_up(self, kind, request, value, index, length):
+        """The data of a request, b"" if it has none, None if it is refused."""
+        key = kind, request, value, index
+        if key in self.answers.fixed:
+            return self.answers.fixed[key]
+        if kind == 0x80 and request == 8 and not value and not index:
+            return bytes([self.config])
+        if kind == 0 and request == 5 and value < 128 and not index:
+            return b""
+        if kind == 0 and request == 9 and value in (0, 1) and not index:
+            return b""
+        if request == 0 and not value:                                              # GET_STATUS
+            if kind == 0x80 and not index:
+                return bytes([int(self.answers.self_powered), 0])
+            if kind == 0x82 and not index:
+                return bytes(2)
+            if kind == 0x81 and not index and self.config:
+                return bytes(2)
+            if kind == 0x82 and index == 0x81 and self.config:
+                return bytes([int(self.halted), 0])
+        if self.config:
+            if kind == 0x81 and request == 10 and not value and not index:          # GET_INTERFACE
+                return bytes(1)
+            if kind == 0x01 and request == 11 and not value and not index:          # SET_INTERFACE
+                return b""
+            if kind == 0x02 and request in (1, 3) and not value and index == 0x81:  # CLEAR and SET_FEATURE(ENDPOINT_HALT)
+                return b""
+        if kind == 0xA1 and not index:                                              # HID 7.2
+            if request == 1 and value == 0x0100:
+                return self.reports[0] if self.reports else self.last
+            if request == 1 and value == 0x0200:
+                return bytes([self.leds])
+            if request == 2 and not value:
+                return bytes([self.idle])
+            if request == 3 and not value:
+                return bytes([self.protocol])
+        if kind == 0x21 and not index:
+            if request == 9 and value == 0x0200:
+                return b""
+            if request == 10 and not value & 255:
+                return b""
+            if request == 11 and value in (0, 1):
+                return b""
+        return None
+
+    def control_in(self):
+        if self.stage == "refused":
+            return self.refuse()
+        if self.loose or self.stage in ("none", "out") or self.ended:
+            # No correct host does this: an IN without a request, before the data of a request, or after the last data.
+            me = self.copy()
+            me.loose = True
+            return [(..., me)]
+        self.open = "control"
+        if self.stage == "status in":
+            return [(bytes(data_packet(DATA1, b"")), self)]
+        return [(data_packet(DATA[self.toggle], self.rest[:8]), self)]
+
+    def control_out(self, p):
+        if self.stage == "refused":
+            return self.refuse() + ([(bytes([ACK]), self)] if p.pid == DATA0 else [])
+        me = self.copy()
+        if self.loose or self.stage == "none":
+            me.loose = True
+            return [(..., me)]
+        if self.stage == "in":                                  # the status, maybe before all data were read (8.5.3)
+            if p.pid == DATA1 and not p.payload:
+                me.stage = "done"
+                return [(bytes([ACK]), me)]
+        elif self.stage == "done" and p.pid == DATA1 and not p.payload:
+            return [(bytes([ACK]), me)]                         # our ACK was lost
+        elif self.stage == "out" and p.pid == DATA1 and len(p.payload) == self.wants == 1 and self.key[:2] == (0x21, 9):
+            me.leds, me.led_writes = p.payload[0], self.led_writes + 1
+            me.stage, me.repeat = "status in", p.payload
+            return [(bytes([ACK]), me)]
+        elif self.stage == "status in" and self.key[:2] == (0x21, 9) and p.pid == DATA1 and p.payload == getattr(self, "repeat", None):
+            return [(bytes([ACK]), me)]                         # the same again: our ACK was lost (8.6.4)
+        me.loose = True
+        return [(..., me)]
+
+    def interrupt(self):
+        if not self.config:
+            return [(None, self)]
+        if self.halted:
+            return self.refuse()
+        pid = DATA[self.ep1]
+        if self.sending is not None:
+            self.open = "report"
+            return [(data_packet(pid, self.sending), self)]     # the same until it has an ACK (8.6.4)
+        found = []
+        if self.reports:
+            me = self.copy()
+            me.open, me.sending = "report", self.reports[0]
+            found.append((data_packet(pid, me.sending), me))
+        elif self.idle and self.frames - self.since >= 4 * self.idle:       # HID 7.2.4
+            me = self.copy()
+            me.open, me.sending = "report", self.last
+            found.append((data_packet(pid, me.sending), me))
+        if self.stale is not None and not self.reports:         # sent before the reset, and nobody knows if the host has it
+            me = self.copy()
+            me.open, me.sending = "report", self.stale
+            return found + [(data_packet(pid, me.sending), me), (bytes([NAK]), self)]
+        return found or [(bytes([NAK]), self)]
+
+    def acknowledged(self, what):
+        if what == "report":
+            self.ep1 ^= 1
+            if self.reports and self.sending == self.reports[0]:
+                self.reports = self.reports[1:]
+                self.taken += 1
+            self.last, self.sending, self.since, self.stale = self.sending, None, self.frames, None
+            return
+        if self.stage == "in":
+            sent = self.rest[:8]
+            self.rest, self.toggle = self.rest[8:], self.toggle ^ 1
+            self.wants -= len(sent)
+            self.ended = len(sent) < 8 or not self.wants
+            return
+        if self.stage == "status in":
+            self.stage, self.ended = "over", True
+            if not self.early:
+                self.do()
+
+    def do(self):
+        kind, request, value, index = self.key
+        if (kind, request) == (0, 5):
+            self.address = value
+        elif (kind, request) == (0, 9):
+            self.config, self.ep1, self.halted = value, 0, False
+        elif (kind, request) == (1, 11):
+            self.ep1 = 0
+        elif (kind, request) == (2, 1):
+            self.ep1, self.halted = 0, False
+        elif (kind, request) == (2, 3):
+            self.halted = True
+        elif (kind, request) == (0x21, 10):
+            self.idle = value >> 8
+        elif (kind, request) == (0x21, 11):
+            self.protocol = value
+
+
+def data_packet(pid, payload):
+    """PID, data and CRC16 as bytes."""
+    bits = data_bits(pid, payload)
+    return bytes(sum(b << i for i, b in enumerate(bits[j:j + 8])) for j in range(0, len(bits), 8))

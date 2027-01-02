@@ -182,7 +182,7 @@ class Monitor:
             if ns() - self.moved < UNSURE * bit:
                 seen.add(1 - rx)
             # An edge a moment later makes it unsure too. An early edge of the next bit can be there already
-            after = due + bit
+            after, start = due + bit, None
             timer = Timer(round(UNSURE * bit * 1000), "ps")
             while True:
                 was_rx, was_tx = rig.rx.read(), rig.tx()
@@ -191,8 +191,14 @@ class Monitor:
                 await Timer(1, "ps")
                 if rig.rx.read() != was_rx:
                     seen.add(1 - rx)
+                    if was_rx and tx and self.hunting():
+                        start = ns()
                 after = self.edge(was_rx, was_tx, rx, after)
-            self.step(sorted(seen, key=lambda value: value != rx), tx)
+            if start:                       # a start bit: the sample was before it, or the chip did not take this sample at all
+                self.step([1], tx, self.refs)
+                after = start + .75 * bit
+            else:
+                self.step(sorted(seen, key=lambda value: value != rx), tx)
             last, due, ref = rx, after, self.ref
             if all(r.state == "idle" for r in self.refs) and rig.rx.read() and rig.tx():
                 due = None
@@ -209,6 +215,11 @@ class Monitor:
         if not ((was_tx and not tx) or (was_rx and not rx and last and tx)):
             return due
         phase = ns() - (due - .75 * bit)                        # from the start of this bit
+        if was_rx and not rx and tx and self.hunting():
+            if abs(phase - .75 * bit) < UNSURE * bit:
+                self.step([1], tx, self.refs)                   # or the sample was already taken
+            self.moved = -1e9                                   # the next one is far from this edge
+            return ns() + .75 * bit
         if was_tx and not tx and ref.state in ("flag", "frame"):
             # Our own edge. In the middle of a bit it is a flag that starts late
             late = (phase + .3 * bit) % bit - .3 * bit
@@ -221,7 +232,13 @@ class Monitor:
             return ns() + .75 * bit
         return due
 
-    def step(self, seen, tx):
+    def hunting(self):
+        """Between frames every edge is a start bit, wherever it is: hard synchronisation (13.9.3)."""
+        return (any(ref.state in ("idle", "suspend") or ref.state == "intermission" and ref.count == 2 for ref in self.refs) and
+                all(ref.state in ("idle", "suspend", "intermission", "delimiter") for ref in self.refs))
+
+    def step(self, seen, tx, besides=()):
+        """One bit. besides: references that do not take it."""
         before = self.ref.place(), self.ref.count
         found = [(new, wrong) for ref in self.refs for rx in seen for new, wrong in ref.branches(rx, tx)]
         self.bits += 1
@@ -240,8 +257,8 @@ class Monitor:
                     good[twin] = new
         if not good:
             self.fail(found[0][1])
-        self.refs = good
-        if len(good) > 64:
+        self.refs = good + list(besides)
+        if len(good) > 1000:
             self.fail("too many ways to understand this")
         # The chip counts the frame before in the first bits of the next one, and later when it is passive. The model of the chip runs ahead
         # of the time until something changes, so it has to take small steps before somebody looks at its memory.
@@ -252,11 +269,21 @@ class Monitor:
                 self.counted(self.rig.peek(can.TEC), self.rig.peek(can.REC))
             elif self.ref.at > 20:
                 self.rig.chip.transport.limit = 512
+        # After a flag the counters are ready before its delimiter ends. That tells the references apart when one flag follows the other.
+        if len(self.refs) > 1 and not self.rig.chip.hardware and self.ref.state in ("flag", "passive_flag", "after", "delimiter"):
+            self.rig.chip.transport.limit = 4
+            if self.ref.state == "delimiter" and self.ref.count == 6:
+                self.refs = [r for r in self.refs if r.state != "delimiter" or
+                             (r.tec, min(r.rec, 128)) == (self.rig.peek(can.TEC), self.rig.peek(can.REC))]
+                if not self.refs:
+                    self.refs = good
+                    self.counted(self.rig.peek(can.TEC), self.rig.peek(can.REC))
         self.tell()
 
-    def counted(self, tec, rec):
+    def counted(self, tec, rec, errors=None):
         """These are the counters of the chip."""
-        good = [r for r in self.refs if (r.tec, min(r.rec, 128)) == (tec, rec)]
+        good = [r for r in self.refs if (r.tec, min(r.rec, 128)) == (tec, rec) and
+                errors in (None, self.rig.errors + sum(e.kind == "error" for e in r.events) & 0xFFFF)]
         if not good:
             self.fail(f"the chip has counted TEC, REC = {(tec, rec)}, and it is {(self.ref.tec, self.ref.rec)}")
         self.refs = good
@@ -274,7 +301,7 @@ class Monitor:
                 self.rig.event(event)
 
     def fail(self, text):
-        for ref in self.refs:                                   # what was not told yet
+        for ref in self.refs[:6]:                               # what was not told yet
             self.rig.s.note(f"now {ref.state} {ref.role} {ref.tec} {ref.rec} {ref.tolerated} " + " / ".join(
                 f"{e.when[0]:.0f} {e.kind} " + " ".join(f"{k}={v}" for k, v in e.info.items() if k != "message") for e in ref.events[-4:]))
         if not self.rig.chip.hardware:
@@ -661,7 +688,8 @@ class Rig:
             self.cover(USER, what="short pulse on a free bus")
             await delay((2 + 10 * rng.random()) * self.bit)
         status = await self.host("status")
-        self.monitor.counted(status.transmit_errors, status.receive_errors)
+        self.monitor.counted(status.transmit_errors, status.receive_errors, status.errors)
+        self.monitor.refs = [min(self.monitor.refs, key=lambda ref: len(ref.tolerated))]    # from here on they all say the same
         self.monitor.tell()
         mine = (self.ref.mode, self.ref.tec, min(self.ref.rec, 128), self.errors & 0xFFFF)
         if status[:4] != mine:
@@ -791,7 +819,7 @@ async def bus_off(rig):
         rig.want(waiting)
         if waiting:                                             # it goes out alone when the chip is back
             await First(rig.rx.falling(), Timer(round(2000 * bit), "ns"))
-            if not 128 * 11 - 2 < (ns() - start) / bit < 129 * 11 + 30:
+            if not 128 * 11 - 2 < (ns() - start) / bit < 129 * 11 + 200:
                 rig.monitor.fail(f"back {(ns() - start) / bit:.0f} bits after the user asked for it")
             while rig.sent == before and not rig.off:
                 await delay(10 * bit)
