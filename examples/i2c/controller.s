@@ -77,9 +77,9 @@ quiet:  tstp SDA, 1
 
 start:  lo SDA                      ; START, or repeated START
         ld r4, [PAUSE]
-        sync r4
-        ld osr, [r0]                ; after a START the command is a byte to write; loaded now to move SDA in time
+        ld osr, [r0]                ; after a START the command is a byte to write
         ldi isr, 1                  ; no bit was read: nothing to compare
+hold:   sync r4
         jmp fall                    ; a controller that started with us may pull first
 
 ; ------------------------------------------------------------------ one byte out and its acknowledge
@@ -175,15 +175,14 @@ ack_fall:
 ack_fallen:
         lo SCL
         hi SDA
+        ld r4, [r0]
         tsti isr, 3
         bnz keep
-        ld r4, [r0]
         tsti r4, 1
         bnz lost                    ; we refused the byte and somebody else did not
 keep:   shr isr, isr                ; without the two looks at the acknowledge
         shr isr, isr
         swap isr, isr
-        ld r4, [r0]
         andi r4, 3                  ; the command stays, so that the list can be run again
         or isr, r4
         st isr, [r0]
@@ -199,15 +198,20 @@ rmore:  nop                         ; as many instructions as on the way to nbit
 restart:
         hi SDA
         call pause
-        call release
-        call pause
-        tstp SDA, 1
+        tstp SDA, 1                 ; low before we release SCL: another controller sends a 0
         bnz released
         tstp SDA, 1
         bz lost
 released:
         addi r0, 1
-        jmp start
+        ld osr, [r0]                ; ready before the other START. The last acknowledge left 1 in isr
+        call release                ; r4 still holds PAUSE
+        sync r4
+early:  waitp SDA, 0, to            ; another controller may make the same START first
+        bz start
+        tstp SDA, 0
+        bnz hold                    ; join it and watch for the fall of SCL
+        jmp early                   ; a spike
 
 nacked: ldi r4, NACK
         jmp stop_up
@@ -218,30 +222,6 @@ stop_up:
         st r4, [RESULT]
         jal r7, stop_bus
         bnz finish
-        jmp lost                    ; somebody else holds it
-
-; ------------------------------------------------------------------ how a list ends
-scl_held:
-        ldi r4, SCL_HELD
-        jmp give_up
-sda_stuck:
-        ldi r4, SDA_STUCK
-        jmp give_up
-bus_busy:
-        ldi r4, BUS_BUSY
-        jmp give_up
-lost_for_good:
-        ldi r4, LOST
-give_up:
-        hi SDA
-        hi SCL
-        st r4, [RESULT]
-finish: st r0, [AT]
-        ld r4, [DONE]
-        addi r4, 1
-        st r4, [DONE]
-        notify 1
-        jmp idle
 
 ; ------------------------------------------------------------------ lost arbitration
 ; Lets go of both wires, waits for the STOP of the winner and runs the list again.
@@ -282,8 +262,7 @@ low2:   tstp SDA, 0
         tstp SCL, 1
         bz clocked
         bndue low2
-        addi r5, -1
-        bnz low1
+        djnz r5, low1
 
 ; UM10204 3.1.16: up to nine clocks, until the device lets go, and then a STOP. Once per list. A target that was
 ; receiving would take nine clocks as a byte of 0xFF, so the STOP comes as soon as SDA is free.
@@ -299,8 +278,7 @@ pulse:  lo SCL
         call pause
         tstp SDA, 1
         bnz try_stop                ; bnz: it is high
-count:  addi r6, -1
-        bnz pulse
+count:  djnz r6, pulse
 try_stop:                           ; also after the ninth: a device lets go when SCL falls
         lo SCL
         call pause
@@ -318,6 +296,7 @@ release:
         hi SCL
         sync r2
         waitp SCL, 1, to
+        bnz up                      ; return before another controller can finish a repeated START
 ; Waits until SCL is high, at most the stretch limit, and leaves the deadline at now. Keeps r4.
 stretch:
         st r4, [SAVE]
@@ -335,7 +314,7 @@ wait1:  ld r4, [CHUNK]
 high:   ldi r4, 0
         sync r4
         ld r4, [SAVE]
-        ret
+up:     ret
 
 ; Releases SCL and then SDA: a STOP. After it, bnz if SDA is high.
 stop_bus:
@@ -363,3 +342,26 @@ busy_check:
         cmp r7, r4
         bn bus_busy
         ret
+
+; ------------------------------------------------------------------ how a list ends
+scl_held:
+        ldi r4, SCL_HELD
+        jmp give_up
+sda_stuck:
+        ldi r4, SDA_STUCK
+        jmp give_up
+bus_busy:
+        ldi r4, BUS_BUSY
+        jmp give_up
+lost_for_good:
+        ldi r4, LOST
+give_up:
+        hi SDA
+        hi SCL
+        st r4, [RESULT]
+finish: st r0, [AT]
+        ld r4, [DONE]
+        addi r4, 1
+        st r4, [DONE]
+        notify 1
+        jmp idle

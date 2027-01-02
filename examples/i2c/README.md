@@ -1,6 +1,9 @@
 # I2C
 
-UM10204 controller, 24C02 driver; target: 256-register sensor.
+UM10204 Standard, Fast and Fast-mode Plus. No Hs-mode or Ultra Fast-mode.
+
+Controller and 24C02 driver. The controller sends 7- and 10-bit addresses. For a general call, write to 7-bit address 0.
+The target is a 256-register sensor. It answers only its own 7-bit address.
 
 SDA, SCL: `uio0 uio1`; target `uio2 uio3`; pulled up. See `add`; multi-controller: set `free_us`.
 
@@ -17,10 +20,15 @@ Eeprom24C02(i2c).write(16, b"hello"); print(Eeprom24C02(i2c).read(16, 5))
 sensor.set(0, 2500); print(i2c.transfer(0x2B, [0], read=2))
 ```
 
-One thread each. Controller: 254 program words, 256 data words; 99.3, 394.7 and 883.2 kbit/s (slowest pull-ups); `ppm=0`: 1000 kbit/s without rise, 884 kbit/s at 120 ns; sustained 79 and 59 kB/s (write, read).
+One thread each. Controller: 256 program words, 256 data words; 99.3, 394.7 and 883.2 kbit/s (slowest pull-ups); `ppm=0`: 1000 kbit/s without rise, 884 kbit/s at 120 ns; sustained 79 and 59 kB/s (write, read).
 
-Target: 189 program words, 132 data words, up to 492 kbit/s; 1179 kbit/s with the line unit (`speed`>400,000): 15 LUTs, 168 program words. No stretching.
+Target: 178 program words, 132 data words, up to 492 kbit/s; 1179 kbit/s with the line unit (`speed`>400,000): 15 LUTs, 169 program words. No stretching.
+The 492 kbit/s sweep uses 300 ns of SDA hold. A separate read at that rate uses zero hold and SCL high for 601 ns.
 
 50 ns spikes are filtered (line unit: 49.9); not high ones on controller SCL.
 
-STOP against another's data bit (undefined, 3.1.8): on 0 we repeat, on 1 they lose.
+STOP against another controller's data bit is undefined (3.1.8). Either can lose, or both can report success.
+If a controller ends a read with ACK and STOP in the same clock, the line unit advances one register further than the thread alone.
+
+A stop with `RUN` can leave a partial write. On restart the target drops any pending high byte and starts at register 0.
+The controller runs pending mail on restart. After a cut transfer gives `TimeoutError`, the same driver can send a new one.

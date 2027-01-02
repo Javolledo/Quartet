@@ -1,0 +1,3 @@
+# item | bin | reason
+spi_target.cut.bits x byte | 0 x first data | cannot happen: a select that ends after a whole byte is not cut. With no bit of the command it is a select without a clock, and that is the bin 0 x command
+spi_target.cut.bits x byte | 0 x later data | cannot happen: a select that ends after a whole byte is not cut
