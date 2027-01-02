@@ -8,12 +8,7 @@ from rig import Failed
 
 LIMIT = 120
 IDENTITY = bytes.fromhex("010219")
-DIVS = (30, 8, 4, 3, 2)                         # 1, 3.75, 7.5, 10 and 15 MHz with the chip at 30 MHz
 WIP, WEL = 1, 2                                 # of the status: a write goes on, writes are allowed
-
-
-def rate_text(rig, div):
-    return "%.2f MHz" % (rig.card.hz / div / 1e6)
 
 
 def at_rest(rig, flash, when):
@@ -24,16 +19,16 @@ def at_rest(rig, flash, when):
 
 def test(rig):
     flash = rig.card_flash()
-    flash.rate(DIVS[0])
+    rig.info("the first order goes out at", flash.rate_text())
     if not at_rest(rig, flash, "before any other order"):
         rig.card.flash(False)
         raise Failed("the flash is not at rest: its pads are released and it gets no other order")
     times = rig.size(20, 2)
-    for div in DIVS:
-        flash.rate(div)
+    for div, late in card_flash.rates(rig.card.hz):
+        flash.rate(div, late)
         answers = [flash.identity() for _ in range(times)]
         good = answers.count(IDENTITY)
-        rig.check(good == times, "%s: the identity is 01 02 19" % rate_text(rig, div),
+        rig.check(good == times, "%s: the identity is 01 02 19" % flash.rate_text(),
                   "%d of %d, the last one %s" % (good, times, answers[-1].hex(" ")))
     rig.info("the first 8 bytes of the identity", flash.identity(8).hex(" "))
     at_rest(rig, flash, "at the end")

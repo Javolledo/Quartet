@@ -1,17 +1,23 @@
-"""Proves the guard again as Yosys left it in the bitstream: one-hot states, merged flip-flops, LUTs.
+"""Proves the guard again as it is in the bitstream: states in another code, merged flip-flops, LUTs.
 
-    python fpga/acorn/proof/built.py fpga/build/out/quartet-acorn-flash-d40-s1.netlist.json
+    python fpga/acorn/proof/built.py fpga/build/out/quartet-acorn-flash-d40-s1.netlist.json         # Yosys
+    python fpga/acorn/proof/built.py fpga/build/vivado/d20-base/quartet-acorn-vivado-d20-base.netlist.v   # Vivado
+    python fpga/acorn/proof/built.py --copies fpga/build/copies      # what vivado_copies.tcl has made there
 
-The file is the netlist that build.sh gives to nextpnr. Starting at the pads, this takes out of it the flip-flops of
-the guard and the logic before them, with the models of Yosys for the primitives. Then:
+The first file is the netlist that build.sh gives to nextpnr, the second the one that vivado.tcl writes after the route, in the
+same run as the bitstream. Starting at the pads, this takes out of it the flip-flops of the guard and the logic before
+them, with the models of Yosys for the primitives. Then:
 
 1. The rules of flash_rules.sv. Whatever feeds the guard may have any value in any clock.
 2. At the same inputs the pads do in every clock what flash_guard.sv does, for any number of clocks.
-3. The whole bench of guard.py.
+3. The whole bench of guard.py, with the chip at 30 and at 60 MHz.
 4. Spoiled copies: the output of each LUT inverted, one at a time. The comparison has to reject every one, and each
    rule at least one: else it would prove nothing here.
 
-What comes after this netlist is not covered: placement, routing, and the bits of the FPGA."""
+--copies: the spoiled copies of guard.py, each through the synthesis of Vivado. The same rule has to reject each netlist
+that rejects the source, and the good one has to pass: so an error of the guard does not get lost on the way.
+
+What comes after these netlists is not covered: placement, routing (Yosys), and the bits of the FPGA (both)."""
 import hashlib
 import itertools
 import json
@@ -24,14 +30,29 @@ from pathlib import Path
 import guard
 
 LOGIC = re.compile(r"LUT[1-6]$|MUXF[78]$|CARRY4$|INV$")
+GLBL = "`ifndef GLBL"                           # from here on a netlist of Vivado has its module for the global reset
 ROLES = ("cs_n", "sck", "mosi")
+
+
+def read(path):
+    """The module top of a netlist as Yosys writes it in JSON. That of Vivado is only flattened: nothing is optimised."""
+    if path.suffix == ".json":
+        return json.loads(path.read_text())["modules"]["top"]
+    with tempfile.TemporaryDirectory() as work:
+        flat, library = Path(work, "flat.json"), models().replace("cells_sim.v", "cells_xtra.v")
+        status, text = guard.command("yosys", "-qq", "-p", "read_verilog -lib %s %s; read_verilog -DGLBL %s; hierarchy "
+                                     "-check -top top; flatten; select top; write_json -selected %s"
+                                     % (models(), library, path, flat))
+        if status:
+            raise SystemExit("Yosys: " + text[-600:])
+        return json.loads(flat.read_text())["modules"]["top"]
 
 
 class Built:
     """The guard inside the netlist of the whole FPGA. A net is its number in the file."""
 
     def __init__(self, path):
-        top = json.loads(Path(path).read_text())["modules"]["top"]
+        top = read(path)
         self.cells = top["cells"]
         self.driver = {}
         for name, cell in self.cells.items():
@@ -39,6 +60,7 @@ class Built:
                 if cell["port_directions"][port] == "output":
                     self.driver.update((net, name) for net in nets if isinstance(net, int))
         self.names = {name: entry["bits"][0] for name, entry in top["netnames"].items()}
+        self.vivado = "u_flash_guard.closed_q_reg" in self.cells
         self.pads()
         self.members()
 
@@ -49,7 +71,8 @@ class Built:
         """What goes to the flash, read at the primitives of the pads."""
         self.out = {"cs_n_o": self.pin("u_obuft_cs", "I"), "mosi_o": self.pin("u_obuft_mosi", "I"),
                     "sck_o": self.pin("u_startup", "USRCCLKO"), "released_o": self.pin("u_startup", "USRCCLKTS"),
-                    "closed_o": self.names["u_flash_guard.closed_q"]}
+                    "closed_o": self.pin("u_flash_guard.closed_q_reg", "Q") if self.vivado else
+                    self.names["u_flash_guard.closed_q"]}
         tied = [self.pin("u_obuft_wp", "I"), self.pin("u_obuft_hold", "I"), self.pin("u_startup", "GSR"),
                 self.pin("u_startup", "GTS"), self.pin("u_startup", "KEYCLEARB")]
         released = {self.pin("u_obuft_" + pad, "T") for pad in ("cs", "mosi", "wp", "hold")}
@@ -102,7 +125,16 @@ class Built:
     def chip(self):
         """The inputs by source: the pins of the chip as (value, enable) candidates, and the two levels."""
         found = {"value": [], "enable": []}
-        for net in self.free:
+        for net in self.free if self.vivado else ():        # the flip-flops have the names of the source
+            name = self.driver[net]
+            for text, role in (("u_pins.level_q_reg[", "value"), ("u_pins.enable_q_reg[", "enable")):
+                if text in name:
+                    found[role].append(net)
+            if name.startswith("u_jtag_regs.ctrl_q_reg["):
+                found["on_i"] = net
+            elif name == "u_eos_sync.pin_q2_reg[0]":
+                found["eos_i"] = net
+        for net in () if self.vivado else self.free:
             cell = self.cells[self.driver[net]]
             source = cell["attributes"].get("src", "")
             if "src/pins.sv" in source:             # only the enable of a pin is held: its CE is not tied to 1
@@ -152,12 +184,13 @@ def models():
     return guard.command("yosys-config", "--datdir")[1].strip() + "/xilinx/cells_sim.v"
 
 
-def bench(text, first=0, last=255):
-    """The bench of guard.py on this netlist."""
+def bench(text, first=0, last=255, mhz=30, closed="dut.closed_ff.Q"):
+    """The bench of guard.py on this netlist. closed: where it has the flip-flop that only a load clears, None if it has none."""
+    where = "-DCLOSED=" + closed if closed else "-DNEVER_CLOSED"
     with tempfile.TemporaryDirectory() as work:
         cells = Path(work, "built.v")
         cells.write_text(text)
-        return guard.simulate(cells, first, last, "-DBUILT", "-s", "guard_tb", models())
+        return guard.simulate(cells, first, last, "-DBUILT", where, "-s", "guard_tb", models(), mhz=mhz)
 
 
 def find_pins(built):
@@ -205,12 +238,50 @@ def rejects(built, luts, rule):
     return None
 
 
+def copy(path, rules, in_simulation):
+    """What the rules and the bench at both clocks say of one netlist of vivado_copies.tcl."""
+    text = path.read_text().split(GLBL)[0]
+    with tempfile.TemporaryDirectory() as work:
+        cells = Path(work, "copy.v")
+        cells.write_text(text)
+        answers = [guard.prove([models(), cells, guard.HERE / "flash_rules.sv"], rule, work) for rule in rules]
+    closed = "dut.closed_q_reg.Q" if "closed_q_reg" in text else None
+    if not closed and "assign closed_o = \\<const0> ;" not in text:     # a copy that never closes has a constant there
+        raise SystemExit("%s: no closed_q_reg, and closed_o is not 0" % path.name)
+    return answers, [bench(text, mhz=mhz, closed=closed) for mhz in guard.CLOCKS] if in_simulation else []
+
+
+def copies(folder):
+    good = True
+    with ThreadPoolExecutor(4) as pool:
+        whole = pool.submit(copy, folder / "good.v", range(len(guard.RULES)), True)
+        jobs = [pool.submit(copy, folder / ("%02d.v" % number), () if rule is None else (rule,), in_simulation)
+                for number, (_, _, _, rule, in_simulation) in enumerate(guard.BROKEN, 1)]
+        answers, lines = whole.result()
+        right = all(a == "proved" for a in answers) and all(line.startswith("ok:") for line in lines)
+        good &= right
+        print("%-11s the good one: %d of %d rules proved; %s" % ("ok" if right else "FAILED", answers.count("proved"),
+                                                              len(answers), "; ".join(lines)), flush=True)
+        for (what, _, _, rule, _), job in zip(guard.BROKEN, jobs):
+            answers, lines = job.result()
+            seen = all(a.startswith("broken") for a in answers) and all(line.startswith("FAILED") for line in lines)
+            good &= seen
+            said = ["%s: %s" % (guard.RULES[rule], a) for a in answers]
+            said += ["simulation at 30 and 60 MHz: " + ", ".join(lines)] if lines else []
+            print("%-11s spoiled: %-42s %s" % ("rejected" if seen else "NOT NOTICED", what, "; ".join(said)), flush=True)
+    return not good
+
+
 def main():
+    if sys.argv[1:2] == ["--copies"] and len(sys.argv) == 3:
+        return copies(Path(sys.argv[2]))
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     path, good = Path(sys.argv[1]), True
     built = Built(path)
     print("%s, SHA-256 %s" % (path.name, hashlib.sha256(path.read_bytes()).hexdigest()))
+    print("its inputs: " + ", ".join("%s = %s" % (built.driver[net], what) for net, what in sorted(
+        find_pins(built).items())))
     print("the guard in it: %d flip-flops, %d cells of logic, %d inputs" % (len(built.flops), len(built.logic),
                                                                           len(built.free)), flush=True)
     pins = find_pins(built)
@@ -218,16 +289,18 @@ def main():
         names = list(guard.RULES) + ["the same as flash_guard.sv in every clock"]
         jobs = [pool.submit(prove, built.verilog(built.levels()), rule) for rule in range(len(guard.RULES))]
         jobs.append(pool.submit(prove, built.verilog(pins, name="guard_built"), 0, True))
-        benches = [pool.submit(bench, built.verilog(pins), first, first + 15) for first in range(0, 256, 16)]
+        benches = [(mhz, pool.submit(bench, built.verilog(pins), first, first + 15, mhz))
+                   for mhz in guard.CLOCKS for first in range(0, 256, 16)]
         for name, job in zip(names, jobs):
             good &= job.result() == "proved"
             print("%-11s %s%s" % ("proved" if job.result() == "proved" else "FAILED", name,
                                   "" if job.result() == "proved" else ": " + job.result()), flush=True)
-        said = [job.result() for job in benches]
-        runs = sum(int(re.search(r"(\d+) runs", line)[1]) for line in said if line.startswith("ok:"))
-        whole = all(line.startswith("ok:") for line in said)
-        good &= whole
-        print("simulation  %s: %d runs" % ("ok" if whole else "FAILED", runs), flush=True)
+        for clock in guard.CLOCKS:
+            said = [job.result() for mhz, job in benches if mhz == clock]
+            runs = sum(int(re.search(r"(\d+) runs", line)[1]) for line in said if line.startswith("ok:"))
+            whole = all(line.startswith("ok:") for line in said)
+            good &= whole
+            print("simulation  %d MHz %s: %d runs" % (clock, "ok" if whole else "FAILED", runs), flush=True)
         luts = sorted(name for name in built.logic if "INIT" in built.cells[name]["parameters"])
         lines = pool.map(lambda name: prove(built.verilog(pins, inverted=name, name="guard_built"), 0, True), luts)
         missed = [name for name, line in zip(luts, lines) if not line.startswith("broken")]

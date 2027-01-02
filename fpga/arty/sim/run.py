@@ -32,6 +32,7 @@ def main():
     path = [HERE, HERE.parent, HERE.parent / "pi", ACORN / "pi", ACORN, ACORN / "sim", ROOT / "sw", ROOT / "sw/demo_board",
             ROOT / "examples/mdio", ROOT / "examples/uart", ROOT / "examples/i2c", ROOT / "verif", ROOT / "verif/devices"]
     sys.path[:0] = map(str, path)                    # the runner builds PYTHONPATH from this
+    os.environ.setdefault("QUARTET_OPENOCD_TRIES", "3000")       # as in fpga/acorn/sim/run.py
     results = runner.test(hdl_toplevel="tb", test_module="test_arty", build_dir=BUILD, test_dir=BUILD,
                           testcase=sys.argv[1:] or None, extra_env={"PYTHONDONTWRITEBYTECODE": "1"})
     tests, failed = get_results(results)

@@ -17,7 +17,8 @@ come from the environment, and stay as they are without it:
     QUARTET_WIRES="J2=uio0,K2=uio1,J5=uio2,H5=uio3" python3 ...
 
 Command line: `python3 acorn.py id` says what answers, and `python3 acorn.py selftest [stage ...]` runs
-sw/demo_board/selftest.py on the virtual pins. Both release the four wires only for selftest.
+sw/demo_board/selftest.py on the virtual pins, and ends with 0 (passed), 1 (failed), or 3 if nothing failed but JTAG was too
+slow to measure all. Both release the four wires only for selftest.
 
 Runs in CPython 3.11.
 """
@@ -32,13 +33,16 @@ import sys
 import tempfile
 import time
 
-from quartet.link import Link
+from quartet import isa
+from quartet.link import Link, read_frame, to_words
 
 USER1, USER2 = 0x02, 0x03                  # instructions of the Artix-7 TAP
 IDCODE = 0x03636093                        # XC7A200T, without the version nibble
 VCO_HZ = 1_200_000_000                     # of clock_gen.sv; the chip runs at VCO_HZ / CLK_DIV of the bitstream
 # The linuxgpiod driver of OpenOCD has no clock setting: TCK is as fast as the system calls go. top.sv follows up to
-# 1.5 MHz at 30 MHz (TDO needs about 8 clocks after the rise of TCK); PLAN.md, T0, measures what the Pi does.
+# 1.5 MHz at 30 MHz, and twice that at 60 (TDO needs about 8 clocks after the rise of TCK); PLAN.md, T0, measures what the Pi does.
+
+SURE, EDGES = 1 / 64, 40                   # of the self-test over JTAG: see selftest.run() and PLAN.md, T1
 
 WIRES = ("J2", "K2", "J5", "H5")           # pi_io[0] to [3]
 GPIO = {"J2": 14, "K2": 15, "J5": 3, "H5": 4}
@@ -68,14 +72,23 @@ def scan_to_spi(value, count):
 class Card:
     """The registers of top.sv and the host port of the chip. Every change is one scan of USER2."""
 
-    def __init__(self, scan):
+    def __init__(self, scan, scans=None):
+        """scans: several scans in a row with no more delay than needed, [(ir, data, bits)] -> [int]."""
         self.scan = scan
+        self.scans = scans or (lambda items: [scan(*item) for item in items])
         self.link = Link(self.transfer)
         self.pins = Pins(self)
         self.control = None                     # read from the FPGA before the first change
+        self.asked = False                      # whether we know that the design is ours
+
+    def _ask(self):
+        """Before anything is written: somebody else may have loaded a design since the last test. status() fails then."""
+        if not self.asked:
+            self.status()
 
     def transfer(self, data):
         """One command of the host port, as quartet.link.Link asks for it."""
+        self._ask()
         return scan_to_spi(self.scan(USER1, spi_to_scan(data), 8 * len(data)), len(data))
 
     @property
@@ -89,10 +102,12 @@ class Card:
         if result["magic"] != MAGIC:
             raise RuntimeError("USER2 answers 0x%04X instead of 0x%04X: is the bitstream loaded?"
                                % (result["magic"], MAGIC))
+        self.asked = True
         return result
 
     def _change(self, at, width, value):
         """The scan of USER2 that changes one field."""
+        self._ask()
         if self.control is None:                # what another program left stays
             status = self.status()
             self.control = status["control"] | status["flash_on"] << C_FLASH
@@ -108,7 +123,11 @@ class Card:
         self._set(C_HOLD, 1, 0)
 
     def reset(self):
-        """Resets the chip. Memories keep their content, everything else is 0, and the wires stay connected."""
+        """Resets the chip. Every register is 0 and the wires stay connected.
+
+        Load the programs and their data again after it. In the chip the memories keep their content, but here they are
+        block RAM whose address comes from registers with an asynchronous reset, and a reset in the middle of an access
+        can spoil a word (Vivado, REQP-1840)."""
         self._set(C_HOLD, 1, 1)
         self._set(C_HOLD, 1, 0)
 
@@ -152,6 +171,22 @@ class Pins:
         self.card._set(C_LEVEL + number, 1, level)
         if name.startswith("uio"):
             self.card._set(C_DRIVE + number, 1, 1)
+
+    def timed_drive(self, name, level):
+        """For the self-test: (time before, time after) a change of a ui pin, with one command to OpenOCD.
+
+        Between the two readings of TIMEL there are four scans and nothing else: JTAG is slow, and CAP comes round after
+        65,536 clocks. The first time is never after the edge and the second one never before it."""
+        frames = [read_frame(0, isa.sys_address(word), count) for word, count in (("TIMEH", 1), ("TIMEL", 2))]
+        high, both = ((USER1, spi_to_scan(frame), 8 * len(frame)) for frame in frames)
+        edge = (USER2, self.card._change(C_LEVEL + self._external(name), 1, level), REG_W)
+        answers = self.card.scans([high, both, edge, both])
+        (first,), (low, high), (low2, high2) = (
+            to_words(scan_to_spi(answers[i], len(frame)))[2:] for i, frame in ((0, frames[0]), (1, frames[1]), (3, frames[1])))
+        # TIMEH is read right after TIMEL. If it has changed since `first`, TIMEL says when: a small one is from after the change,
+        # a large one from before it. Never the moment of the change itself: a CAP stuck at 0 would then look right too often.
+        # If TIMEH changes inside the second reading, that time is 65,536 too late: the edge does not count
+        return (high - (high != first and low >= 0x8000) & 0xFFFF) << 16 | low, high2 << 16 | low2
 
     def release(self, name):
         number = self._external(name)
@@ -221,6 +256,7 @@ class OpenOcd:
     that word."""
 
     TIMEOUT = 600                                   # seconds for one answer: the simulation is slow
+    TRIES = int(os.getenv("QUARTET_OPENOCD_TRIES", "100"))      # to reach the port, 0.1 s apart. The simulation needs more
 
     def __init__(self, port=None, command=("sudo", "openocd"), adapter=None, group=None,
                  idcode=IDCODE):
@@ -254,7 +290,7 @@ class OpenOcd:
         return tempfile.NamedTemporaryFile(prefix="openocd-", suffix=".log", delete=False)
 
     def _connect(self, port):
-        for _ in range(100):                        # until it answers: a forwarded port accepts before that
+        for _ in range(self.TRIES):                 # until it answers: a forwarded port accepts before that
             self._alive()
             try:
                 self.socket = socket.create_connection(("127.0.0.1", port), timeout=self.TIMEOUT)
@@ -312,6 +348,23 @@ class OpenOcd:
             raise RuntimeError("drscan of %d bits: %s" % (bits, answer))
         return int(answer, 16)
 
+    def scans(self, items):
+        """As scan() for each (ir, data, bits), in one command. OpenOCD does not read back the capture of the IR meanwhile: over USB
+        that would be one more trip each time."""
+        script, now = ["set quartet {}", "verify_ircapture disable"], self.ir
+        for ir, data, bits in items:
+            if ir != now:
+                script.append("irscan xc7.tap 0x%x" % ir)
+                now = ir
+            script.append("lappend quartet [drscan xc7.tap %d 0x%x]" % (bits, data))
+        script += ["verify_ircapture enable", "set quartet"]
+        self.ir = None                              # unknown if this is cut off
+        answers = self.command("; ".join(script)).split()
+        if len(answers) != len(items) or not all(re.fullmatch(r"[0-9a-fA-F]+", answer) for answer in answers):
+            raise RuntimeError("%d scans: %s" % (len(items), " ".join(answers)))
+        self.ir = now
+        return [int(answer, 16) for answer in answers]
+
     def close(self):
         with contextlib.suppress(OSError, RuntimeError):
             self.command("shutdown")
@@ -330,7 +383,7 @@ def open_board(clear=False, **options):
     One program at a time: the header lines are taken while it runs."""
     ocd = OpenOcd(**options)
     try:
-        card = Card(ocd.scan)
+        card = Card(ocd.scan, ocd.scans)
         card.status()                           # fails if the bitstream is not there
         if clear:
             card.clear()
@@ -363,8 +416,9 @@ def main(arguments):
             import selftest                         # sw/demo_board, on PYTHONPATH
 
             options = {"stages": tuple(arguments[1:])} if arguments[1:] else {}
-            results = selftest.run(card.link, card.pins, chip_hz=card.hz, **options)
-            return int(not all(entry["ok"] for entry in results.values()))
+            results = selftest.run(card.link, card.pins, chip_hz=card.hz, sure=SURE, edges=EDGES, **options)
+            wrong = [entry for entry in results.values() if not entry["ok"]]
+            return 0 if not wrong else 3 if all(entry.get("late", 0) == len(entry["errors"]) > 0 for entry in wrong) else 1
         status = card.status()
         print("clock %d Hz, chip ID 0x%04X, SIZE 0x%04X, control 0x%X"
               % (card.hz, card.link.read_word(7, 0), card.link.read_word(7, 1), status["control"]))

@@ -2,7 +2,8 @@
 // sample as a setting. tag[1:0] = clocks of the chip that the sample comes later than there, 0 to 2.
 // line[0] = SCK, line[1] = MOSI. pin[0] = MISO.
 // On the Acorn a clock edge reaches the flash one clock later than on the chip alone, and the way back takes up to
-// 25 ns more. With 1, MISO is taken DIV - 1 clocks after the falling edge that launched it.
+// 25 ns more. With 1, MISO is taken DIV - 1 clocks after the falling edge that launched it, with 2 DIV clocks after it.
+// card_flash.py chooses: at 30 MHz 1 is always enough, at 60 MHz DIV = 2 needs 2.
 module fabric (
     input clk,
     input rst_n,

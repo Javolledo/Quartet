@@ -92,7 +92,7 @@ def drives(state):
 class Rig:
     def __init__(self, pi, log, small=False):
         self.pi, self.log, self.small = pi, log, small
-        self.name, self.passed, self.controls = "-", True, 0
+        self.name, self.passed, self.controls, self.unmeasured = "-", True, 0, set()
         self.undos = []
         self._card = self._close_card = None
         self.reference = b""                    # the flash of the card from address 0, read by another tool
@@ -109,6 +109,11 @@ class Rig:
         self.passed &= bool(noticed)
         self.controls += 1
         self.log.add("control", self.name, text + (": noticed" if noticed else ": NOT NOTICED"), bool(noticed), value)
+
+    def missed(self, text, value=None):
+        """A condition about which nothing can be said. The test has not failed, and the run is not a pass."""
+        self.unmeasured.add(self.name)
+        self.log.add("condition", self.name, text, NOT_MEASURED, value)
 
     def info(self, text, value=None):
         self.log.add("info", self.name, text, None, value)
@@ -236,11 +241,11 @@ class Rig:
 
         self.fresh()
         board = Board()
-        card_flash.add(board)
+        card_flash.add(board, hz=self.card.hz)
         self.load(("card-flash",), board)
         self.undo(self.card.flash, False)
         self.card.flash(True)
-        return card_flash.CardFlash(self.card.link)
+        return card_flash.CardFlash(self.card.link, hz=self.card.hz)
 
     # -- the serial port and the overlays --------------------------------------------
     def uart_pins_free(self):
