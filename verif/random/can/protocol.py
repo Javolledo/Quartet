@@ -230,6 +230,9 @@ class Monitor:
                 self.rig.chip.transport.limit = 4
                 if ref.was_free >= 9:
                     ref.tec, ref.rec, ref.errors = (self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS))
+                if ref.pending is not None and len(self.refs) > 1 and not self.rig.peek(can.REQUEST):
+                    ref.pending = "sent"                        # not in these bits: another reference knows better
+        self.refs = [ref for ref in self.refs if ref.pending != "sent"] or self.refs
         before = self.ref.place(), self.ref.count
         found = [(new, wrong) for ref in self.refs for rx in seen for new, wrong in ref.branches(rx, tx)]
         self.bits += 1
@@ -246,6 +249,11 @@ class Monitor:
                     good.append(new)
                 elif len(new.tolerated) < len(good[twin].tolerated):
                     good[twin] = new
+        if ns() > float(os.getenv("BITS", "inf")):              # every bit from that time on, to find a cause. Only on the model
+            self.rig.chip.transport.limit = 4
+            chip = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS)]
+            print(f"{ns():.0f} sees {seen} drives {tx} {chip}: " + " | ".join(
+                f"{r.place()} {r.count} {r.tec},{r.rec},{r.errors} {'S' if r.sender else 'R'} next {r.out}{' ' + w if w else ''}" for r, w in found[:10]), flush=True)
         if not good:
             self.fail(found[0][1])
         self.refs = good + list(besides)
@@ -268,6 +276,14 @@ class Monitor:
                 self.refs = [r for r in self.refs if r.state != "delimiter" or r.counters() == now] or self.refs
                 if all(r.state == "delimiter" for r in self.refs):
                     self.counted(*now)
+        # A passive flag can go on through the frames of others. What the chip counts meanwhile tells that it is somewhere else.
+        if any(len(r.flag_bits) % 16 == 15 for r in self.refs if r.state == "passive_flag") and not self.rig.chip.hardware:
+            self.rig.chip.transport.limit = 4
+            now = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS)]
+            good = [r for r in self.refs if r.state != "passive_flag" or len(r.flag_bits) % 16 != 15 or r.counters() == now]
+            if not good:
+                self.counted(*now)
+            self.refs = good
         self.tell()
 
     def counted(self, *chip):
@@ -294,6 +310,9 @@ class Monitor:
         for ref in self.refs[:6]:                               # what was not told yet
             self.rig.s.note(f"now {ref.state} {ref.role} {ref.tec} {ref.rec} {ref.tolerated} " + " / ".join(
                 f"{e.when[0]:.0f} {e.kind} " + " ".join(f"{k}={v}" for k, v in e.info.items() if k != "message") for e in ref.events[-int(os.getenv("EVENTS", "4")):]))
+        if len(self.refs) > 1:                                  # why they are two
+            first, second = (vars(r) for r in self.refs[:2])
+            self.rig.s.note("the first two differ in " + " ".join(f"{k}:{first[k]}/{second[k]}" for k in first if k not in ("events", "parser") and first[k] != second[k]))
         if not self.rig.chip.hardware:
             words = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS, can.GROUPS)]
             self.rig.s.note(f"the chip has TEC, REC, errors, groups {words}")
@@ -308,9 +327,15 @@ class Saboteur:
     def __init__(self, rig):
         self.rig, self.orders, self.left, self.how, self.fired = rig, [], 0, None, 0
         self.driving = False
+        # Nobody finds his place again while the bus is held, nor in the 11 bits after it. Then the next start bit would come more than a
+        # quarter of a bit beside its place, which the chip ignores.
+        c = rig.c
+        clock = max(abs(ppm) for ppm in c["node_ppm"][:c["nodes"]]) + abs(c["chip_ppm"])
+        self.longest = max(8, round((.22 - c["jitter"] - c["delay"]) * 1e6 / clock) - 17) if clock else 40
 
     def order(self, place, skip, how, size, role=None):
         """After `skip` bits in that place of a frame or flag, `size` bits are disturbed."""
+        size = min(size, self.longest)
         self.orders.append([place, skip, how, size, role])
 
     def plan(self, due):
@@ -389,8 +414,8 @@ class Rig:
         await self.chip.__aexit__(*error)
 
     def reference(self, tec=0, rec=0):
-        rate, above = self.c["rate"], {"CAN-6": 500_000, "CAN-7": 600_000, "CAN-8": 500_000}
-        return Reference(KNOWN, tec, rec, allowed=[name for name in OPEN if rate > above.get(name, 0)], fast=rate > 800_000)
+        rate, above = self.c["rate"], {"CAN-6": 500_000, "CAN-7": 600_000, "CAN-8": 500_000, "CAN-9": 600_000}
+        return Reference(KNOWN, tec, rec, allowed=[name for name in OPEN if rate > above.get(name, 0)], fast=rate if rate >= 800_000 else 0)
 
     @property
     def ref(self):

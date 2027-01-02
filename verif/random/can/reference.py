@@ -19,12 +19,13 @@ KNOWN = {"third": "a start bit in the third bit of the intermission makes us a r
 # corrected, take out its line here: every place that asks for it then only takes what is right.
 OPEN = {"CAN-1": "a stuff error soon after a lost arbitration is not counted, and a long flag counts as that of a sender",
         "CAN-2": "an error passive sender that was alone counts an overload flag",
-        "CAN-3": "the same one or two bits more of delimiter at 1 Mbit/s when nobody makes our flag longer, or by a few bits",
+        "CAN-3": "the same one or two bits more of delimiter from 800 kbit/s on when nobody makes our flag longer, or by a few bits",
         "CAN-4": "if the end of our flag is not seen, the delimiter is shorter, or a second flag comes and counts 1",
         "CAN-5": "a node that goes to bus-off drives one dominant bit first",
         "CAN-6": "over 500 kbit/s, when a sender does not see its own dominant bit, 5 of the 6 bits of its flag come one or two bits late",
-        "CAN-7": "over 600 kbit/s, an error right after a dominant bit behind a flag: 5 equal bits end the passive flag, one bit late",
-        "CAN-8": "over 500 kbit/s, error passive: a bit error in the arbitration is not counted if the next bit is dominant"}
+        "CAN-7": "over 600 kbit/s, an error right after a dominant bit behind a flag: 4 or 5 equal bits end the passive flag",
+        "CAN-8": "over 500 kbit/s, error passive: a bit error in the arbitration is not counted if the next bit is dominant",
+        "CAN-9": "when the delimiter is late, a frame that waits is sent into the identifier of another node"}
 
 
 @dataclass(frozen=True)
@@ -194,7 +195,7 @@ class Reference:
         self.flag_bits = []
 
         self.errors = 0
-        self.allowed, self.fast = allowed, fast     # names of OPEN, and is the rate over 800 kbit/s
+        self.allowed, self.fast = allowed, fast     # names of OPEN, and the rate if it is 800 kbit/s or more
         self.script, self.asked, self.tolerated = (), [], ()
         self.lost_at, self.alone, self.late_blame, self.longer, self.grace, self.again, self.tardy, self.forgotten, self.was_free = None, False, False, 0, 0, False, False, False, 0
 
@@ -232,7 +233,9 @@ class Reference:
 
     def same(self, other):
         """Will both say the same from here on?"""
-        skip = ("events", "script", "asked", "tolerated", "parser")
+        skip = ("events", "script", "asked", "tolerated", "parser", "quiet")
+        if self.state not in ("delimiter", "intermission"):
+            skip += ("tardy",)
         if self.state not in ("flag", "passive_flag", "after"):         # what only the flags need
             skip += ("kind", "exempt", "was", "first", "extra", "flag_bits", "late_blame", "lost_at")
         a, b = ({k: v for k, v in vars(r).items() if k not in skip} for r in (self, other))
@@ -265,8 +268,20 @@ class Reference:
         return wrong
 
     # ---- between frames
+    def beside(self):
+        """A start bit at the late end of the delimiter. CAN-9: our frame goes out a bit after it, or some bits later. CAN-3: error passive
+        the chip reads that frame wrong and counts an error."""
+        if self.mode == "active" and self.pending is None or self.mode == "passive" and not self.tardy:
+            return False
+        if not self.maybe("CAN-9" if self.mode == "active" else "CAN-3"):
+            return False
+        self.state, self.count, self.was_free, self.out, self.tardy = "unsure", 0, 0, None if self.tardy else 0, False
+        return True
+
     def _idle(self, rx, tx):
         self.quiet += 1
+        if tx and not rx and self.quiet == 1 and self.beside():
+            return
         if not tx:
             if self.pending is None:
                 self.tell("invented")
@@ -287,6 +302,8 @@ class Reference:
 
     def _intermission(self, rx, tx):
         self.count += 1
+        if not rx and (self.tardy or self.count == 3) and self.beside():
+            return
         if not rx and self.count < 3 and self.tardy and self.mode == "passive" and self.maybe("CAN-3"):
             self.tell("error", kind="form", name="delimiter", role=self.role, mode=self.mode, stuff=False, exempt=False, bit=8, eof=0, level=0)
             return self.error("form")
@@ -427,10 +444,13 @@ class Reference:
             self.tell("bit error in flag", bit=self.count, role=self.role)
             self.blame(8)
         if rx and not tx and self.count == 6:
-            self.count, self.longer = 5, self.longer + 1    # the flag goes on: one bit more in the chip
-            if self.longer > 1 and self.maybe("CAN-4"):
-                self.tell("error", kind="form", name="delimiter", role=self.role, mode=self.mode, stuff=False, exempt=False, bit=0, eof=0, level=1)
-                return self.error("form")
+            self.longer += 1                            # the flag goes on: one bit more in the chip
+            if self.maybe("CAN-4"):
+                if self.longer == 1 or self.maybe("CAN-4"):
+                    self.tell("error", kind="form", name="delimiter", role=self.role, mode=self.mode, stuff=False, exempt=False, bit=0, eof=0, level=1)
+                    return self.error("form")
+            else:
+                self.count = 5
         self.out = 0
         if self.count == 6:
             self.state, self.count, self.out = "after", 0, 1
@@ -440,12 +460,13 @@ class Reference:
     def _unsure(self, rx, tx):
         """CAN-6. Nobody knows what the chip makes of its own flag: it can have a hole, be longer, or come twice. From 11 free bits on all is
         clear again. Until then the one who calls gives us the counters of the chip."""
-        self.count = self.count + 1 if rx else 0
+        self.count, self.out = self.count + 1 if rx else 0, None
         if self.was_free >= 10 and not rx:
+            self.was_free = 0
             return self.begin(rx, not tx)
         self.was_free = self.count
         if self.count == 11:
-            self.state, self.count, self.out, self.quiet = "intermission", 2, None, 0
+            self.state, self.count, self.out, self.quiet, self.was_free = "intermission", 2, None, 0, 0
             self._intermission(rx, tx)
 
     def _passive_flag(self, rx, tx):
@@ -467,7 +488,7 @@ class Reference:
         ended = len(b) >= 6 and len(set(b[-6:])) == 1
         if len(b) == 6 and not ended and len(set(b[2:])) == 1:
             ended = self.maybe("passive flag")      # how many of the first two bits it misses depends on the rate
-        if len(b) == 7 and not ended and len(set(b[2:])) == 1 and self.again:
+        if self.again and not ended and len(b) >= 4 and len(set(b[-4:])) == 1:
             ended = self.maybe("CAN-7")
         if ended:
             self.tell("passive flag", others="silent" if all(b) else "dominant" if not any(b) else "mixed", size=min(len(b), 13), role=self.role)
@@ -480,11 +501,14 @@ class Reference:
             self.tell("flag over", extra=self.extra, role=self.role, was=self.was)
             self.state, self.count, self.longer = "delimiter", 1 + self.longer, 0
             if self.fast:
-                name = "long delimiter" if self.extra >= 8 else "CAN-3"
+                name = "long delimiter" if self.extra >= 8 and self.fast > 800_000 else "CAN-3"
                 if self.maybe(name):
                     self.count -= 2 if self.maybe(name) else 1
                     self.tardy = True
             return
+        if self.longer and self.maybe("CAN-4"):             # it has seen a recessive bit already, so this one is an error in its delimiter
+            self.tell("error", kind="form", name="delimiter", role=self.role, mode=self.mode, stuff=False, exempt=False, bit=self.longer, eof=0, level=0)
+            return self.error("form")
         self.extra += 1
         if self.extra == 1 and self.first:
             self.blame(8)

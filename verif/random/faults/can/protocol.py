@@ -313,3 +313,71 @@ async def passive_error_in_the_arbitration(dut, rate, place, next_bit):
         status = await chip.host(lambda link: can.Can(link, port).status())
         print(f"RESULT {rate} {place} {next_bit} {status.transmit_errors} {status.receive_errors} {status.errors}")
         assert (status.transmit_errors, status.errors) == (148, 1), status
+
+
+@cocotb.test()
+@cocotb.parametrize(extra=(0, 1, 2, 3, 5, 6, 7, 8, 9, 16), rate=(500_000, 666_667, 800_000, 1_000_000), third=(True, False))
+async def start_in_a_late_delimiter(dut, extra, rate, third):
+    """The chip has a frame to send, and sends an error flag that others make longer by `extra` bits. Right after the intermission, or in its
+    third bit, another node starts. The start bit of the chip may come together with that one, and not in the identifier of the other."""
+    async with Rig(dut, rate) as rig:
+        frame = list(device.encode(FRAME, "CRC")[0])[:-7]           # up to the acknowledge delimiter, and then the chip sends its flag
+        wrong = []
+        for late in range(-2, 10):                                  # tenths of a bit: where the other node is
+            await rig.counters(0, 0)
+            cocotb.start_soon(rig.play(frame + [1] * 6 + [0] * extra))
+            begin = get_sim_time("ns")
+            await delay(3 * rig.bit)
+            await rig.host("start", 0x7F0, b"")                     # the bus is busy, so it waits
+            await delay(begin - get_sim_time("ns") + (len(frame) + 6 + extra + (10 if third else 11) + late / 10) * rig.bit)
+            cocotb.start_soon(rig.play([0, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1]))
+            drives = ""
+            for _ in range(12):
+                await delay(.95 * rig.bit)
+                drives += str(tx(rig))
+                await delay(.05 * rig.bit)
+            if "0" in drives[1:5] and "00000" not in drives:        # an overload flag is another fault: the late delimiter itself
+                wrong.append((late / 10, drives))
+            await rig.host("cancel")
+            await delay(300 * rig.bit)
+        assert not wrong, wrong
+
+
+@cocotb.test()
+@cocotb.parametrize(extra=(0, 1, 2, 5, 6, 8), rate=(500_000, 800_000, 1_000_000), before=((0, 0), (130, 0), (0, 127)))
+async def frame_after_a_late_delimiter(dut, extra, rate, before):
+    """The chip has nothing to send. After an error flag that others make longer by `extra` bits, a good frame starts right after the
+    intermission, or up to 0.9 bits later. The chip receives it and counts nothing. before: TEC and REC."""
+    async with Rig(dut, rate) as rig:
+        frame = list(device.encode(FRAME, "CRC")[0])[:-7]           # up to the acknowledge delimiter, and then the chip sends its flag
+        wrong, counted = [], 0
+        for late in range(0, 20):                                   # twentieths of a bit
+            await rig.counters(*before)
+            await rig.play(device.encode(FRAME)[0] + [1] * 30)      # a good frame, after which the program looks at the counters
+            cocotb.start_soon(rig.play(frame + [1] * 6 + [0] * extra))
+            await delay((len(frame) + 6 + extra + 11 + late / 20) * rig.bit)
+            await rig.play(device.encode(Frame(0x2AA, bytes([late])))[0])
+            await delay(30 * rig.bit)
+            status = await rig.host("status")
+            got = 0
+            while await rig.host("receive") is not None:
+                got += 1
+            if status.errors != counted + 1 or got != 2:
+                wrong.append((late / 20, status.errors - counted, got))
+            counted = status.errors
+        assert not wrong, wrong
+
+
+@cocotb.test()
+@cocotb.parametrize(late=(0, 1, 2), size=(1, 3, 6), rate=(500_000, 800_000, 1_000_000))
+async def dominant_after_a_passive_flag(dut, late, size, rate):
+    """Error passive the chip sees a stuff error with a recessive level, then the 6 recessive bits of its flag, and then others hold the bus.
+    Right after the flag that counts 8, and it is no new error: 12.2, rule 2, and 3.2.3. late: tenths of a bit."""
+    async with Rig(dut, rate) as rig:
+        await rig.counters(130, 0)
+        await rig.play(device.encode(FRAME)[0] + [1] * 30)          # a good frame, after which the program looks at the counters
+        await rig.play([0, 1, 0, 1, 1, 0, 1] + [0, 1, 1, 1, 1, 1, 1] + [1] * 6)
+        await delay(late / 10 * rig.bit)
+        await rig.play([0] * size + [1] * 40)
+        status = await rig.host("status")
+        assert (status.receive_errors, status.errors) == (9, 1), status
