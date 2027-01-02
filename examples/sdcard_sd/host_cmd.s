@@ -30,7 +30,7 @@ start:  ld    r0, [NEW_MID]
         st    r0, LU.TXC   ; now CLK may run
         ldi   r0, 0
         st    r0, [JOB]
-main:   waite MAIL0
+main:   waite MAIL0        ;! old MAIL0: start clears JOB, so early wake loops back to main
         ld    r0, [JOB]
         cmpi  r0, 1
         bz    command

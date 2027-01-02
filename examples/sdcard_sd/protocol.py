@@ -845,3 +845,40 @@ async def test_rules(dut):
                 ck.drive(0)
             found = {v.rule for v in chip.report.violations}
             assert rule in found and found <= {rule, "POWER-UP"}, (rule, found)
+
+
+@cocotb.test()
+async def test_card_dat_restart_old_mail0(dut):
+    """Old MAIL0 on card_dat.s across RUN restart must not drop it into receive mode and hang later reads."""
+    from quartet import isa
+    board, sources = card_board()
+    async with Chip(dut, WIRES) as chip:
+        host = Host(chip)
+        await chip.load(board, sources)
+        found = serving(chip)
+        _, rca, _ = await host.identify()
+        host.ns = 500
+        assert await host.command(7, rca) == 0x700
+        status, token, busy = await host.write(512 * 3, payload(3))
+        assert (status, token) == (0x900, "0101") and busy
+
+        # Stop card_dat (thread 2), send CMD24 so card_cmd raises FAR0 (thread 2 MAIL0), then restart both card threads.
+        await chip.stop(2)
+        assert await host.command(24, 512 * 4) == 0x900
+        flags = await chip.read(0, isa.sys_address("FLAGS"))
+        assert flags & (1 << 4), f"expected thread 2 MAIL0 set, FLAGS={flags:04x}"
+        await chip.stop(0)
+        await chip.start(0)
+        await chip.start(2)
+        await delay(50_000)
+
+        # Card restarted in idle state: bring it to transfer state without CMD0, then read block 3.
+        assert await host.command(8, 0x1AA) == 0x1AA
+        assert await host.command(55) == 0x120
+        assert await host.command(41, 0x40FF8000, "R3") >> 31
+        await host.command(2, 0, "R2")
+        rca = await host.command(3) & 0xFFFF0000
+        assert await host.command(7, rca) == 0x700
+        status, data = await host.read(17, 512 * 3, 512)
+        assert status == 0x900 and data == payload(3)
+        chip.report.clean()

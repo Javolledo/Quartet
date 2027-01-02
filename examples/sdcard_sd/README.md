@@ -25,7 +25,7 @@ answer = host.transfer(frame(13, host.card.rca << 16), 48)      # any six bytes
 | | Resources | Limits at 60 MHz |
 |---|---|---|
 | Host | 2 threads, 1 line unit, 10 LUTs, 72 + 188 program words, 2 pages of data | Commands: 154 kHz to 15 MHz (`div` 4 to 390). Blocks: 7.5 MHz (`div=8`), or 155 kHz to 1.88 MHz (`div` a multiple of 4 from 32 on) |
-| Card | 2 threads (0 and 2), 2 line units, 12 + 12 LUTs, 253 + 128 program words, the data memory of a cluster | CLK up to 3 MHz, 35 to 65 % low. It may stand still |
+| Card | 2 threads (0 and 2), 2 line units, 12 + 12 LUTs, 253 + 129 program words, the data memory of a cluster | CLK up to 3 MHz, 35 to 65 % low. It may stand still |
 
 Tested with ±100 ppm, answers after 2 to 64 clocks, outputs of the card 0 to 14 ns (50 in the identification), and the other threads busy. As a card also with 2 ns of jitter.
 

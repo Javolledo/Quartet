@@ -26,6 +26,7 @@
 start:  ldi   r0, 0
         st    r0, [JOB]
         st    r0, [BUSY]
+        teste MAIL0                 ; drop any old CMD24/read wake-up from before a stop
 next:   ldi   r0, CTRL_OFF
         st    r0, LU.CTRL
         waite MAIL0

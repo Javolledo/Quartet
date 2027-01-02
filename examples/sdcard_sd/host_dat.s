@@ -18,7 +18,7 @@ start:  li    r4, FREE
         st    r4, SYS.PORTZ
         ldi   r0, 0
         st    r0, PAIR.0
-main:   waite MAIL0
+main:   waite MAIL0        ;! old MAIL0: start clears PAIR.0, so early wake jumps back to start
         ldi   osr, 0       ; the start bits
         st    osr, PAIR.7
         li    r4, FREE
