@@ -484,8 +484,10 @@ SPI mode 0, most significant bit first, words of 16 bits: `ui_in[0]` select (act
   request that still waits, and sets `HERR[0]` if it was a write. A request served in the clock in which the command ends is not cancelled. **So the host can always stop a thread**, even if the threads leave no free clock.
 - If the data of a read does not arrive in time, the last word that was read goes out again and `HERR[0]` is set.
 - An address of a cluster that does not exist answers at once: it reads 0 and ignores writes.
-- Mode 0, with one difference: the data out changes after the **rising** edge of the clock, at most four clocks of the chip later. So it is stable at the next rising
-  edge, where the controller samples it.
+- Mode 0, with one difference: the data out changes after the **rising** edge of the clock, and the controller samples it at the next one. It changes two to three clocks
+  of the chip later, plus the delay of the chip and of the pads. At 60 MHz that is up to about 75 ns at the pins of the package
+  ([computed](layout.md#outside-the-tile), not measured), so at 10 MHz 25 ns are left for the board and the set-up of the controller.
+- The chip always drives the data out. It is 0 while the select is high, and never released: no other device can share that wire.
 - The clock must be low and high at least 3 clocks of the chip each: 10 MHz with a chip at 60 MHz. The select must be high at least 3 clocks between two
   transfers, and it must not change in the 3 clocks before the first rising edge of the clock nor in the 3 after the last one.
 - Raising the select in the middle of a word drops that word. A request that was complete goes on. In a read, the first clock edge of a word already asks for the next
@@ -494,8 +496,14 @@ SPI mode 0, most significant bit first, words of 16 bits: `ui_in[0]` select (act
 ## 13. Reset
 
 `rst_n` acts at once and is released in step with the clock. It has to be low for at least four clocks, because the flip-flops of the inputs have no reset
-and need two clocks to take the level of the pins. All registers, flags and configuration are 0 after it, except `pc`, and the content of the memories is unknown.
+and need two clocks to take the level of the pins. All registers, flags and configuration are 0 after it, except `pc`.
 No thread and no pin moves until the host writes something.
+
+**A reset keeps nothing of the program and data memories**, planned or not. They have no reset, and the one of the flip-flops can move an address or an enable
+in the middle of an access, so any word can change. The host loads again all that is read or executed.
+
+**The pins are only released after a reset.** Before the first one since the chip has power, a `uio` pin can drive any level. In Tiny Tapeout a project gets its power when it is
+selected: the reset has to be low from before that until the clock runs. Nothing outside may drive a pin of the chip, or act on one, until the host has read the ID.
 
 ## 14. Assembly language
 
