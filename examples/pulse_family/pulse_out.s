@@ -18,7 +18,8 @@
 .equ TAIL, 40
 .equ LEAD, 400          ; clocks from the order to the first edge. Two threads with one order start together
 
-wait:   waite MAIL0             ; the order: from the host, or from the partner thread
+        teste MAIL1             ; drop any old stop request from before a stop
+wait:   waite MAIL0             ;! old MAIL0: host or partner order given before start must run (pulse_family.py:47)
         li r0, LEAD
         sync r0
         ld r5, [REPEAT]

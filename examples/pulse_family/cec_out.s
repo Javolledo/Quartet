@@ -24,7 +24,7 @@
 .equ WATCH, 2           ; from 2.1 ms to 2.4 ms
 
 ; r0 UNIT, r1 address of the next byte, r2 bits left, r3 bytes left, r4 bytes acknowledged, r6 the byte
-wait:   waite MAIL0
+wait:   waite MAIL0             ;! old MAIL0: host order given before start must run (pulse_family.py:47)
         ld r0, [UNIT]
         ldi r1, BYTES
         own r1, r1

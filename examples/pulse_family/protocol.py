@@ -840,3 +840,22 @@ async def cec_arbitration(dut, other):
         first = samples.CEC_HEARD[0]
         assert await bench.run(lambda cec: cec.read()) == [(0, 4, first[1:])]
         await bench.end()
+
+
+@cocotb.test()
+async def pulse_out_restart_old_mail1(dut):
+    """An old MAIL1 from stop() left across RUN restart must not cut the next repeating message short after one repeat."""
+    from quartet import isa
+    async with chip_for(dut) as chip:
+        bench = Bench(chip, "uio0", idle=0)
+        port = lib.add_sender(bench.board, "uio0", [(1, 10), (0, 10)], [(1, 20), (0, 10)], idle=0)
+        await bench.load(lambda link: lib.Sender(link, port))
+        await chip.stop(0)
+        await chip.write(0, isa.sys_address("MAIL"), 2)             # MAIL1 as Sender.stop() writes it
+        assert await chip.read(0, isa.sys_address("FLAGS")) & 2
+        await chip.start(0)
+        bench.edges["uio0"].clear()
+        await bench.run(lambda sender: (sender.prepare("10", repeat=3, gap=20), sender.start(), sender.wait()))
+        rises = [t for t, level in bench.edges["uio0"] if level]
+        assert len(rises) == 6, f"expected 3 repeats (6 pulses), got {len(rises)} pulses"
+        await bench.end()

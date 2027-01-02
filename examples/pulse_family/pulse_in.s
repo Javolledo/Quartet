@@ -160,7 +160,7 @@ words:  ldi r6, 0
         teste LU.EV0
         li r6, UNIT
         st r6, LU.CTRL
-word:   waite LU.RXF|LU.EV0, get
+word:   waite LU.RXF|LU.EV0, get        ;! old LU.RXF LU.EV0: only reached via words: which clears both (false path from give ret)
         mov r6, r7
         ldi r7, 0
         tsti r6, 2              ; RXF
