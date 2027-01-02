@@ -8,6 +8,7 @@ from pathlib import Path
 
 import cocotb
 from cocotb.triggers import Event, First
+from cocotb.utils import get_sim_time
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "examples/can"))
@@ -199,6 +200,69 @@ async def silent_in_bus_off(dut, rate):
             low += 1 - tx(rig)
         status = await rig.host("status")
         assert status[:2] == ("bus-off", 258) and not low, (low / 10, status)
+
+
+@cocotb.test()
+@cocotb.parametrize(rate=(500_000, 666_667, 800_000))
+async def passive_flag_of_five(dut, rate):
+    """An error passive receiver finds a wrong CRC, and the others hold the bus for a bit more than its flag, which counts 8. Bit 2 of its
+    delimiter is dominant, which is the next error. In the flag for that one the bus has 2 dominant bits, 5 recessive ones, and 6 dominant
+    ones. The flag ends with 6 equal bits (3.2.3.1), so the last 6 are its end and no bit after it is dominant: 1 + 8 + 1, and two errors."""
+    async with Rig(dut, rate) as rig:
+        await rig.counters(130, 0)
+        await rig.play(device.encode(FRAME)[0] + [1] * 30)           # a good frame, after which the program looks at the counters
+        frame = list(device.encode(FRAME, "CRC")[0])[:-7]           # up to the acknowledge delimiter
+        await rig.play(frame + [0] * 7 + [1, 0] + [0] * 2 + [1] * 5 + [0] * 6 + [1] * 30)
+        status = await rig.host("status")
+        assert (status.receive_errors, status.errors) == (10, 2), status
+
+
+@cocotb.test()
+@cocotb.parametrize(size=(1, 2), place=(12, 13))
+async def flag_of_six_bits(dut, size, place):
+    """The chip sends, and does not see its dominant RTR bit (12) or IDE bit (13), and with `size` 2 also not the bit after it. Its error
+    flag begins with the next bit and has 6 dominant bits: 3.2.3.1. Which of the two bits is wrong depends on the rate and on the turn of
+    the thread, so the phase goes with the bit."""
+    rate, turn = 800_000, {12: 3, 13: 0}[place]
+    chip, board, bit = Chip(dut, {"ui3": 0, "uio5": 1}), Board(), 1e9 / rate
+    port = can.add(board, rate=rate, pins=("ui3", "uio5"))
+    chip.pull("uio5", rise_ns=20)
+    async with chip:
+        await delay(turn * chip.period / 1000)
+        out, back, change, hidden = chip.wire("uio5"), chip.wire("ui3", 0), Event(), False
+
+        async def echo():
+            while True:
+                back.drive(1 if hidden else out.read())
+                await First(out.change(), change.wait())
+                change.clear()
+        cocotb.start_soon(echo())
+        await chip.load(board, {0: assemble_file(can.HERE / "can.s")})
+        await delay(40 * bit)
+        fall = cocotb.start_soon(out.falling())
+        await chip.host(lambda link: can.Can(link, port).start(0x555, b""))      # no stuff bit before RTR
+        await fall
+        start = get_sim_time("ns")
+        log = []
+
+        async def edges():
+            while True:
+                await out.change()
+                log.append((get_sim_time("ns"), out.read()))
+        cocotb.start_soon(edges())
+        await delay((place - .05) * bit)
+        hidden = True
+        change.set()
+        await delay(size * bit)
+        hidden = False
+        change.set()
+        await delay(14 * bit)
+        # Levels of the bits 13 to 24, which are the flag and what follows. Edges in bits from the start of frame
+        line = [(round((at - start) / bit, 2), level) for at, level in log if at > start + (place + .5) * bit]
+        ends = [at for at, level in line if level]
+        flag = round(ends[0] - place - 1, 1)
+        print(f"RESULT {flag} rate {rate}, place {place}, {size} bits not seen: {line}")
+        assert abs(flag - 6) < .2, flag
 
 
 async def falling(wire):

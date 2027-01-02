@@ -301,7 +301,7 @@ class Monitor:
     def fail(self, text):
         for ref in self.refs[:6]:                               # what was not told yet
             self.rig.s.note(f"now {ref.state} {ref.role} {ref.tec} {ref.rec} {ref.tolerated} " + " / ".join(
-                f"{e.when[0]:.0f} {e.kind} " + " ".join(f"{k}={v}" for k, v in e.info.items() if k != "message") for e in ref.events[-4:]))
+                f"{e.when[0]:.0f} {e.kind} " + " ".join(f"{k}={v}" for k, v in e.info.items() if k != "message") for e in ref.events[-int(os.getenv("EVENTS", "4")):]))
         if not self.rig.chip.hardware:
             words = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS, can.GROUPS)]
             self.rig.s.note(f"the chip has TEC, REC, errors, groups {words}")
@@ -399,7 +399,8 @@ class Rig:
         await self.chip.__aexit__(*error)
 
     def reference(self, tec=0, rec=0):
-        return Reference(KNOWN, tec, rec, allowed=OPEN, fast=self.c["rate"] > 800_000)
+        rate, above = self.c["rate"], {"CAN-6": 500_000, "CAN-7": 600_000}
+        return Reference(KNOWN, tec, rec, allowed=[name for name in OPEN if rate > above.get(name, 0)], fast=rate > 800_000)
 
     @property
     def ref(self):
