@@ -450,7 +450,7 @@ and PACK to 0 and KEYCLEARB to 1); the routes to the pads, which the timing repo
 Written on 2 January 2027, before it. The same RTL, the same tests and the same seeds as runs 3, 4 and 5, all in one run and after one load,
 with the bitstream of Vivado that [`60MHZ.md`](60MHZ.md) describes: `quartet-acorn-vivado-d20-base.bit`, SHA-256
 `1ea74a464bb140de956c2439738b19a2d9aa977fe1dfd095dd87a468c575d76f`. It was built from commit 1f790a8. Everything that goes into it (`src/`, the
-`.sv` and `.xdc` files of this folder and `vivado.tcl`) is the same in the commit of the run. A second reader has read the proof of its guard, and [its three conditions](60MHZ.md#the-second-reader) are rules here:
+`.sv` and `.xdc` files of this folder and `vivado.tcl`) is the same in the commit of the run. (After the run `vivado.tcl` got one more check, of the balls.) A second reader has read the proof of its guard, and [its three conditions](60MHZ.md#the-second-reader) are rules here:
 this file and no other, the balls looked at, and no load nor Reset while the chip has the flash.
 
 **Pass:** T0 to T8b and T9 to T12, 14 of 14, each with the conditions above and its negative control noticed, the end as planned, and the 32 MiB
@@ -587,7 +587,7 @@ All of it with the scripts and the RTL of this commit, at 30 and at 60 MHz:
 - [`../arty/pi/test_ocd.py`](../arty/pi/test_ocd.py): an OpenOCD of somebody else on our port gets one harmless question and lives, with the class of the Acorn too.
 - [`../arty/sim/test_usb.py`](../arty/sim/test_usb.py): the table of `CAP` above.
 - The self-test on the model and with MicroPython (24,798 calls), and its stages `host` and `efpga` on the RTL.
-- `proof/guard.py`: the eight rules, and the spoiled copies rejected.
+- `proof/guard.py`: the eight rules of then, and the spoiled copies rejected.
 
 **Not checked before the run** (the result is above): the chip at 60 MHz on any board; the time that OpenOCD needs between the scans of one line, and with it whether `CAP` can be measured;
 the way back of the flash at 30 MHz.

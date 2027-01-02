@@ -1,6 +1,6 @@
 // Every first byte through flash_guard.sv, against a flash that counts real edges at the pads: plain, with a clock
 // that stops, with CS up in the middle, with a glitch of one clock on each input at each moment, and with a reset at each
-// moment. See guard.py. HALF_NS is half a clock of the chip: 16.667 at 30 MHz, 8.333 at 60.
+// moment. EOS, the end of the start of the FPGA, comes after the program has asked for the flash, and until then the pads are off. See guard.py. HALF_NS is half a clock of the chip: 16.667 at 30 MHz, 8.333 at 60.
 `timescale 1ns/1ps
 `ifndef HALF_NS
 `define HALF_NS 16.667
@@ -12,6 +12,7 @@ module guard_tb;
    localparam int LENGTH = 72;                     // clocks of one order with 3 bytes behind it, and some more
 
    logic clk = 1'b0, rst_n = 1'b0, on = 1'b0, cs_n_in = 1'b1, sck_in = 1'b0, mosi_in = 1'b0;
+   logic eos = 1'b0;
    logic cs_n, sck, mosi, released, ready, closed;
    int   lost = 3, gone = 0;                       // clocks that STARTUPE2 swallows
    int   edges = 0, orders = 0, errors = 0, passed = 0, refused = 0, runs = 0, most = 0;
@@ -23,7 +24,7 @@ module guard_tb;
    assign #10 pad_cs_n = released || cs_n;
 
    flash_guard dut (
-      .clk(clk), .rst_n(rst_n), .on_i(on), .eos_i(1'b1), .cs_n_i(cs_n_in), .sck_i(sck_in), .mosi_i(mosi_in),
+      .clk(clk), .rst_n(rst_n), .on_i(on), .eos_i(eos), .cs_n_i(cs_n_in), .sck_i(sck_in), .mosi_i(mosi_in),
       .cs_n_o(cs_n), .sck_o(sck), .mosi_o(mosi), .released_o(released), .ready_o(ready), .closed_o(closed)
    );
 
@@ -48,7 +49,7 @@ module guard_tb;
    end
 
    task automatic load();                          // a new load of the FPGA
-      on = 1'b0; rst_n = 1'b0; cs_n_in = 1'b1; sck_in = 1'b0; mosi_in = 1'b0;
+      on = 1'b0; eos = 1'b0; rst_n = 1'b0; cs_n_in = 1'b1; sck_in = 1'b0; mosi_in = 1'b0;
 `ifndef NETLIST
 `ifndef NEVER_CLOSED
       `CLOSED = 1'b0;                              // in a netlist built.py says where that flip-flop is
@@ -57,6 +58,11 @@ module guard_tb;
       gone = 0; orders = 0; edges = 0; seen = '0;
       repeat (2) @(negedge clk);
       rst_n = 1'b1; on = 1'b1;
+      repeat (4) begin
+         @(negedge clk);
+         expect_that(released && cs_n && !sck, "the pads are driven before EOS", 8'h00);
+      end
+      eos = 1'b1;
 `ifdef BUILT
       repeat (60) @(negedge clk);                  // ready is not in that netlist
 `else
