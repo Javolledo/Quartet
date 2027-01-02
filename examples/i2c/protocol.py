@@ -481,6 +481,22 @@ class Rival(device.I2cController):
         await self._hold_start()
 
 
+@cocotb.test()
+async def slower_controller(dut):
+    """The other controller ends the high time first. The first data bit decides who goes on."""
+    async with Chip(dut, ROUTES) as chip:
+        bench = Bench(chip, 200_000, rise_ns=0, free_us=8)
+        sensor = bench.sensor()
+        await bench.load()
+        rival = Rival(chip, "fast")
+        other = chip.spawn(rival.transfer(SENSOR, [9, 0]))
+        await bench.transfer(SENSOR, [9, 0xFF])
+        assert not (await other).arbitration_lost
+        assert bench.i2c.lost == 1 and sensor.registers[9] == 0xFF
+        assert heads(bench.checker) == [[(SENSOR << 1, bytes([9, value]), "AAA")] for value in (0, 0xFF)]
+        chip.report.clean()
+
+
 # (our transfer, theirs): the first difference decides, and theirs has the 0 there.
 def arbitration_cases():
     cases = {}

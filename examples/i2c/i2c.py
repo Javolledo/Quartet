@@ -125,6 +125,10 @@ def _controller_data(speed, hz, ppm, stretch_us, free_us, busy_us, retries):
     if high <= HIGH_BY_INSTRUCTIONS:
         release += detect - 4       # one deadline, four clocks early for the branch: C is not used
     first = min(release, max(limit // 2, FIRST_WAIT))
+    # Until D the thread sleeps even if another controller has pulled SCL low. Put the extra clocks of a slow
+    # bit in C, where it waits for the fall. With one deadline it watches SCL as soon as it has read the bit.
+    if high > HIGH_BY_INSTRUCTIONS:
+        first = min(first, high)
     stretch = max(limit - first - STRETCH_OVERHEAD, 4)
     chunks = max(-(-stretch // 32000), 1)
     busy = round(busy_us * hz / 1e6) // 65536 + 1
