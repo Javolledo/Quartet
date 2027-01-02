@@ -69,7 +69,7 @@ def plus(x, clocks):
 
 # ---------------------------------------------------------------------------
 # Values of registers: ("i", low, high, why) a number, ("t", low, high, why) a time stamp, TIME - low..high,
-# ("c", address, address, NOTHING) an address of this program, ("f", flags, flags, NOTHING) what `get` found. Two states with
+# ("c", address, address, NOTHING) an address of this program, ("f", flags, flags, NOTHING) what `get` found, or one of the numbers of a note with `or`. Two states with
 # different addresses or flags are never joined. `why` says which unknown things made the limits.
 # ---------------------------------------------------------------------------
 def number(low, high=None, why=NOTHING):
@@ -296,7 +296,7 @@ class State:
             yet: below 0 while there can be none (`every`)
     marks   for each label that matters: clocks since then, at most
     turns   for each jump with a limit: times that it was taken in a row
-    kept    for each word with a note `kept`: the address of this program that was stored there last, or None
+    kept    for each word with a note `kept`: the address of this program, or the one number, that was stored there last. Or None
     tie     (register, n): this time stamp is as old as the deadline plus n, because `at` took it. Or None
     """
     __slots__ = ("pc", "r", "z", "n", "about", "low", "high", "rem", "why", "pending", "looks", "marks", "turns",
@@ -739,7 +739,8 @@ class Analysis:
             other.parent, other.input = new.parent, new.input
             news.append(other)
         for one, (low, high) in zip(news, ranges):
-            one.set(register, (kind, low, high, NOTHING))
+            alone = kind == "i" and len(ranges) > 1 and low == high             # as what `get` found: never joined with others
+            one.set(register, ("f" if alone else kind, low, high, NOTHING))
         return news
 
     def outside(self, new, kind, low, high, why, pick, hold=0):
@@ -816,9 +817,9 @@ class Analysis:
                 new.set(register, anything(*(old[3] if op == 6 else [("in", pc)])))
         elif op == 0xB:
             at = new.kept[self.slots.index(self.notes.kept[pc])] if pc in self.notes.kept else None
-            new.set(d, self.load(new, word, pick) if at is None else ("c", at, at, NOTHING))
+            new.set(d, self.load(new, word, pick) if at is None else at)
         elif op == 0xC and s == isa.BASE_PAGE and imm & 0x3F in self.slots:
-            at = r[d][1] if r[d][0] == "c" else None
+            at = (*r[d][:3], NOTHING) if r[d][0] == "c" or r[d][0] == "i" and r[d][1] == r[d][2] else None
             new.kept = tuple(at if index == imm & 0x3F else old for index, old in zip(self.slots, new.kept))
         elif op == 0xD:
             a = plain(r[d])

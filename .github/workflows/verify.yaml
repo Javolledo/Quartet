@@ -68,6 +68,10 @@ jobs:
           sudo apt-get update && sudo apt-get install -y micropython
       - name: Tests of sw/
         run: cd sw && ../.venv/bin/python -B -m pytest -q tests
+      - name: Every deadline of the examples is proved, or late on purpose
+        run: .venv/bin/python -B verif/timing/examples.py --jobs 4
+      - name: The drivers write only what those proofs assume
+        run: .venv/bin/python -B verif/timing/ranges.py
       - name: The server of the demo board, and the errors planted in the link
         run: .venv/bin/python -B sw/demo_board/tests/usb_link.py --seed 1
 

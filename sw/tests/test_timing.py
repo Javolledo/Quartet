@@ -160,6 +160,21 @@ def test_kept_return_address():
     assert run(KEPT % "ldi r1, 7\nst r1, [3]\n", D=90).broken                  # no address any more
 
 
+def test_kept_number():
+    # the count of the loop comes back from the page as it was, if it was one number: 5 turns, and sync, st, ldi, ld before
+    text = "%s\nsync r0\nst r1, [3]\nldi r1, 0\nld r1, [3] ;@ r1 = kept\nw: djnz r1, w\nhi uo4, t\nend: jmp end"
+    assert only(text % "li r0, 36\nldi r1, 5", "action").slack == 0
+    assert only(text % "li r0, 35\nldi r1, 5", "action").status == LATE
+    assert only(text % "li r0, 900\nld r1, [0] ;@ r1 = 2..5", "action").status != PROVED             # not one number: any
+
+
+def test_a_number_or_a_range():
+    # the range behind a number counts to its end
+    text = ("li r0, %d\nld r1, [0] ;@ r1 = 1 or 2..5\nsync r0\nw: djnz r1, w\nhi uo4, t\nend: jmp end")
+    assert only(text % 24, "action").slack == 0
+    assert only(text % 23, "action").status == LATE
+
+
 def test_one_range_or_another():
     text = "ld r6, [0] ;@ r6 = %s\nor r6, r6\nbz end\nsync r6\nhi uo4, t\nend: jmp end"
     assert only(text % "0 or 40..60", "action").slack == 36
