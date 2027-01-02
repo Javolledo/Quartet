@@ -21,7 +21,7 @@ coverage of `verif/random/usb`.
 | U-06 | 7.1.10, 8.2 | SYNC is KJKJKJKK. Our packets have all eight bits. A receiver may see some of the first bits damaged by hubs | SYNC whole; first bit of SYNC short or long | whole SYNC only. Damaged first bits: **no test** | |
 | U-07 | 7.1.11 | Our data rate is 1.5 Mbit/s ±1.5 % | clock of the chip -100, 0, +100 ppm | limits (checker RATE) | |
 | U-08 | 7.1.11, 7.1.15.1 | We receive with the rate of the other end (±0.25 % of the host, ±1.5 % before the hub) | rate slow, nominal, fast | limits: host ±500 ppm with the chip ∓100 ppm and ±1.49 %. ±1.5 % at the host side: **no test**, README gives the sum for the clock of the chip | |
-| U-09 | 7.1.15.1, table 7-5 | We receive with jitter: 141 ns from one edge to the next, 184 ns for pairs | jitter none, half, full; each edge early and late in turn | **no test**. All tests have 0.3 ns or less. README: silent | |
+| U-09 | 7.1.15.1, tables 7-5, 7-9 | We receive with jitter: 75 ns from one edge to the next, 45 ns for pairs, besides the 1.5 % of our own clock (together 141 and 184 ns) | jitter none, half, full; each edge early and late in turn | **no test**. All tests have 0.3 ns or less. README: silent | |
 | U-10 | 7.1.13.1.1 | Our own jitter is at most 25 ns to the next edge and 10 ns for pairs | each packet sent is measured | checker TXJ | |
 | U-11 | 7.1.13.2.1 | Our EOP has SE0 for 1.25 to 1.5 us, then J for one bit, then we let go | each packet sent is measured | checker EOP, EOPT | |
 | U-12 | 7.1.13.2.1, 8.3 | We accept an EOP with SE0 from 670 ns to 1.5 us | EOP 670 to 800 ns, 800 to 1200, 1200 to 1400, 1400 to 1500 | 1333 ns only. 670 to 1250 and 1500 ns: **no test** | |
