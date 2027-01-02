@@ -12,7 +12,7 @@ from planted import raises, sessions
 
 # Faults that were found and wait for their correction: the sessions count them and go on. KNOWN= (empty) makes them fail.
 # early_answer: command() takes what comes before its byte has gone out for the answer to it
-KNOWN = set(os.getenv("KNOWN", "early_answer").split())
+KNOWN = set(os.getenv("KNOWN", "").split())
 known = Counter()
 EDGES = list(range(1, 12))
 FRAMES = sessions.Group("ps2.host.frame", {
@@ -241,9 +241,12 @@ class HostRole:
             return await self.forget("early_answer")
         assert bad != good, f"command() {'raises' if bad else 'does not raise'}, and the answers were {text}"
         assert right, f"the keyboard has {keyboard.received[count:]}, and it should be {sent}"
-        # command() keeps the answers for itself
+        # command() keeps the answers for itself, except a retried reply after its last try has given up (H5)
         await self.drain()
-        skip = [i for i, event in enumerate(keyboard.events) if i >= mark and event[2:] == ("reply",) or event == LOST]
+        skip = [i for i, event in enumerate(keyboard.events) if i >= mark and (event[2:] == ("reply",) or event == LOST)]
+        if bad and plans[-1].replies and plans[-1].replies[0].stall:
+            last_lost = max((i for i in skip if keyboard.events[i] == LOST), default=-1)
+            skip = [i for i in skip if not (i > last_lost and keyboard.events[i][2:] == ("reply",))]
         for i in skip:
             keyboard.events[i] = (*keyboard.events[i][:2], "used")
         try:

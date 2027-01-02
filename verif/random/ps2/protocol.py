@@ -79,7 +79,7 @@ async def smallest(dut, role, body, **options):
         await body(chip, chip.wire("uio0", 0), chip.wire("uio1", 0))
 
 
-@cocotb.test(skip=not os.getenv("FOUND"))
+@cocotb.test()
 async def early_answer(dut):
     """The first answer of the keyboard to ED stops half way. The driver sends ED again, and takes the first answer, which now comes whole,
     for the one to the second ED. Then the second one counts for the value, and the third one is given as the code of a key."""

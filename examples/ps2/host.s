@@ -11,6 +11,7 @@
 .equ INHIBIT, 8         ; CLK low before a command, and to stop a broken frame
 .equ SETUP, 9           ; DATA low before CLK is released
 .equ ANSWER, 10         ; longest wait for the first clock of a command, in PHASEs
+.equ SENT_RX, 11        ; thread: RX_HEAD at the moment the command finished
 .equ RING, 64
 .equ SIZE, 64
 .equ ACKED, 1
@@ -104,6 +105,7 @@ lost:   ldi r2, NO_CLOCK
 report: hi DATA
         hi CLK
         st r2, [RESULT]
+        st r3, [SENT_RX]
         st r4, [SENT]
         jmp idle
 
