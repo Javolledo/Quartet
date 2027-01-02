@@ -136,3 +136,16 @@ async def stuffing_before_the_last_bit(dut, ppm):
         event = await usb.dev.receive(r.pair, r.chip.report, timeout=18 * usb.BIT, dribble=False)
         r.listening = False
         assert event is None, event.raw.hex()
+
+
+@cocotb.test()
+async def short_end_after_k(dut):
+    """Table 7-10. Move a 670 ns end across a sample of the slowest clock."""
+    bits = usb.data_bits(usb.DATA0, usb.setup_bytes(0x80, 6, 0x0100, 0, 8))
+    assert usb.stuffed(bits)[0].count(0) % 2 == 0       # SYNC ends in K
+    async with rig(dut, chip_ppm=-14900) as r:
+        await reset(r)
+        for i in range(80):
+            await answer(r, usb.token_bits(usb.SETUP, 0, 0), 18 + i / 80)
+            raw, _ = await answer(r, bits, 3, width=670, more=i / 80)
+            assert raw == bytes([usb.ACK]), i

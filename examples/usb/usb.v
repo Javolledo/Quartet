@@ -20,7 +20,9 @@ module fabric (
    assign restart = pin_q[1] ^ pin[1];
    assign rx_bit = crc_bit;
    assign rx_valid = rx_mid & ~drop & ~tx_act;
-   assign rx_cut = rx_mid & seventh & (pin[0] | pin[1]);
+   // After K, D+ falls first and D- rises last. Keep the low level one clock longer.
+   wire se0 = ~pin[0] & ~pin_q[1];
+   assign rx_cut = rx_mid & seventh & ~se0;
    assign ev = {rx_cut, low};
    assign tx_stall = stuff;
    assign crc_bit = tx_act ? tx_bit : one;
@@ -38,6 +40,6 @@ module fabric (
          drive <= tx_act & (drive | tx_end);
          if (rx_mid) last <= pin_q[1];
          body <= ~rx_hunt & (body | rx_mid & rx_last);         // after the PID, which is not in the CRC
-         low <= rx_mid & ~pin[0] & ~pin[1] & ~tx_act;        // the other side ends a packet, or resets the bus
+         low <= rx_mid & se0 & ~tx_act;
       end
 endmodule

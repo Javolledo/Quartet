@@ -297,8 +297,6 @@ class Rig:
         gap = min(rng.choice((0, 50, 100, 209, rng.uniform(1, 209))), widest(c)) if c["edges"] else 0
         if "more" in how:
             how["more"] = min(how["more"], .95 - gap / 2 / BIT)     # the end begins with an edge too
-            if clock_error(c) < -5000:
-                width = max(width, 680)                             # USB-4: an end of 670 ns can fall between two samples
         if pause is None:
             pause = rng.choice((2, 2, 3, rng.uniform(2, 7), 7.4, rng.uniform(8, 17), 18, 40, rng.uniform(18, 200)))
         await wire.until(wire.end + pause * BIT)
