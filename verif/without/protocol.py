@@ -738,7 +738,7 @@ TABLE = {
     "uart_send": (uart_send_rate, uart_send, {"thread": ((8,), (7,)), "wires": ((1,), None), "example": ((7,), (6,))}),
     "spi_target": (spi_rate, spi_sweep, {"thread": ((388,), (387,)), "known": ((268,), (267,)), "example": ((197,), (196,))}),
     "i2s_receive": (i2s_rate, i2s_receive, {"thread": ((7.87,), (7.8,)), "any": ((14.9,), (14.8,)), "wires": ((2.95,), (2.92,)),
-                                            "logic": ((2.95,), (2.92,)), "example": ((9.5,), (9.4,))}),
+                                            "logic": ((2.95,), (2.92,)), "example": ((9.2,), (9.15,))}),
     "can": (can_rate, can_talk, {"thread": ((56, 16), (52, 16)), "wires": ((52, 16), (48, 16)), "example": ((60,), (56,))}),
     "eth10_receive": (eth_rate, eth_receive, {"thread": ((18.01,), (18,)), "wires": ((6,), (5.9,)), "example": ((6,), None)}),
     "usb_low_speed": (usb_rate, usb_talk, {"thread": ((36,), (32,)), "wires": ((36,), (32,)), "example": ((34,), (33,))}),
