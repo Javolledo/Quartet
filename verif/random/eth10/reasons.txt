@@ -60,3 +60,4 @@ eth10.good frame in.gap x before | 4* x nothing | the line has been silent for l
 eth10.good frame in.gap x before | 61 to 95 x nothing | the same
 eth10.good frame in.gap x before | 96 x nothing | the same
 eth10.good frame in.gap x before | 97 to 200 x nothing | the same
+eth10.frame out.after x pause | a part of it is the same x under 200 bits | the CRC at the end is another one too, so the driver writes the whole list again, and that takes longer
