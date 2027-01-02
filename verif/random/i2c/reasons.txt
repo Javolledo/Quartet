@@ -4,6 +4,5 @@ i2c.rival.bus x their rate | started together x slower | not tested: the control
 i2c.stop.moment x told | at rest x TimeoutError | cannot happen: no call runs when the stop comes
 i2c.stop.moment x told | before the call x the call is good | cannot happen: the session ends the call with the thread still stopped
 i2c.stop.moment x told | in the address x the call is good | cannot happen: the thread starts again at its first instruction and the list is dropped
-i2c.stop.moment x told | while stretched x the call is good | cannot happen: the thread starts again at its first instruction and the list is dropped
 i2c.stop.moment x stopped for | before the call x under 0.3 ms | cannot happen: the call gives up after 3 units of 1.1 ms, and the thread stands still all that time
 i2c.stop.told x after | the call is good x a new object | cannot happen: a call that ends well has seen its list done
