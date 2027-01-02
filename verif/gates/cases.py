@@ -47,6 +47,17 @@ CASES["uart_messages"] = ("examples/uart_messages", only(r"\.use/"))
 CASES["external_clock"] = ("examples/external_clock", only(
     r"\.test_i2s_receive/", r"\.test_spi_listen/", r"\.test_gaps$", r"\.test_data_window$",
     *(rf"\.test_{bus}_clock/duty={duty}/jitter={jitter}$" for bus in ("i2s", "spi") for duty in (0.45, 0.35) for jitter in (0, 1))))
+CASES.update({name: (f"examples/{name}", only(*[rf"\.{test}" for test in tests])) for name, tests in [
+    ("mdio", ("test_station$", "test_phy$", "test_both$")),
+    ("xy2_100", ("controller_sends_and_reads$", "head_receives_and_answers$", "both_ends$")),
+    ("cjtag", ("test_controller$", "test_device$")),
+    ("ir_rc5", ("send$", "receive/", "both_ways$")),
+    ("dcf77", ("sends$", "receives$")),
+    ("em4305", ("reader_reads$", "tag_answers$")),
+    ("sdcard_sd", ("test_host_commands$", "test_host_whole_4$", "test_card_identify$", "test_card_blocks$")),
+    ("uart_family", ("dmx_controller$", "sbus_in$", "slow_fabric$"))]})
+# Outside the model, ir_rc5 runs with a chip clock of 3.6 MHz, which asks nothing of the setup: one frame at 60 MHz too.
+CASES["ir_rc5"][1].append({"COCOTB_TEST_FILTER": r"\.send$", "HZ": "60000000"})
 # The self-test of the demo board, in groups of its stages so that they can run at the same time. Each group starts
 # with the stage that the others need.
 CASES["selftest"] = ("sw/demo_board/tests", [{"STAGES": "host," + more} for more in (
@@ -56,6 +67,9 @@ CASES.update({"reload0": ("test/reload", [{"UNIT": "0"}]), "reload1": ("test/rel
               "stress": ("test/stress", [{}]), "longpath": ("test/longpath", [{}])})
 # Simulated ms of the longest ones, to start them first.
 LONG = {"selftest": 60, "usb": 69, "usb_full": 67, "spi_target": 28, "lin": 18, "i2c": 18}
+# Millions of clocks / 60,000 of each simulation of the added examples, for --short-first.
+SHORT = {"mdio": (3, 5, 10), "xy2_100": (4, 2, 3), "cjtag": (1, 2), "ir_rc5": (2, 6, 8, 27), "dcf77": (8, 8),
+         "em4305": (12, 14), "sdcard_sd": (2, 10, 5, 18), "uart_family": (7, 22, 33), "usb": (11,), "usb_full": (3,)}
 
 
 def scaled(sdf, factor):
@@ -139,7 +153,7 @@ def report(done):
     table(("case", "corner", "period ns", "tests", "setup", "hold", "recovery", "width", "other", "s"),
           [(n, c, f"{p:.3f}", f"{r['passed']}/{r['total']}", r["setup"], r["hold"], r["recovery"], r["width"],
             r["period"] + r["setuphold"] + r["recrem"], r["seconds"]) for (n, c, p), r in rows.items()])
-    level, spi = {}, {}
+    level, spi, clocked = {}, {}, {}
     for name, corner, _, result, _, case in done:
         if name in measure.OPEN_DRAIN:
             level[name, corner] = [a + b for a, b in
@@ -148,6 +162,15 @@ def report(done):
             count, longest, shortest, high = measure.sck_to_miso(result.text)
             old = spi.get((name, corner), (0, 0.0, 1e12, 0))
             spi[name, corner] = (old[0] + count, max(old[1], longest), min(old[2], shortest), old[3] + high)
+    for name, corner, _, result, _, _ in done:
+        if name in measure.CLOCKED and any(f"running protocol.{t} " in result.text for t in measure.CLOCKED[name][2]):
+            for key, (count, longest, shortest) in measure.clock_to_data(result.text).items():
+                old = clocked.get((name, corner, *key), (0, 0.0, 1e12))
+                clocked[name, corner, *key] = (old[0] + count, max(old[1], longest), min(old[2], shortest))
+    if clocked:
+        print("\nOutside clock to the pins at the ports, ns")
+        table(("case", "corner", "what", "after the edge", "changes", "longest", "shortest"),
+              [(*k, v[0], f"{v[1]:.2f}", f"{v[2]:.2f}") for k, v in clocked.items()])
     if level:
         print("\nOpen-drain pins")
         table(("case", "corner", "drove a 1", "enable moved"), [(*k, *v) for k, v in level.items()])
@@ -174,6 +197,7 @@ def main():
     parser.add_argument("--period", type=float, default=PERIOD, help="ns, default 16.667 (60 MHz)")
     parser.add_argument("--full", action="store_true", help=f"{', '.join(FOUR)} with their limits and negative control")
     parser.add_argument("--resume", action="store_true", help="keep the results that this netlist already has")
+    parser.add_argument("--short-first", action="store_true", help="the added examples, the shortest simulation first")
     parser.add_argument("-j", type=int, default=3, help="simulations at the same time, about 1 GB of memory each")
     args = parser.parse_args()
     need("vsim")
@@ -192,6 +216,8 @@ def main():
             for c in args.corner or list(gate.CORNERS) for n in names for part in range(len(CASES[n][1]))]
     # The longest first, so that they do not end up alone; then the others in the order given.
     jobs.sort(key=lambda j: -LONG.get(j[0], 0))
+    if args.short_first:
+        jobs.sort(key=lambda j: SHORT[j[0]][j[1]] if j[0] in SHORT else LONG.get(j[0], 100))
     with ThreadPoolExecutor(max(1, args.j)) as pool:
         done = list(pool.map(run_case, jobs))
     done.sort(key=lambda d: (list(CASES).index(d[0]), list(gate.CORNERS).index(d[1])))
