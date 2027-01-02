@@ -39,7 +39,7 @@ done:   ldi   r0, 0
         st    r0, [COUNT]
         notify 1
 
-main:   waite MAIL0                 ; it can come without work
+main:   waite MAIL0                 ;! old MAIL0: start clears COUNT, so early wake loops back to main
         ld    r4, [COUNT]
         cmpi  r4, 0
         bz    main
