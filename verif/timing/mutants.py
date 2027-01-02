@@ -47,6 +47,10 @@ MUTANTS = {
     "turns: one less": ("if count > self.notes.turns[pc]:", "if count >= self.notes.turns[pc]:"),
     "turns: the count never starts again": ("0 if target == start and pc != jump or target not in inside else count", "count"),
     "out: a range keeps its size": ("low, high = (x << count & WORD if word", "low, high = (x << 2 * count & WORD if word"),
+    "kept: the first address stays": ("tuple(at if index == imm & 0x3F else old", "tuple(at if index == imm & 0x3F and old is None else old"),
+    "kept: a number is an address": ('at = r[d][1] if r[d][0] == "c" else None', "at = r[d][1]"),
+    "kept: states with other addresses are one": ("self.pending, self.turns, self.kept\n", "self.pending, self.turns\n"),
+    "or: only the first range counts": ("for _ in ranges[1:]:", "for _ in ranges[1:0]:"),
     "late by more than the source allows": ("self.notes.accepted.get(check.pc, 0)) and", "NEVER * (check.pc in self.notes.accepted)) and"),
     "a wait with `to` ends one turn early": ("new.high = max(state.high, last)\n",
                                              "new.high = max(state.high, last) - TURN\n"),
@@ -92,6 +96,7 @@ def main():
     parser.add_argument("names", nargs="*", help="only those with this text in their name")
     parser.add_argument("--programs", type=int, default=80)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("-v", action="store_true", help="show the first fault")
     args = parser.parse_args()
     names = [name for name in MUTANTS if not args.names or any(part in name for part in args.names)]
@@ -100,7 +105,7 @@ def main():
     whole = caught(None, args.programs, args.seed, runner)
     if any(whole):
         raise SystemExit("the copy that is not broken fails too, so this would say nothing: %s" % whole)
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(args.jobs) as pool:
         for name, (tests, random) in zip(names, pool.map(lambda n: caught(n, args.programs, args.seed, runner), names)):
             missed += not (tests or random)
             print("%-52s %-15s %-17s%s" % (name, "tests" if tests else "-", "random programs" if random else "-",

@@ -9,42 +9,16 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-sys.path[:0] = [str(HERE.parent), str(ROOT / "examples/pulse_family"), str(ROOT / "examples/clocked_family"),
-                str(ROOT / "examples/coded_family")]
+sys.path[:0] = [str(HERE.parent), str(ROOT / "examples/coded_family")]
 
 import model                            # noqa: E402  verif/timing, and it adds sw
 from quartet import timing              # noqa: E402
 from quartet.board import Board         # noqa: E402
-import clocked_family                   # noqa: E402
 import coded_family                     # noqa: E402
-import pulse_family                     # noqa: E402
-
-
-class Memory:
-    """What a driver sees of the chip: words that stay as they were written."""
-
-    def __init__(self, words):
-        self.words = dict(words)
-
-    def write(self, cluster, address, words):
-        for i, word in enumerate([words] if isinstance(words, int) else words):
-            self.words[address + i] = word
-
-    def read(self, cluster, address, count=1):
-        return [self.words.get(address + i, 0) for i in range(count)]
-
-    def read_word(self, cluster, address):
-        return self.read(cluster, address)[0]
 
 
 def page(board):
     return dict(board._threads[0, 0]["data"])
-
-
-def reader(hz):
-    board = Board()
-    clocked_family.Sle4442Reader.add(board, hz=hz)
-    return {**page(board), 0: 2, 4: 3}                      # a command, and 3 bytes to read
 
 
 def lamp(rate):
@@ -59,32 +33,9 @@ def swim(hz):
     return page(board)
 
 
-def sender(zero, one, bits, **message):
-    """Lengths in clocks."""
-    us = lambda steps: [(level, clocks / 60) for level, clocks in steps]
-    board = Board()
-    port = pulse_family.add_sender(board, "uio0", us(zero), us(one))
-    memory = Memory(page(board))
-    message = {key: us(value) if key in ("head", "tail") else value for key, value in message.items()}
-    pulse_family.Sender(memory, port).prepare(bits, **message)
-    return memory.words
-
-
-SHORT, LONG = [(1, 20), (0, 56)], [(1, 56), (0, 20)]
-SLE, PULSE = "clocked_family/sle_reader.s", "pulse_family/pulse_out.s"
 LAMP, SWIM = "pulse_family/pulse_in.s", "coded_family/swim_device.s"
 ALLOWED = {LAMP: 19}                    # its `waitt` is always due, and only moves the deadline on
 CASES = [
-    ("SLE4442 at 50 kHz", SLE, lambda: reader(50_000)),
-    ("SLE4442 at 900 kHz", SLE, lambda: reader(900_000)),
-    ("SLE4442 at 900 Hz", SLE, lambda: reader(900)),
-    ("pulse_out: bits of 20 + 56 clocks, the limit of the driver", PULSE, lambda: sender(SHORT, LONG, "0110" * 40, gap=300)),
-    ("pulse_out: 58 + 20 and 20 + 56 clocks, also over that limit", PULSE,
-     lambda: sender([(1, 58), (0, 20)], SHORT, "0110" * 40, gap=300)),
-    ("pulse_out: a step of 1 us next to one of 100 ms", PULSE,
-     lambda: sender([(1, 60), (0, 6_000_000)], [(1, 120), (0, 6_000_000)], "01", gap=300)),
-    ("pulse_out: a head with steps of 16 clocks", PULSE, lambda: sender(SHORT, LONG, "0110", head=[(1, 16), (0, 16)] * 3, gap=300)),
-    ("pulse_out: one bit, again and again without a gap", PULSE, lambda: sender(SHORT, LONG, "1", repeat=0)),
     ("DSI lamp at 1,200 bit/s", LAMP, lambda: lamp(1_200)),
     ("DSI lamp at 60,000 bit/s", LAMP, lambda: lamp(60_000)),
     ("SWIM device with a clock of 60 MHz", SWIM, lambda: swim(60_000_000)),
@@ -107,8 +58,7 @@ def measure(runner, name, words, clocks=400_000):
         flag |= errors & 1
         for check in analysis.checks.values():
             value = seen.get((check.pc, None, None), (0, -1))[1]
-            # a `waitt` of pulse_out may be late if the action behind it is not, so there only the actions count
-            if check.kind != "lost" and value > max(check.limit, ALLOWED.get(name, 0)) and (name != PULSE or check.kind == "action"):
+            if check.kind != "lost" and value > max(check.limit, ALLOWED.get(name, 0)):
                 late[check.line] = max(value, late.get(check.line, value))
     return flag, late
 

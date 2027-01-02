@@ -264,3 +264,7 @@ ld r3, [GAP] | r3 = 96..32767
 ld r6, [SAMPLE] | r6 = 4..32767
 + high=1072 low=1072 step=60 lows=0..65535
 + high=280 low=2380 step=60 lows=0_or_16_or_48
+
+= spacewire/receive.s
+# the deadline can pass between `bndue` and this line: then ErrorWait is a clock shorter, of 768
+waitt r5 | may be 1 late

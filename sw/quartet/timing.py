@@ -28,7 +28,8 @@ WORD = isa.WORD_MASK
 NOTHING = frozenset()
 
 MANY = 300                          # states of one place before they are joined into one
-PATIENCE = 300                      # times that a joined state may grow before its limits are given up
+PATIENCE = 30, 300                  # times that a joined state may grow before its limits are given up, and once more if that
+                                    # lost the limit of a deadline
 STEPS = 300000                      # instructions followed before the analysis gives up
 
 PROVED, LATE, ASSUME, OPEN, ACCEPTED, UNREACHED = "proved", "late", "assume", "open", "accepted", "unreached"
@@ -474,17 +475,29 @@ class Analysis:
         self.slots = sorted(set(self.notes.kept.values()))
         self.jumps = sorted(self.notes.turns)
         self.rows = [self.row(jump) for jump in self.jumps]
-        self.checks = {}
-        self.make_checks()
         self.needed = self.liveness()
-        self.states = {}
-        self.broken = None
         self.steps = 0
+        self.attempt(PATIENCE[0])
+        if not self.broken and any(self.gave_up(check) for check in self.checks.values()):
+            before = self.checks, self.states
+            self.attempt(PATIENCE[1])
+            if self.broken:
+                self.checks, self.states, self.broken = *before, None
+        self.judge(examples)
+
+    def attempt(self, patience):
+        self.patience, self.checks, self.states, self.broken = patience, {}, {}, None
+        self.make_checks()
+        end = self.steps + STEPS
         try:
-            self.explore()
+            self.explore(end)
         except Broken as problem:
             self.broken = str(problem)
-        self.judge(examples)
+
+    def gave_up(self, check):
+        """Nothing limits it, because a joined state lost its limits in a loop."""
+        return check.worst is not None and check.worst >= NEVER > self.notes.accepted.get(check.pc, 0) and any(
+            kind == "loop" for kind, _ in check.state.why)
 
     def requirements(self):
         return [(pc, clocks, name) for pc, items in sorted(self.notes.within.items()) for clocks, name in items]
@@ -617,7 +630,7 @@ class Analysis:
         state.kept = (None,) * len(self.slots)
         return state
 
-    def explore(self):
+    def explore(self, end):
         self.work = deque()
         self.add(self.first())
         while self.work:
@@ -625,7 +638,7 @@ class Analysis:
             if not state.alive:
                 continue
             self.steps += 1
-            if self.steps > STEPS:
+            if self.steps > end:
                 raise Broken("the program has too many different states")
             for new in self.step(state, self.record):
                 self.add(new)
@@ -641,7 +654,7 @@ class Analysis:
         if grown or len(known) >= MANY:
             for other in known:
                 other.alive = False
-                state = other.joined(state, grown > PATIENCE)
+                state = other.joined(state, grown > self.patience)
             known.clear()
             place[1] += 1
         known.append(state)
