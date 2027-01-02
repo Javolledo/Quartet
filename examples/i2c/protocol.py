@@ -1349,6 +1349,74 @@ async def target_unit_stale_start(dut):
 
 
 @cocotb.test()
+async def target_scl_glitches(dut):
+    """Short low pulses on SCL during START, repeated START (636 ns hold), and an acknowledge pause must be ignored."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, "fast", rise_ns=0, check=False, registers=bytes([0xAA, 0x55, 0x12, 0x34]))
+        await bench.load()
+        master = bench.master
+        pulse = chip.wire(TSCL, 3)
+
+        async def low_pulse(after_ns, width_ns=35):
+            await delay(after_ns)
+            pulse.drive(0)
+            await delay(width_ns)
+            pulse.release()
+
+        # Free-bus START with a low pulse on SCL
+        for after in range(110, 210, 20):
+            master.clocks = 0
+            bench.sda.drive(0)
+            task = chip.spawn(low_pulse(after, 45))
+            await delay(636)
+            bench.scl.drive(0)
+            await task
+            ok = await master._send(SENSOR << 1, device.I2cResult())
+            await master._stop()
+            assert ok, f"START dropped by SCL pulse at +{after} ns"
+            await delay(2_000)
+
+        # Repeated START (636 ns hold) with a low pulse on SCL
+        for after in range(240, 520, 40):
+            master.clocks = 0
+            await master._start()
+            assert await master._send(SENSOR << 1, device.I2cResult())
+            assert await master._send(0, device.I2cResult())
+            await delay(1_432)
+            bench.scl.release()
+            await delay(700)
+            bench.sda.drive(0)
+            task = chip.spawn(low_pulse(after, 45))
+            await delay(636)
+            bench.scl.drive(0)
+            await task
+            assert await master._send(SENSOR << 1 | 1, device.I2cResult()), f"repeated START dropped at +{after} ns"
+            assert await master._receive(False) == 0xAA
+            await master._stop()
+            await delay(2_000)
+
+        # Multiple low pulses on SCL during an acknowledge high time (spanning every thread phase)
+        master.clocks = 0
+        await master._start()
+        assert await master._send(SENSOR << 1, device.I2cResult())
+        for k in range(8):
+            await master._clock((2 >> (7 - k)) & 1)
+        await delay(1_432)
+        bench.scl.release()
+        await delay(2_000)
+        for step in range(4):
+            pulse.drive(0)
+            await delay(45)
+            pulse.release()
+            await delay(1_017 + 17 * step)
+        assert bench.sda.read() == 0, "target released ACK early after SCL pulses"
+        bench.scl.drive(0)
+        assert await master._send(0x9F, device.I2cResult())
+        await master._stop()
+        assert await bench.host("read", 2, 1) == b"\x9f"
+
+
+@cocotb.test()
 async def target_short_answer(dut):
     """The controller releases its acknowledge at the fall, even after an odd register."""
     content = bytes([0xA5, 1, 0x3C, 0x96])

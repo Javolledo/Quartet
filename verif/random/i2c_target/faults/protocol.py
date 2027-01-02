@@ -374,3 +374,103 @@ async def stale_start_over_a_stop(dut):
         assert await write(bus, [5, 0xA5]), "the transfer after a restart in a read was not acknowledged"
         await bus.condition("stop")
         await delay(3_000)
+
+
+@cocotb.test()
+async def glitch_on_scl(dut):
+    """Pulses shorter than 50 ns on SCL must not drop a START, end an acknowledge early, or turn a data bit into a
+    START or a STOP (UM10204 table 10):
+    - On a free bus, a 45 ns low pulse on SCL 140 to 210 ns after SDA falls drops the START (seeds 82071, 82102).
+    - During a repeated START with 636 ns of hold, a 35 ns low pulse on SCL makes the target miss it (seed 82188).
+    - Two separate 35 ns low pulses on SCL during an acknowledge high time trip `waitp SCL, 0; waitp SCL, 0` and
+      shift the bit count by one (seed 84175).
+    - A 45 ns high pulse on SCL while SCL is low after a data bit changes SDA must not make a START or a STOP.
+
+    Cause (program): target.s decided START/STOP with a single look at SCL and waited for edges with paired `waitp`s."""
+    async with Chip(dut, {"uio2": 0, "uio4": 1}) as chip:
+        bus = await bench(dut, chip, "thread", "fast", bytes([0xAA, 0x55, 0x12, 0x34]))
+        bus.t = dict(FAST, low=1432, high=602, hd_sta=636, su_sta=767)
+        pulse_scl = chip.wire("uio4", 3)
+
+        async def low_pulse(after_ns, width_ns=40):
+            await delay(after_ns)
+            pulse_scl.drive(0)
+            await delay(width_ns)
+            pulse_scl.release()
+
+        # Case 1: low pulse on SCL during START on a free bus (seeds 82071, 82102)
+        for after in range(100, 260, 20):
+            task = chip.spawn(low_pulse(after, 40))
+            ok = await write(bus, [0])
+            await task
+            await bus.condition("stop")
+            assert ok, f"START on a free bus dropped by a 40 ns SCL pulse at +{after} ns"
+            await delay(2_000)
+
+        # Case 2: low pulse on SCL during a repeated START with 636 ns hold (seed 82188)
+        for after in range(80, 560, 35):
+            assert await write(bus, [0]), "initial write failed"
+            await bus.wait(bus.t["hold"])
+            bus.sda.open_drain(1)
+            await bus.wait(bus.t["low"] - bus.t["hold"])
+            await bus.up()
+            await bus.wait(bus.t["su_sta"])
+            bus.sda.drive(0)
+            task = chip.spawn(low_pulse(after, 35))
+            await bus.wait(bus.t["hd_sta"])
+            bus.scl.drive(0)
+            await task
+            for k in range(8):
+                await bus.bit((ADDRESS << 1 | 1) >> (7 - k) & 1)
+            ack = not (await bus.bit(1))[0]
+            got = 0
+            for _ in range(8):
+                got = got << 1 | (await bus.bit(1))[0]
+            await bus.bit(1)
+            await bus.condition("stop")
+            assert ack and got == 0xAA, f"repeated START missed with 35 ns SCL pulse at +{after} ns (ack={ack}, got=0x{got:02X})"
+            await delay(2_000)
+
+        # Case 3: two separate low pulses on SCL during a long acknowledge high time (seed 84175)
+        bus.pauses = {17: (20_000, "high")}
+        bus.t = dict(FAST, low=1432, high=1000, hd_sta=700, su_sta=700)
+        # Wait until the 18th rising edge of SCL (acknowledge of register number) to inject pulses
+        async def pulse_in_ack():
+            scl = chip.wire("uio4")
+            for _ in range(18):
+                await scl.rising()
+            await delay(3_000)
+            for step in range(4):
+                pulse_scl.drive(0)
+                await delay(45)
+                pulse_scl.release()
+                await delay(2_017 + 17 * step)
+        task = chip.spawn(pulse_in_ack())
+        ok = await write(bus, [2, 0x9F])
+        await task
+        bus.pauses = {}
+        await bus.condition("stop")
+        assert ok, "two SCL pulses in an acknowledge pause shifted the write"
+        assert await write(bus, [2])
+        assert await read(bus, 1) == b"\x9f"
+        await bus.condition("stop")
+        await delay(2_000)
+
+        # Case 4: short high pulse on SCL while SCL is low and SDA changes (0 -> 1 or 1 -> 0) must not make STOP/START
+        bus.t = dict(FAST, low=1432, high=602, hold=0)
+        for after in range(150, 550, 50):
+            async def high_pulse(after=after):
+                scl = chip.wire("uio4")
+                for _ in range(10):         # fall of bit 0 of reg 0xAA (1 -> 0)
+                    await scl.rising()
+                await scl.falling()
+                await delay(after)
+                bus.scl.release()
+                await delay(35)
+                bus.scl.drive(0)
+            task = chip.spawn(high_pulse())
+            ok = await write(bus, [0xAA, 0x55])
+            await task
+            await bus.condition("stop")
+            assert ok, f"35 ns high pulse on SCL at +{after} ns broke a data bit"
+            await delay(2_000)
