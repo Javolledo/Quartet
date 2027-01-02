@@ -231,7 +231,9 @@ class Monitor:
     def step(self, seen, tx, besides=()):
         """One bit. besides: references that do not take it."""
         for ref in self.refs:
-            if ref.state == "unsure" and not self.rig.chip.hardware:
+            if ref.state == "unsure" and self.rig.chip.hardware:
+                ref.guessed = True                              # nobody can look into the chip: see `counted`
+            elif ref.state == "unsure":
                 self.near()
                 if ref.was_free >= 9:
                     ref.tec, ref.rec, ref.errors = (self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS))
@@ -340,7 +342,10 @@ class Monitor:
         self.tell()
 
     def counted(self, *chip):
-        """These are TEC, REC and the errors of the chip."""
+        """These are TEC, REC and the errors of the chip. On the hardware they are the first news after the bits that nobody knows."""
+        for ref in self.refs:
+            if ref.guessed and ref.state != "unsure":
+                ref.tec, ref.rec, ref.errors, ref.guessed = *chip, False
         good = [r for r in self.refs if r.counters() == list(chip) or r.state == "unsure"]
         if not good:
             self.fail(f"the chip has counted TEC, REC, errors = {list(chip)}, and it is {self.ref.counters()}")

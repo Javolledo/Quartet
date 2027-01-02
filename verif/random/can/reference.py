@@ -187,7 +187,7 @@ class Reference:
         self.flag_bits = []
 
         self.errors = self.received = 0
-        self.doubt, self.blamed = False, 0
+        self.doubt, self.blamed, self.guessed = False, 0, False
         self.before, self.age = None, 0     # the counters, and for how many bits they have been the same
         self.allowed, self.fast = allowed, fast     # names of OPEN, and the rate if it is 800 kbit/s or more
         self.script, self.asked, self.tolerated = (), [], ()

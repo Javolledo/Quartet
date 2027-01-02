@@ -40,6 +40,6 @@ The last row is short because an edge more than a quarter of a bit away from its
 | From | What the chip does |
 |---|---|
 | 667 kbit/s | Somebody asks for an overload frame in the second bit of the intermission, more than 0.7 of a bit late (0.6 at 800 kbit/s, 0.5 at 1 Mbit/s): the overload flag of the chip has one bit, not six. If that was the start of a good frame, it is lost. Only while the chip is error active |
-| 667 kbit/s | The chip does not see its own start bit: the other five bits of its error flag come one bit late, or two right after a good frame |
+| 667 kbit/s | The chip does not see its own start bit: the other five bits of its error flag come one bit late, or two right after a good frame. Others can answer that with flags of their own, and then one start bit costs more than one error: 4 errors and 32 in TEC in one measured case, not 8 |
 | 1 Mbit/s | The chip is error passive: the first bit after its error flag can be taken for a recessive one, if its edge is more than 0.1 of a bit late |
 | 1 Mbit/s | The chip is error passive: in some phases between the clocks its error delimiter has one bit more when others hold the bus for 1 or 8 bits after its flag |
