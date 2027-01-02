@@ -9,12 +9,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-sys.path[:0] = [str(HERE.parent), str(ROOT / "examples/pulse_family"), str(ROOT / "examples/clocked_family")]
+sys.path[:0] = [str(HERE.parent), str(ROOT / "examples/pulse_family"), str(ROOT / "examples/clocked_family"),
+                str(ROOT / "examples/coded_family")]
 
 import model                            # noqa: E402  verif/timing, and it adds sw
 from quartet import timing              # noqa: E402
 from quartet.board import Board         # noqa: E402
 import clocked_family                   # noqa: E402
+import coded_family                     # noqa: E402
 import pulse_family                     # noqa: E402
 
 
@@ -45,6 +47,18 @@ def reader(hz):
     return {**page(board), 0: 2, 4: 3}                      # a command, and 3 bytes to read
 
 
+def lamp(rate):
+    board = Board()
+    coded_family.add_dsi_lamp(board, rate=rate)
+    return page(board)
+
+
+def swim(hz):
+    board = Board()
+    coded_family.add_swim_device(board, thread=0, hz=hz)
+    return page(board)
+
+
 def sender(zero, one, bits, **message):
     """Lengths in clocks."""
     us = lambda steps: [(level, clocks / 60) for level, clocks in steps]
@@ -58,6 +72,8 @@ def sender(zero, one, bits, **message):
 
 SHORT, LONG = [(1, 20), (0, 56)], [(1, 56), (0, 20)]
 SLE, PULSE = "clocked_family/sle_reader.s", "pulse_family/pulse_out.s"
+LAMP, SWIM = "pulse_family/pulse_in.s", "coded_family/swim_device.s"
+ALLOWED = {LAMP: 19}                    # its `waitt` is always due, and only moves the deadline on
 CASES = [
     ("SLE4442 at 50 kHz", SLE, lambda: reader(50_000)),
     ("SLE4442 at 900 kHz", SLE, lambda: reader(900_000)),
@@ -69,21 +85,30 @@ CASES = [
      lambda: sender([(1, 60), (0, 6_000_000)], [(1, 120), (0, 6_000_000)], "01", gap=300)),
     ("pulse_out: a head with steps of 16 clocks", PULSE, lambda: sender(SHORT, LONG, "0110", head=[(1, 16), (0, 16)] * 3, gap=300)),
     ("pulse_out: one bit, again and again without a gap", PULSE, lambda: sender(SHORT, LONG, "1", repeat=0)),
+    ("DSI lamp at 1,200 bit/s", LAMP, lambda: lamp(1_200)),
+    ("DSI lamp at 60,000 bit/s", LAMP, lambda: lamp(60_000)),
+    ("SWIM device with a clock of 60 MHz", SWIM, lambda: swim(60_000_000)),
+    ("SWIM device with a clock of 45 MHz", SWIM, lambda: swim(45_000_000)),
 ]
 
 
 def measure(runner, name, words, clocks=400_000):
     """(the flag `late`, {line: highest D} of the deadlines that are late)"""
-    analysis = timing.analyse((ROOT / "examples" / name).read_text(), name, pins={}, examples=False)
+    source = (ROOT / "examples" / name).read_text()
+    pins = []
+    if name == SWIM:                    # from the answer to a read on: random levels never give a good command
+        source = source.replace("ldi r1, 0", "jmp read", 1)
+        pins = [(0, 0, 60), (0, 1, 5000)]
+    analysis = timing.analyse(source, name, pins={}, examples=False)
     runner.load(analysis)
     flag, late = 0, {}
     for seed in (1, 5, 9):
-        errors, seen = runner.random(analysis, seed, 1, clocks, [(i, words.get(i, 0), words.get(i, 0)) for i in range(256)])
+        errors, seen = runner.random(analysis, seed, 1, clocks, [(i, words.get(i, 0), words.get(i, 0)) for i in range(256)], pins)
         flag |= errors & 1
         for check in analysis.checks.values():
             value = seen.get((check.pc, None, None), (0, -1))[1]
             # a `waitt` of pulse_out may be late if the action behind it is not, so there only the actions count
-            if check.kind != "lost" and value > check.limit and (name != PULSE or check.kind == "action"):
+            if check.kind != "lost" and value > max(check.limit, ALLOWED.get(name, 0)) and (name != PULSE or check.kind == "action"):
                 late[check.line] = max(value, late.get(check.line, value))
     return flag, late
 

@@ -169,7 +169,7 @@ def clocked(rng, first):
         yield "SLE4442 at %d Hz?" % hz, {"clocked_family/sle_reader.s": 0}, simple(module.Sle4442Reader.add, {0: 5}, use, hz=hz)
 
 
-PULSE = "pulse_family/pulse_out.s"
+PULSE, PULSE_IN = "pulse_family/pulse_out.s", "pulse_family/pulse_in.s"
 
 
 def sender(add, cls, use, threads=(0,), **settings):
@@ -222,26 +222,42 @@ def pulse(rng, first):
             pf.add_sender, pf.Sender, lambda s, text=text, message=message: (s.prepare(text, **message), s.start()), pin="uio0", zero=zero, one=one)
 
 
+def receivers(rng, first):
+    pf, cf = driver("pulse_family/pulse_family"), driver("coded_family/coded_family")
+    adds = [(pf, name, {}) for name in ("sony_receiver", "rc6_receiver", "door_panel", "caliper_reader", "climate_controller")]
+    adds += [(cf, name, {}) for name in ("dsi_lamp", "qi_charger", "garage_receiver", "j1850", "t55xx_tag")]
+    adds += [(pf, "rfid_reader", dict(coding=coding, cycles=cycles)) for coding, cycles in
+             (("manchester", 64), ("manchester", 16), ("biphase", 32), ("biphase", 16))]
+    for module, name, settings in adds if first else ():
+        add = getattr(module, "add_" + name)
+        yield "%s %s" % (name, settings), {PULSE_IN: None}, simple(add, **settings)
+    unit = between(rng, 3, 5_000)
+    yield "garage_receiver, %.1f us?" % unit, {PULSE_IN: None}, simple(cf.add_garage_receiver, unit_us=unit)
+    rate = between(rng, 100, 100_000)
+    yield "dsi_lamp, %.0f bit/s?" % rate, {PULSE_IN: None}, simple(cf.add_dsi_lamp, rate=rate)
+
+
 def coded(rng, first):
     cf = driver("coded_family/coded_family")
     byte = lambda: rng.getrandbits(8)
     for rate in (600, 1200, between(rng, 100, 100_000)):
-        yield "DSI", *sender(cf.add_dsi_controller, cf.DsiController, lambda s: s.set_level(byte(), rng.randint(1, 5)), rate=rate)
+        yield "DSI, %.0f bit/s?" % rate, *sender(cf.add_dsi_controller, cf.DsiController, lambda s: s.set_level(byte(), rng.randint(1, 5)), rate=rate)
     yield "Qi", *sender(cf.add_qi_phone, cf.QiPhone, lambda s: (s.send(0x01, bytes([byte()])), s.send(0x71, bytes(7), 25)))
     yield "T55xx", *sender(cf.add_t55xx_writer, cf.T55xxWriter, lambda s: (s.write(3, 0x12345678), s.write(1, 5, password=7), s.reset()))
     for unit_us in (350, between(rng, 3, 5_000)):
-        yield "remote", *sender(cf.add_garage_remote, cf.GarageRemote,
+        yield "remote, %.1f us?" % unit_us, *sender(cf.add_garage_remote, cf.GarageRemote,
                                 lambda s: (s.press(rng.getrandbits(20), 5, rng.randint(0, 5)), s.press_pt2262("01F" * 4)), unit_us=unit_us)
     for mode in cf.PJDL_MODES:
         yield "PJDL", *sender(cf.add_pjdl_sender, cf.PjdlSender, lambda s: s.send(bytes(byte() for _ in range(23))), mode=mode)
         yield "PJDL mode %d" % mode, {"coded_family/pjdl_in.s": 0}, simple(cf.add_pjdl_receiver, mode=mode)
     yield "J1850", {"coded_family/vpw_out.s": 0}, simple(cf.add_j1850, {0: 0}, lambda chip, port: cf.J1850(chip, port).send(bytes(11)))
     yield "SDQ", {"coded_family/sdq_battery.s": 1}, simple(cf.add_sdq_battery, None, lambda chip, port: cf.SdqBattery(chip, port).load(bytes(128)))
+    yield "SWIM device", {"coded_family/swim_device.s": 1}, simple(cf.add_swim_device)
     yield "SWIM", {"coded_family/swim.s": 0}, simple(cf.add_swim, {0: 0}, lambda chip, port: (
         cf.Swim(chip, port).enter(), cf.Swim(chip, port).write(0x5000, bytes(20)), cf.Swim(chip, port).read(0x8000, 128)))
 
 
-DRIVERS = [can, i2c, lin, onewire, linux_board, ps2, usb, spi_tap, clocked, pulse, coded]
+DRIVERS = [can, i2c, lin, onewire, linux_board, ps2, usb, spi_tap, clocked, pulse, receivers, coded]
 
 
 REFUSALS = {"BoardError", "CanError"}             # with ValueError, what a driver says of settings that it does not take
@@ -256,6 +272,15 @@ def low_bits(words):
 
 def steps_of(page):
     return low_bits(page[16:16 + page[8]] + page[40:40 + page[9]])
+
+
+def table(page, at):
+    """The words of a table of lengths of pulse_in.s, without the 0 at its end, and what they mean."""
+    words, place = [], page[at] % isa.PAGE_WORDS
+    while page[3] == 0 and page[place]:
+        words.append((page[place], page[place + 1]))
+        place += 2
+    return words + [(0, page[place + 1])] * (page[3] == 0)
 
 
 def usb_orders(page, program):
@@ -278,6 +303,14 @@ PLACES = {                              # (file, code): values, from the page of
     (PULSE, "ld r6, [r3]"): lambda page, partner, names, chip: steps_of(page),
     (PULSE, "ld r0, [15]"): lambda page, partner, names, chip: [page[12]],                       # the thread copies REPEAT there
     (PULSE, "ld r6, [GAP]"): lambda page, partner, names, chip: page[10:11] if page[11] else [],  # nobody uses it if GAP_N is 0
+    (PULSE_IN, "ld r6, [r3] #1"): lambda page, partner, names, chip: [word for word, _ in table(page, 5)[:1]],
+    (PULSE_IN, "ld r6, [r3] #2"): lambda page, partner, names, chip: [word for word, _ in table(page, 5)[1:]],
+    (PULSE_IN, "ld r6, [r3] #3"): lambda page, partner, names, chip: [word for word, _ in table(page, 4)[:1]],
+    (PULSE_IN, "ld r6, [r3] #4"): lambda page, partner, names, chip: [word for word, _ in table(page, 4)[1:]],
+    (PULSE_IN, "ld r2, [r3+1] #3"): lambda page, partner, names, chip: [meaning for _, meaning in table(page, 4)[-1:]],
+    (PULSE_IN, "ld r2, [r3+1] #4"): lambda page, partner, names, chip: [meaning for _, meaning in table(page, 4)[:-1]],
+    (PULSE_IN, "ld r3, [GAP]"): lambda page, partner, names, chip: page[7:8] if page[3] == 1 else [],
+    (PULSE_IN, "ld r6, [SAMPLE]"): lambda page, partner, names, chip: page[6:7] if page[3] == 1 else [],
     ("spi_tap/trigger.s", "ld r3, PAIR.7"): lambda page, partner, names, chip: partner[7:8] if partner[7] else [],     # 0: no trigger yet
     ("spi_tap/trigger.s", "ld r3, PAIR.8"): lambda page, partner, names, chip: partner[8:9] if partner[7] else [],
     ("spi_tap/trigger.s", "jr r6"): lambda page, partner, names, chip: [partner[10] & 0xFF],
@@ -308,12 +341,16 @@ class File:
                 if (name, code) in OF_THE_CHIP or name in NO_DRIVER or any(kind == "t" for _, kind, *_ in read.values.get(pc, ())):
                     self.skipped.add(code)
                     continue
-                rules.append([(low, high) for _, _, low, high in read.values.get(pc, ())] or [(t, t) for t in read.targets[pc]])
+                rules.append([pair for _, _, ranges in read.values.get(pc, ()) for pair in ranges] or [(t, t) for t in read.targets[pc]])
                 if not self.cases:
-                    self.places.append(("%s, line %d" % (code, self.program.lines[pc]), self.place(pc, code)))
+                    alike = [i for i, line in enumerate(lines, 1) if examples.code_of(line) == code]
+                    place = self.place(pc, code, alike.index(self.program.lines[pc]) + 1)
+                    self.places.append(("%s, line %d" % (code, self.program.lines[pc]), place))
             self.cases.append(rules)
 
-    def place(self, pc, code):
+    def place(self, pc, code, which):
+        if (self.name, "%s #%d" % (code, which)) in PLACES:
+            return PLACES[self.name, "%s #%d" % (code, which)]
         if (self.name, code) in PLACES:
             return PLACES[self.name, code]
         word = self.program.words[pc]
@@ -392,6 +429,9 @@ def main():
                     continue
                 built += 1
                 for name, threads in where.items():
+                    if threads is None:                     # the one with the pulse_in of this driver
+                        size = len(files[name].program.words)
+                        threads = tuple(t for (_, t), entry in board._threads.items() if len(entry["words"]) == size)
                     for thread in threads if isinstance(threads, tuple) else (threads,):
                         loaded, = [entry["words"] for (_, t), entry in board._threads.items() if t == thread]
                         fit = [key for key in files if key.partition(":")[0] == name and same_program(loaded, files[key].program.words)]

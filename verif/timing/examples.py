@@ -45,7 +45,8 @@ def read_notes(path):
 
 
 def all_cases(pairs):
-    """[{name: value}] of `name=value` texts. `a=[16:52:2]`: one case for each number. `b=76-a`: the rest."""
+    """[{name: value}] of `name=value` texts. `a=[16:52:2]`: one case for each number. `b=76-a`: the rest.
+    `_` is a space."""
     cases = [{}]
     for name, value in (pair.split("=") for pair in pairs):
         numbers, rest = re.fullmatch(r"\[(\d+):(\d+):(\d+)\]", value), re.fullmatch(r"(\d+)-([a-z]\w*)", value)
@@ -53,7 +54,7 @@ def all_cases(pairs):
             first, last, step = map(int, numbers.groups())
             cases = [{**case, name: str(number)} for case in cases for number in range(first, last + 1, step)]
         else:
-            cases = [{**case, name: str(int(rest[1]) - int(case[rest[2]])) if rest else value} for case in cases]
+            cases = [{**case, name: str(int(rest[1]) - int(case[rest[2]])) if rest else value.replace("_", " ")} for case in cases]
     return cases
 
 
