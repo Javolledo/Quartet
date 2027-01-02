@@ -66,7 +66,9 @@ OTHER_PLANTS = ("bit",)     # the controller of the session sends bit 6 wrong in
 #           Fast mode: the address that follows is not acknowledged
 #   eighth  line unit: a START in the eighth clock of our address, with short times: the address that follows is
 #           not acknowledged
-OPEN_FAULTS = sessions.open_faults("answer", "waits", "eighth")
+#   held    both: a stop of the thread while a high byte waits. A later read that ends with a START or a STOP in
+#           place of the answer writes a register that nobody wrote
+OPEN_FAULTS = sessions.open_faults("answer", "waits", "eighth", "held")
 
 NEAR = ["at the limit", "short", "long"]
 BYTES = {"0": 0, "1": 1, "2": 2, "3 to 16": (3, 16), "more": (17, 300)}
@@ -301,6 +303,16 @@ async def load(chip, place, content):
     await chip.load(board)
 
 
+async def never_high(pin, name, found):
+    """An I2C device only pulls a wire down (UM10204 3.1.1): while the chip drives a wire, that wire is low. The first
+    moment at which it is not goes into the list `found`."""
+    while True:
+        await ValueChange(pin.used)
+        await delay(1)
+        if int(pin.used.value) >> 4 and pin.wire.value.is_resolvable and int(pin.wire.value) and not found:
+            found.append(f"the chip drives {name} high at {get_sim_time('ns'):.0f} ns")
+
+
 async def session(dut, s):
     clusters = 2 if sessions.MODEL else int(os.environ.get("CLUSTERS", "1"))
     place = draw_place(s, clusters)
@@ -357,6 +369,8 @@ async def session(dut, s):
                     w.stretched = now()
         chip.spawn(watch_chip())
         chip.spawn(watch_clock())
+        driven_high = []
+        chip.spawn(never_high(sda, "SDA", driven_high))
 
         def released():
             return all(int(pin.used.value) >> 4 == 0 for pin in (sda, scl))
@@ -466,6 +480,10 @@ async def session(dut, s):
             hold = {"with the clock": 0, "in the middle": s.rng.uniform(1, latest - 1), "at the last moment": latest}[changes]
             if "answer" in OPEN_FAULTS and version == "thread" and rate == "highest of the README" and hold < 150:
                 hold, changes = 150, "in the middle"
+            if place["spikes"] and hold < spare:
+                # The same at the other end: a low pulse on SDA that ends just before SCL falls, and then the
+                # controller pulls SDA down with the fall, is a START to anyone (seed 498 of the first runs)
+                hold, changes = spare, "in the middle"
             t = dict(low=low, high=high, hold=hold)
             bins = dict(rate=rate, shape=shape, **{"SDA changes": changes})
             for name, limit, bin in (("hd_sta", limits.hd_sta, "START hold"), ("su_sto", limits.su_sto, "STOP set-up"),
@@ -782,6 +800,10 @@ async def session(dut, s):
             """One transaction with all that goes with it. Returns its kind."""
             longest = max(1, min(60, int(w.budget / 4 / (9 * limits.period))))
             parts, kind = draw_plan(longest)
+            if after_stop and after_stop["when"] == "write, a high byte waits" and s.chance(0.5):
+                # What found the fault `held`: the read ends with an acknowledge and a STOP in one clock
+                parts, kind = [draw_segment(4, "read", True)], "read"
+                parts[0]["last"] = "ack"
             t, bins = draw_times()
             pauses = {}
             clocks = sum(9 * (1 + (part["count"] if part["read"] else len(part["data"]))) for part in parts)
@@ -985,6 +1007,11 @@ async def session(dut, s):
                 break
             if s.chance(0.06) and w.stops < 3:
                 after_stop = await stop_and_start()
+                if "held" in OPEN_FAULTS:
+                    # A write to our address, with no byte, makes the program forget a high byte that waited
+                    bus.pauses = {}
+                    await transaction([dict(read=False, end="stop", cut=None, last="nack", data=b"", count=0, ours=True,
+                                            head=ours << 1)], draw_times()[0])
                 continue
             kind = await round_(after_stop)
             if kind:
@@ -1016,6 +1043,7 @@ async def session(dut, s):
         for sample in seen:
             s.cover(SPIKES, **sample)
         assert released(), "at the end the chip holds a wire"
+        assert not driven_high, driven_high[0]
         assert w.stretched is None, f"the chip drove SCL at {w.stretched:.0f} ns"
         if not w.stops:
             errors = await chip.read(place["cluster"], isa.sys_address("ERR"), 2)

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import cocotb
 from cocotb.simtime import get_sim_time
+from cocotb.triggers import ValueChange
 
 HERE = Path(__file__).resolve().parent
 EXAMPLE = HERE.parents[2] / "examples/i2c"
@@ -335,6 +336,16 @@ class ReadsLast(lib.I2cController):
             lib.READ_LAST = old
 
 
+async def never_high(pin, name, found):
+    """An I2C device only pulls a wire down (UM10204 3.1.1): while the chip drives a wire, that wire is low. The first
+    moment at which it is not goes into the list `found`."""
+    while True:
+        await ValueChange(pin.used)
+        await delay(1)
+        if int(pin.used.value) >> 4 and pin.wire.value.is_resolvable and int(pin.wire.value) and not found:
+            found.append(f"the chip drives {name} high at {get_sim_time('ns'):.0f} ns")
+
+
 async def session(dut, s):
     clusters = 2 if sessions.MODEL else int(os.environ.get("CLUSTERS", "1"))
     place = draw_place(s, clusters)
@@ -349,6 +360,9 @@ async def session(dut, s):
             chip.pull(place[name], rise_ns=rise_ns)
         chip.spawn(s.watch(chip))
         sda, scl = chip.wire(place["sda"]), chip.wire(place["scl"])
+        driven_high = []
+        for pin, name in ((sda, "SDA"), (scl, "SCL")):
+            chip.spawn(never_high(pin, name, driven_high))
 
         def wires(slot):
             return chip.wire(place["sda"], slot), chip.wire(place["scl"], slot)
@@ -1098,6 +1112,7 @@ async def session(dut, s):
         devices("at the end")
         assert released(), "at the end the chip holds a wire"
         assert sda.read() and scl.read(), "at the end a wire is low"
+        assert not driven_high, driven_high[0]
         errors = await chip.read(place["cluster"], isa.sys_address("ERR"))
         assert errors == 0, f"ERR is 0x{errors:04X} at the end"
         chip.report.violations[:] = [v for v in chip.report.violations

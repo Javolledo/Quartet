@@ -189,3 +189,118 @@ async def start_in_the_eighth_clock(dut):
                 wrong.append(f"{version}, {which.upper()} {times['su_sta']} ns after SCL rose, then 0x{then:02X}: {problem}")
             assert not problem or faulty, f"a case that worked no longer does: {wrong[-1]}"
     assert not wrong, "\n".join(wrong)
+
+
+async def next_after_acknowledge(dut, version):
+    """Reads register 4 and ends the read with an acknowledge and a STOP in the same clock. Returns the register at
+    which a second read, with no register number, begins."""
+    mode = "fast" if version == "thread" else "fast_plus"
+    async with Chip(dut, {"uio2": 0, "uio4": 1}) as chip:
+        bus = await bench(dut, chip, version, mode, bytes(range(0x10, 0x20)))
+        limits = target.device.MODES[mode]
+        t = bus.t = dict(low=limits.low + 300, high=limits.high + 300, hold=100, hd_sta=limits.hd_sta + 300,
+                         su_sta=limits.su_sta + 300, su_sto=limits.su_sto + 300, buf=limits.buf + 300)
+        assert await write(bus, [4]), "the register number was not acknowledged"
+        await bus.condition("start")
+        for k in range(8):
+            await bus.bit((ADDRESS << 1 | 1) >> (7 - k) & 1)
+        await bus.bit(1)
+        first = 0
+        for k in range(8):
+            first = first << 1 | (await bus.bit(1))[0]
+        assert first == 0x14, f"register 4 reads 0x{first:02X}"
+        await bus.wait(t["hold"])
+        bus.sda.drive(0)                    # the acknowledge
+        await bus.wait(t["low"] - t["hold"])
+        await bus.up()
+        await bus.wait(t["su_sto"])
+        bus.sda.release()                   # and the STOP
+        await delay(100)
+        bus.free_at = target.get_sim_time("ns")
+        got = await read_alone(bus)
+        await bus.condition("stop")
+        await delay(3_000)
+        return got - 0x10
+
+
+async def read_alone(bus):
+    """START, our address and one byte, refused. SCL stays low."""
+    await bus.start()
+    for k in range(8):
+        await bus.bit((ADDRESS << 1 | 1) >> (7 - k) & 1)
+    assert not (await bus.bit(1))[0], "the address of the read was not acknowledged"
+    value = 0
+    for k in range(8):
+        value = value << 1 | (await bus.bit(1))[0]
+    await bus.bit(1)
+    return value
+
+
+@cocotb.test()
+async def versions_after_an_acknowledged_read(dut):
+    """A controller reads register 4, acknowledges it and makes the STOP in the same clock, which target.s says a
+    controller may do. The next read has no register number. The thread alone goes on at register 5, as a 24C02 does. With the line unit it goes on at register 6: the
+    byte of register 5 was in the line unit already, and it is counted as sent.
+
+    The two versions are said to be the same sensor. Cause (program): target_unit.s takes the count back by one only
+    after a refusal (`refused:`), not after a START or a STOP that comes in place of the answer."""
+    thread, unit = await next_after_acknowledge(dut, "thread"), await next_after_acknowledge(dut, "line unit")
+    assert thread == 5, f"the thread alone goes on at register {thread}"
+    assert unit == thread, f"after the same read the thread alone goes on at register {thread}, the line unit at {unit}"
+
+
+async def held_over_a_stop(dut, version):
+    """A controller writes 0xAB to register 8, an even one, and holds SCL low. The host stops the thread and starts
+    it again. The controller ends with a STOP, then reads register 4 and ends that read with an acknowledge and a
+    STOP. Returns the registers 0 to 11 as the host then reads them."""
+    mode = "fast" if version == "thread" else "fast_plus"
+    async with Chip(dut, {"uio2": 0, "uio4": 1}) as chip:
+        bus = await bench(dut, chip, version, mode, bytes(range(0x10, 0x20)))
+        sensor = await chip.host(lambda link: target.lib.I2cSensor(link, thread=0))
+        limits = target.device.MODES[mode]
+        t = bus.t = dict(low=limits.low + 300, high=limits.high + 300, hold=100, hd_sta=limits.hd_sta + 300,
+                         su_sta=limits.su_sta + 300, su_sto=limits.su_sto + 300, buf=limits.buf + 300)
+        assert await write(bus, [8, 0xAB]), "the write was not acknowledged"
+        await delay(5_000)
+        await chip.stop(0, 0)
+        await delay(20_000)
+        await chip.start(0, 0)
+        await delay(5_000)
+        await bus.condition("stop")
+        await bus.start()                   # a read with no register number: the thread began again at register 0
+        for k in range(8):
+            await bus.bit((ADDRESS << 1 | 1) >> (7 - k) & 1)
+        assert not (await bus.bit(1))[0], "the address of the read was not acknowledged after the start"
+        for k in range(8):
+            await bus.bit(1)
+        await bus.wait(t["hold"])
+        bus.sda.drive(0)                    # the acknowledge
+        await bus.wait(t["low"] - t["hold"])
+        await bus.up()
+        await bus.wait(t["su_sto"])
+        bus.sda.release()                   # and the STOP
+        await delay(10_000)
+        return await chip.host(lambda link: sensor.read(0, 12))
+
+
+@cocotb.test()
+async def high_byte_kept_over_a_stop(dut):
+    """A controller writes one byte to register 8 and waits. The host stops the thread and starts it again (`RUN`).
+    The byte that waited for its low byte is gone, and that is the stop. But the mark that a byte waits is in the data
+    page, which a start keeps. The next time a START or a STOP comes in place of the answer of a read, here an
+    acknowledge and a STOP in one clock, the program writes a high byte that it no longer has:
+    - thread alone: the registers 0 and 1, which were being read, become 0x00 and 0xFF
+    - line unit: register 2, the next one to be read, becomes 0xAB, the byte of the old write to register 8.
+    Nobody is told, and the host reads the wrong value from then on. A write to our address in between clears the
+    mark, so most traffic hides it.
+
+    Cause (program): target.s and target_unit.s set HELD to 0 only after a write to our address, not when they
+    begin."""
+    wrong = []
+    before = bytes(range(0x10, 0x1C))
+    for version in ("thread", "line unit"):
+        after = await held_over_a_stop(dut, version)
+        changed = {k: f"0x{after[k]:02X}" for k in range(12) if after[k] != before[k] and k != 8}
+        if changed:
+            wrong.append(f"{version}: registers that nobody wrote changed, {changed}")
+    assert not wrong, f"the registers 0 to 11 held {before.hex()}. " + "; ".join(wrong)
