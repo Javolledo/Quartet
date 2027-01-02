@@ -998,6 +998,8 @@ async def session(dut, s):
                 await task
             await delay(s.rng.uniform(2_000, 6_000))
             assert released(), f"the thread runs again since {state['started']:.0f} ns, and the chip still holds a wire"
+            if bus.filter and not (sda.read() and scl.read()):
+                await delay(SPIKE + 10)         # a pulse of ours: the next one is 200 ns away at least
             assert sda.read() and scl.read(), "after a stop and a start a wire is low"
             bus.free_at = max(bus.free_at, now())
             # The registers: every word is as before, or has bytes of the transaction that the stop cut
