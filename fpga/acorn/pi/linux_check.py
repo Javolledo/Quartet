@@ -1,6 +1,7 @@
 """The parts of rpi.py that any Linux can run, each with something it must find and something it must not.
 
     python3 fpga/acorn/pi/linux_check.py            on Linux, as root for others() and holders()
+                                                    with two free cores for the recorder
 
 Not here: the counters of a serial port, I2C, MTD erase and lirc_open, which need the hardware."""
 import mmap
