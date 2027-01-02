@@ -23,7 +23,8 @@ OPEN = {"CAN-3": "the same one or two bits more of delimiter from 800 kbit/s on 
         "CAN-6": "over 500 kbit/s, when a sender does not see its own dominant bit, 5 of the 6 bits of its flag come one or two bits late",
         "CAN-7": "from 800 kbit/s on, an error right after a dominant bit behind a flag: 4 or 5 equal bits end the passive flag",
         "CAN-9": "when the delimiter is late, a frame that waits is sent into the identifier of another node",
-        "CAN-10": "over 600 kbit/s, error passive and alone: an error in the delimiter after its flag is not counted, as if it was the acknowledge"}
+        "CAN-10": "over 600 kbit/s, error passive and alone: an error in the delimiter after its flag is not counted, as if it was the acknowledge",
+        "CAN-11": "over 500 kbit/s, when the start bit of another node comes a moment after the second bit of the intermission of the chip, a flag of one bit"}
 
 
 @dataclass(frozen=True)
@@ -279,10 +280,10 @@ class Reference:
     # ---- between frames
     def beside(self):
         """A start bit at the late end of the delimiter. CAN-9: our frame goes out a bit after it, or some bits later. CAN-3: error passive
-        the chip reads that frame wrong and counts an error."""
-        if self.mode == "active" and self.pending is None or self.mode == "passive" and not self.tardy:
+        the chip reads that frame wrong and counts an error. CAN-11: nothing to send, and an overload flag of one bit goes into that frame."""
+        if self.mode == "passive" and not self.tardy:
             return False
-        if not self.maybe("CAN-9" if self.mode == "active" else "CAN-3"):
+        if not self.maybe("CAN-3" if self.mode == "passive" else "CAN-11" if self.pending is None else "CAN-9"):
             return False
         self.state, self.count, self.was_free, self.out, self.tardy = "unsure", 0, 0, None if self.tardy else 0, False
         self.doubt = True

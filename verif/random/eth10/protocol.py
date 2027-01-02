@@ -270,6 +270,8 @@ class Rig:
             self.cover(BAD, fault=item.fault, place=item.place, size=size, dribble=item.dribble, before=before, chip=chip, phase=phase)
             if sure and begun:
                 self.damaged[0] += 1
+            if not begun and not self.linked:
+                self.linked = None                              # it may be good all the same, and then it makes the link
         self.noise, self.row = ns(), 0
         # A receiver that goes on in the middle of a frame can find a start pattern in the data, so it may count more than one
         self.damaged[1] += 0 if not item.fault and sure else 1 if sure and item.fault not in ("half a bit", "start pattern") else 20
