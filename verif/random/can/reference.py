@@ -192,6 +192,7 @@ class Reference:
         self.errors = self.received = 0
         self.doubt, self.blamed, self.guessed = False, 0, False
         self.before, self.age = None, 0     # the counters, and for how many bits they have been the same
+        self.past = (0,) * 7                # the errors of the last bits, the oldest first
         self.holes = 0                      # bits that are missing in our flag
         self.allowed, self.fast = allowed, fast     # names of OPEN, and the rate if it is 800 kbit/s or more
         self.script, self.asked, self.tolerated = (), [], ()
@@ -231,7 +232,7 @@ class Reference:
 
     def same(self, other, lost=False):
         """Will both say the same from here on? lost: nobody sends the frame that either has read, so both can only end in a wrong CRC."""
-        skip = ("events", "script", "asked", "tolerated", "parser", "quiet", "before", "age")
+        skip = ("events", "script", "asked", "tolerated", "parser", "quiet", "before", "age", "past")
         if self.state not in ("delimiter", "intermission"):
             skip += ("tardy",)
         if self.state != "unsure":
@@ -277,6 +278,7 @@ class Reference:
         if self.out is not None and tx != self.out:
             wrong = f"drove {tx} and not {self.out} in {self.place()} {self.count}, {self.role}, {self.mode}"
         getattr(self, "_" + self.state)(rx, tx)
+        self.past = self.past[1:] + (self.errors,)
         self.before, self.age = self.counters(), self.age + 1 if self.counters() == self.before else 0
         return wrong
 

@@ -265,7 +265,9 @@ class Monitor:
                 twin = next((i for i, old in enumerate(good) if old.same(new)), None)
                 if twin is None:
                     good.append(new)
-                elif len(new.tolerated) < len(good[twin].tolerated):
+                    continue
+                new.past = good[twin].past = tuple(map(min, new.past, good[twin].past))
+                if len(new.tolerated) < len(good[twin].tolerated):
                     good[twin] = new
         if ns() > float(os.getenv("BITS", "inf")):              # every bit from that time on, to find a cause. Only on the model
             self.near()
@@ -311,6 +313,10 @@ class Monitor:
                     self.counted(*now)
                 self.refs = good
             self.near()
+        # The chip counts an error within 6 bits. So who had more of them 7 bits ago than the chip has now is wrong, whatever came after.
+        if len(self.refs) > 8 and not self.rig.chip.hardware and self.near():
+            errors = self.has()[2]
+            self.refs = [r for r in self.refs if r.state == "unsure" or (errors - r.past[0]) & 0xFFFF < 0x8000] or self.refs
         self.tell()
 
     slowed = None
