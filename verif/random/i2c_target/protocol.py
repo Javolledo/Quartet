@@ -89,7 +89,7 @@ TRANSFER = sessions.Group("i2c_target.transfer", {
     "SDA changes": ["with the clock", "in the middle", "at the last moment"],
     "START hold": NEAR, "STOP set-up": NEAR, "free before": NEAR,
     "turn": sessions.TURN, "part": sessions.PART,
-}, crosses=[("version", "kind", "rate"), ("version", "rate", "shape"), ("kind", "written"), ("kind", "read"),
+}, crosses=[("version", "kind", "rate"), ("version", "rate", "shape"), ("version", "written"), ("version", "read"),
             ("kind", "register"), ("rate", "SDA changes"), ("version", "free before"), ("rate", "turn"), ("rate", "part")])
 # A transfer for somebody else: the chip must not drive SDA at any time
 OTHERS = sessions.Group("i2c_target.others", {
@@ -275,7 +275,7 @@ def near(s, limit, least):
 
 def draw_place(s, clusters):
     version, mode = s.choice((("thread", "standard"), ("thread", "fast"), ("thread", "fast"), ("line unit", "fast"),
-                              ("line unit", "fast_plus"), ("line unit", "fast_plus")))
+                              ("line unit", "fast_plus"), ("line unit", "fast_plus"), ("line unit", "standard")))
     rise = s.choice(("none", "middle", "slowest of the mode"))
     rise_ns = {"none": 0, "middle": s.rng.uniform(10, RISE[mode] - 10), "slowest of the mode": RISE[mode]}[rise]
     sda, scl = s.rng.sample(isa.DRIVE_PINS[:8], 2)
@@ -571,10 +571,15 @@ async def session(dut, s):
             by = s.choice(("start", "stop"))
             if part["read"]:
                 byte = s.rng.randrange(0, part["count"] + 1)
-                bits = s.rng.randrange(0 if byte else 1, 8)             # before the first bit: the last byte was acknowledged
+                # Before the first bit of a byte read: the last byte was acknowledged. After the eighth: the controller
+                # leaves SDA high in the clock of its answer and makes a START there. (A STOP there, after an
+                # acknowledge, is `last` of the part.)
+                bits = s.rng.randrange(0, 9 if byte and by == "start" else 8)
             else:
                 byte = s.rng.randrange(0, len(part["data"]) + 1)
-                bits = s.rng.randrange(1, 8)
+                # Before the first bit of a byte written is where the standard has a START or a STOP: not a cut.
+                # Before the first bit of the address it is a transfer with nothing in it
+                bits = s.rng.randrange(0 if byte == 0 else 1, 8)
             if "eighth" in OPEN_FAULTS and version == "line unit" and (byte, bits, by) == (0, 7, "start"):
                 bits = 6
             part["cut"], part["last"] = (byte, bits, by), "nack"
@@ -732,6 +737,8 @@ async def session(dut, s):
                     got.append((value, bits))
                     break
                 got.append((value, 8))
+                if cut and cut[0] == number:
+                    break                               # the START comes in the clock of the answer
                 last = number == part["count"]
                 if last and part["last"] == "ack":
                     break                               # the acknowledge comes with the STOP
@@ -755,6 +762,8 @@ async def session(dut, s):
             step = {whole}
             if version == "line unit" and part["last"] == "ack" and not cut:
                 step = {whole + 1}
+            elif version == "line unit" and cut and cut[0] > 0 and cut[1] == 8:
+                step = {whole}                          # SDA was high when SCL rose: a refusal, and then the START
             elif version == "line unit" and cut and cut[0] > 0:
                 step = {whole + 2} if got[-1][1] else {whole + 1, whole + 2}
             w.pointers = {(pointer + k) & 0xFF for pointer in good for k in step}
@@ -816,6 +825,7 @@ async def session(dut, s):
             bus.pauses = pauses
             if not legal(parts):
                 return None
+            bus.words = tuple(sorted(in_use(parts)))
             text = "; ".join(describe(part) for part in parts)
             s.note(f"{now():.0f} ns: {text}. low {t['low']:.0f} high {t['high']:.0f} hold {t['hold']:.0f} "
                    f"START {t['hd_sta']:.0f}/{t['su_sta']:.0f} STOP {t['su_sto']:.0f} free {t['buf']:.0f}, pauses {pauses}")
@@ -881,6 +891,22 @@ async def session(dut, s):
             last = ", acknowledge and STOP in one clock" if part["read"] and part["last"] == "ack" else ""
             return f"0x{part['head']:02X} {what}{cut}{last}, then {part['end']}"
 
+        def in_use(parts):
+            """The words that a plan writes or reads, as far as the session knows where it begins."""
+            words, pointers = set(), set(w.pointers)
+            for part in parts:
+                if not part["ours"]:
+                    continue
+                if not part["read"] and part["data"]:
+                    first = part["data"][0]
+                    words |= {((first + k) & 0xFF) >> 1 for k in range(len(part["data"]) - 1)}
+                    pointers = {(first + len(part["data"]) - 1) & 0xFF}
+                elif part["read"] and len(pointers) == 1:
+                    first = min(pointers)
+                    words |= {((first + k) & 0xFF) >> 1 for k in range(part["count"])}
+                    pointers = {(first + part["count"]) & 0xFF}
+            return words
+
         def legal(parts):
             """A START or a STOP in a byte that the target sends needs a 1 from it there: the controller can only
             pull SDA down. So the session must know what the register holds, and the host must leave it alone."""
@@ -901,7 +927,8 @@ async def session(dut, s):
                         return False
                     register = (min(pointers) + cut[0] - 1) & 0xFF
                     values = model.byte(register)
-                    if len(values) != 1 or not min(values) >> (7 - cut[1]) & 1 or {register, register ^ 1} & written:
+                    high = cut[1] == 8 or min(values) >> (7 - cut[1]) & 1       # in the ninth clock the target sends nothing
+                    if len(values) != 1 or not high or {register, register ^ 1} & written:
                         return False
                     w.reserved.add(register >> 1)
                 pointers = {(pointer + part["count"]) & 0xFF for pointer in pointers}
@@ -923,6 +950,13 @@ async def session(dut, s):
             free = s.chance(0.15)
             period = t["low"] + t["high"]
             after = s.rng.uniform(0, clocks * period + t["hd_sta"])
+            if not free and s.chance(0.3):
+                # Aimed: a write of a pair, and the controller holds the clock after the acknowledge of the high byte.
+                # The stop comes there, where the high byte waits for the low one
+                parts = [dict(read=False, end="stop", cut=None, last="nack", count=0, head=ours << 1, ours=True,
+                              data=bytes([2 * s.rng.randrange(128), s.rng.randrange(256), s.rng.randrange(256)]))]
+                bus.pauses = {29: (80_000, "low")}
+                after = t["hd_sta"] + 29 * period + s.rng.uniform(5_000, 40_000)
             length = s.choice((s.rng.uniform(3_000, 100_000), s.rng.uniform(100_000, 400_000)))
             w.hold = True
             while w.calling:
@@ -932,11 +966,17 @@ async def session(dut, s):
             before = [model.now(index) for index in range(128)]
             state = {}
 
+            def waits():
+                """True if the target has acknowledged a byte for an even register and its low byte has not come."""
+                part, whole = parts[0], (bus.clock - 19) // 9           # data bytes whose acknowledge is over
+                return (not free and bus.state == "write" and bus.clock < 9 * (1 + len(part["data"])) and whole >= 1
+                        and (part["data"][0] + whole - 1) % 2 == 0)
+
             async def stopper():
                 await delay(after)
-                state.update(asked=now(), when=bus.state, held=w.held is not None,
-                             number=bus.clock)
+                state.update(asked=now(), when=bus.state, held=waits(), number=bus.clock)
                 await chip.stop(place["thread"], place["cluster"])
+                state["held"] &= waits()                # the stop takes the host some time: true at both ends
                 await delay(length)
                 await chip.start(place["thread"], place["cluster"])
                 state["started"] = now()

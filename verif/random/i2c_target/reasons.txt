@@ -1,0 +1,10 @@
+# Bins of the I2C target that stay empty, and why. One line: item | bin | reason. `*` stands for any text.
+i2c_target.setup.version x mode x rise | thread x fast_plus x * | cannot happen: the thread alone goes up to 492 kbit/s, and `add` asks for the line unit above 400,000 bit/s
+i2c_target.setup.version x mode x chip ppm | thread x fast_plus x * | cannot happen: the thread alone goes up to 492 kbit/s, and `add` asks for the line unit above 400,000 bit/s
+i2c_target.others.address x kind | general call x read | cannot happen: address 0 with the read bit is the START byte, which is one of the reserved addresses
+i2c_target.cut.by x after bit x byte | * x 0 x register number | not a cut: before the first bit of a byte written is where the standard has a START or a STOP, and i2c_target.transfer has those
+i2c_target.cut.by x after bit x byte | * x 0 x data written | not a cut: before the first bit of a byte written is where the standard has a START or a STOP, and i2c_target.transfer has those
+i2c_target.cut.by x after bit x byte | * x 8 x address | cannot happen: in that clock the target holds SDA low, its acknowledge
+i2c_target.cut.by x after bit x byte | * x 8 x register number | cannot happen: in that clock the target holds SDA low, its acknowledge
+i2c_target.cut.by x after bit x byte | * x 8 x data written | cannot happen: in that clock the target holds SDA low, its acknowledge
+i2c_target.spike.wire x SCL is x bus | * x low x free | cannot happen: SCL is high on a free bus

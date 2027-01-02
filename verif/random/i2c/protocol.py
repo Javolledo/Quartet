@@ -677,6 +677,9 @@ async def session(dut, s):
             args, kind = draw_safe(3)
             labels = clock_labels(1, len(args[1]) - 1, args[2])
             clock = s.rng.randrange(len(labels) - 1)
+            conditions = [k for k, label in enumerate(labels) if label[0] == "condition"]
+            if conditions and s.chance(0.2):
+                clock = conditions[0]                   # one clock in forty: it needs help to be hit
             ns = limit_ns * s.rng.uniform(1.3, 1.8) + 3 * period
             start = now()
             holder = chip.spawn(hold_at(hold_scl, clock, ns))
