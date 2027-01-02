@@ -149,6 +149,8 @@ class Monitor:
     async def run(self):
         rig = self.rig
         bit, last, due = rig.chip_bit, 1, None
+        if not rig.chip.hardware:
+            self.ring()
         while True:
             ref = self.ref
             if ref.state == "idle" and due is None:
@@ -224,7 +226,7 @@ class Monitor:
     def hunting(self):
         """Between frames every edge is a start bit, wherever it is: hard synchronisation (13.9.3)."""
         return (any(ref.state in ("idle", "suspend") or ref.state == "intermission" and ref.count == 2 for ref in self.refs) and
-                all(ref.state in ("idle", "suspend", "intermission", "delimiter") for ref in self.refs))
+                all(ref.state in ("idle", "suspend", "intermission", "delimiter", "unsure") for ref in self.refs))
 
     def step(self, seen, tx, besides=()):
         """One bit. besides: references that do not take it."""
@@ -335,6 +337,7 @@ class Monitor:
         for ref in self.refs:
             ref.received = self.ref.received
         self.base = None
+        self.tell()
 
     def counted(self, *chip):
         """These are TEC, REC and the errors of the chip."""
@@ -749,6 +752,7 @@ class Rig:
                     e = ref.events[i]
                     ref.events[i] = type(e)(e.kind, {**e.info, "taken": i == new[-1]}, e.when)     # the references share their events. False: lost
             self.monitor.refs = [ref for ref, _ in good]
+            self.monitor.tell()                                 # now, because on a free bus the next bit can be far away
             return True
         self.monitor.fail(f"the driver gives a frame that was not received: {got}")
 
