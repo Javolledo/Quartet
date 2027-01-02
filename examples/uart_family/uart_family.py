@@ -107,7 +107,8 @@ class Midi:
         self.port.send(stream)
 
     def read(self):
-        """The messages that are complete, in order. A real time byte comes out at once, wherever it was."""
+        """The messages that are complete, in order. A real time byte comes out at once, wherever it was. A system
+        exclusive that another status byte ends comes without its F7."""
         found = []
         for byte in self.port.receive():
             if byte.framing or byte.lost:
@@ -116,11 +117,12 @@ class Midi:
                     continue
             value = byte.data
             if value >= 0xF8:
-                found.append(bytes((value,)))
+                if value not in (0xF9, 0xFD):           # not defined: to be ignored
+                    found.append(bytes((value,)))
                 continue
             if value >= 0x80:
-                if self.status == 0xF0 and value == 0xF7:
-                    found.append(b"\xF0" + self.data + b"\xF7")
+                if self.status == 0xF0:
+                    found.append(b"\xF0" + self.data + (b"\xF7" if value == 0xF7 else b""))
                 self.status, self.data = (None if value == 0xF7 else value), b""
             elif self.status is None:
                 continue

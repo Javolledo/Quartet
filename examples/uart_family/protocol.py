@@ -158,6 +158,19 @@ async def midi_in_spoilt(dut):
         chip.report.clean()
 
 
+@cocotb.test(skip=RTL)
+async def midi_in_cut(dut):
+    """Any status byte but those of real time ends a system exclusive: both messages come. F9 and FD are not defined:
+    they are ignored, and the running status stays."""
+    async with chip_for(dut) as chip:
+        bench = await midi_bench(chip, ppm=10_000)
+        await bench.peer.send_bytes([0xF0, 1, 0xF8, 2, 0x90, 60, 96, 61, 0xF9, 0xFD, 97])
+        await delay(500_000)
+        got = await bench.run(lambda midi: midi.read())
+        assert got == [b"\xF8", b"\xF0\x01\x02", lib.note_on(1, 60, 96), lib.note_on(1, 61, 97)], got
+        chip.report.clean()
+
+
 # -- DMX512 ---------------------------------------------------------------------------------------------------------
 async def edges(wire, seen):
     while True:
