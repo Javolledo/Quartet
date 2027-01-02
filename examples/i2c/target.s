@@ -21,6 +21,7 @@
 
 ; r0 register number, r2 word address, r3 the word of a write, r4 bit count, r5 return address
         ldi r0, 0                   ; a read before any write starts at register 0
+        st r0, [HELD]               ; RUN keeps the page, but the old write cannot continue
 idle:   hi SDA
         waitp SDA, 1
 stopped:                            ; SDA has just been high: the next START may be here already, SDA low

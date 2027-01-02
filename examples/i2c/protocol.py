@@ -1283,6 +1283,29 @@ TROUTES = {TSDA: 0, TSCL: 1}
 
 
 @cocotb.test()
+@cocotb.parametrize(mode=["fast", "fast_plus"])
+async def target_stop_with_high_byte(dut, mode):
+    """Stop the thread before the low byte. No part of the old write may reach another register."""
+    before = bytes(range(12))
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, mode, check=False, registers=before)
+        await bench.load()
+        master = bench.master
+        master.clocks = 0
+        await master._start()
+        for value in (SENSOR << 1, 8, 0xAB):
+            assert await master._send(value, device.I2cResult())
+        await delay(5_000)
+        assert await chip.read(0, bench.sensor.page + lib.HELD)
+        await chip.stop(0)
+        await chip.start(0)
+        await delay(5_000)
+        await master._stop()
+        assert not await chip.read(0, bench.sensor.page + lib.HELD)
+        assert await bench.host("read", 0, len(before)) == before
+
+
+@cocotb.test()
 async def target_short_answer(dut):
     """The controller releases its acknowledge at the fall, even after an odd register."""
     content = bytes([0xA5, 1, 0x3C, 0x96])

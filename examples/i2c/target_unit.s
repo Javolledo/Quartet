@@ -26,6 +26,7 @@
 ; r0 register number, r1 scratch, r2 word address, r3 own address byte, r4 zero, r5 return address,
 ; r6 next byte to send, r7 flags and received byte
         ldi r0, 0                   ; a read before any write starts at register 0
+        st r0, [HELD]               ; RUN keeps the page, but the old write cannot continue
         ldi r4, 0
 
 idle:   li r1, LISTEN
