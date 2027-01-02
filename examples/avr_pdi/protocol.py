@@ -880,3 +880,47 @@ async def test_planted_error(dut):
         await chip.load(board)
         await other.enable()
         assert await other.ask([0x80], 1) == [None]
+
+
+@cocotb.test()
+async def test_device_old_events(dut):
+    """A byte (LU.RXF) or collision (LU.EV0) seen while stopped is discarded on restart; the next command works."""
+    board = Board()
+    add(board, role="device", locked=False, keeper=True, memory=b"\x5a\xc3")
+    async with Chip(dut, WIRES) as chip:
+        other, listener = start(chip, "device", hz=500e3, late=100)
+        await chip.load(board)
+        await other.enable()
+        assert await other.ask([0xC2, 5, 0x82], 1) == [5]
+
+        # Old LU.RXF: a byte arrives while thread 0 is stopped
+        await chip.stop(0)
+        other.send([0xC1])                              # STCS RESET without its operand
+        await other.done()
+        await delay(5_000)
+        await chip.start(0)
+        await delay(5_000)
+        assert await other.ask([0x82], 1) == [0], "old LU.RXF consumed or broke the first command after restart"
+        assert await chip.read(0, isa.sys_address("ERR"), 2) == [0, 0]
+
+        # Old LU.EV0: a collision happens on the second stop bit of a 1-byte answer while thread 0 is stopped
+        other.send([0xC2, 6])                           # short guard time (2 bits)
+        await other.done()
+        base = IO_BASE.to_bytes(4, "little")
+        other.collide = True                            # drives 0 on the second stop bit (keeper released wire)
+        other.send([0x0C, *base], listen=True)
+        await other.done()
+        while other.driving or other.uart.bits is None: # wait until start bit of answer is seen (byte is in LU)
+            await delay(500)
+        await chip.stop(0)                              # stops thread 0 before bit 10 (~20 us at 500 kHz)
+        while other.collide:
+            await delay(500)
+        await other.done()
+        await delay(5_000)
+        flags = await chip.read(0, isa.sys_address("FLAGS"))
+        assert flags & 0x0400, f"expected LU.EV0 set, FLAGS={flags:04x}"
+        await chip.start(0)
+        await delay(5_000)
+        assert await other.ask([0x82], 1) == [0], "old LU.EV0 made the restarted device go deaf"
+        assert await chip.read(0, avr_pdi.ERRORS) == 0
+        chip.report.clean()
