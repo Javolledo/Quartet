@@ -21,7 +21,7 @@ for transfer in listener.transfers():               # mosi, miso, and the time o
 - **SPI listen**: both data lines and where each transfer ends. Modes 0 and 3, whole bytes, MSB first. It changes nothing on the bus.
 - **SPI stream**: a device that sends the same words in each transfer. The host changes the address in `WHERE` for the next one.
 
-**Resources**: 1 line unit each. I2S 1 thread, 21 program words, 5 LUTs. Listener 2 threads, 51 words, 7 LUTs. Stream 1 thread, 23 words, 5 LUTs.
+**Resources**: 1 line unit each. I2S 1 thread, 21 program words, 5 LUTs. Listener 2 threads, 51 words, 7 LUTs. Stream 1 thread, 28 words, 5 LUTs.
 
 ## The clock
 
