@@ -24,7 +24,7 @@
         ldih r1, AFTER_LOSS_HIGH
         st r1, [MARK]
 
-loop:   teste LU.RXF
+loop:   teste LU.RXF            ;! old LU.RXF: unread frame arrived while stopped must be delivered with lost mark
         bz send
         ld r1, LU.RXD
         cmp r5, r6
