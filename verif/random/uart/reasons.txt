@@ -1,0 +1,6 @@
+# item | bin | reason
+uart.stopped.sending | True | open fault "stop": RUN 0 while a frame leaves can send it twice (faults/protocol.py, stop_sends_a_frame_twice). The sessions stop the thread only at rest until it is corrected
+uart.stopped.receiving | True | open fault "stop": RUN 0 while a frame arrives can lose it without a word (faults/protocol.py, stop_loses_a_frame)
+uart.stopped.frames | more | the same open fault: at rest the length of the stop does not count
+uart.stopped.sending x receiving | * x True | the same open fault
+uart.stopped.sending x receiving | True x * | the same open fault
