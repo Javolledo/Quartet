@@ -344,6 +344,7 @@ PLACES = {                              # (file, code): values, from the page of
     ("spi_tap/trigger.s", "ld r3, PAIR.8"): lambda page, partner, names, chip: partner[8:9] if partner[7] else [],
     ("spi_tap/trigger.s", "jr r6"): lambda page, partner, names, chip: [partner[10] & 0xFF],
     ("usb/usb.s", "jr r1"): lambda page, partner, names, chip: usb_orders(page, names),
+    ("usb/usb.s", "ret"): lambda page, partner, names, chip: [page[names["AT_LISTEN"]["value"]]],    # the other one is `call send`
     ("usb_full/answer.s", "jr r0"): lambda page, partner, names, chip: jobs(names, chip),
 }
 OF_THE_CHIP = {                         # not words of a driver
