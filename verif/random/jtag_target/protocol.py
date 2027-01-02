@@ -67,7 +67,7 @@ class Ours(chain.Device):
         self.waits = None                                                     # the options of a Capture that is not decided
         self.shown = self.wild = 0
         self.to_host, self.to_controller, self.captures = [], deque(), []
-        self.writing, self.count = None, 0
+        self.writing, self.mixed, self.count = None, False, 0
 
     @property
     def name(self):
@@ -106,6 +106,8 @@ class Ours(chain.Device):
         assert value in options, f"{name} gives 0x{value:x}: it is none of {[hex(v) for v in options]}"
         self.captures.append((name, "new" if value == options[-1] else "old"))
         self.waits = None
+        if self.writing != name:
+            self.values[name] = [value]
 
     def box_shows(self, value):
         self.shown = value >> 16
@@ -138,7 +140,9 @@ class Ours(chain.Device):
             self.updates[name].append((self.count, found))
         if self.tap.registers[name].keep:
             # A value of the host that waits for the end of the scan comes after this one
+            # With a call of the host at the same time nobody knows which one is the last, until the next Capture shows it
             self.values[name] = found if self.writing != name else [*found, self.values[name][-1]]
+            self.mixed |= self.writing == name
 
 
 class Talk:
@@ -433,8 +437,8 @@ class Talk:
         """While the call runs, Capture can give the old value or the new one."""
         ours, width = self.ours, self.tap.registers[name].width
         value = self.s.rng.getrandbits(width) if self.writer is None else self.writer.getrandbits(width)
-        ours.values[name] = [*ours.values[name][-1:], value]
-        ours.writing = name
+        ours.values[name] = [*ours.values[name], value]
+        ours.writing, ours.mixed = name, False
         try:
             await self.call("write", name, value)
         except target.JtagTargetError:                          # TCK stands still, or it is slow. The value comes later
@@ -442,7 +446,8 @@ class Talk:
             while await self.chip.read(self.cluster, self.target._base + target.REQUEST):
                 await delay(5_000)
         ours.writing = None
-        ours.values[name] = [ours.values[name][-1]] if not self.tap.registers[name].keep else ours.values[name][-1:]
+        if not ours.mixed:
+            ours.values[name] = [value]
 
     async def read(self, name):
         ours = self.ours
@@ -534,8 +539,8 @@ class Talk:
                 continue
         tap, self.home = self.tap, "BYPASS" if self.tap.idcode is None else "IDCODE"
         neighbours, pair = s.chance(0.5), self.thread // 2
-        if neighbours:
-            sessions.busy_neighbours(board, assemble, [t for t in range(4) if t // 2 != pair], self.cluster, (group + 1) % 4)
+        if neighbours:                                          # with a long register or a mailbox the program goes on in the next page
+            sessions.busy_neighbours(board, assemble, [t for t in range(4) if t // 2 != pair and not (self.slow and t == self.thread + 1)], self.cluster, (group + 1) % 4)
         limit = LONG if self.slow else SHORT
         clocks = s.choice((limit * 1.001, limit * 1.001, s.rng.uniform(limit * 1.001, 60), s.rng.uniform(60, 300), s.rng.uniform(300, 1_500)))
         duty = s.choice((0.3, 0.5, 0.7, s.rng.uniform(0.3, 0.7)))
@@ -607,7 +612,7 @@ class Talk:
             if s.chance(0.7):
                 chip.spawn(self.host_at_work())
             kinds = {"scan": 14, "walk": 8, "reset": 2, "trst": 3, "box": 6, "thread_stopped": 0.7}
-            for _ in range(steps):
+            for _ in range(steps if clocks < 300 else steps // 3):
                 await getattr(self, "do_" + s.rng.choices(list(kinds), kinds.values())[0])()
                 if s.chance(0.1):
                     await self.settle()

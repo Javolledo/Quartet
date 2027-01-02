@@ -1,0 +1,2 @@
+ps2.kbd.inhibit.at x half | idle x low | between two frames the clock is high
+ps2.kbd.inhibit.at x half | 11 x high | after the eleventh clock the frame has ended: that is idle

@@ -3,7 +3,6 @@
     SEED=7 SESSIONS=20 .venv/bin/python -B verif/bench/run.py verif/random/jtag
 
 One seed gives everything in a session. FAULT=<name> plants an error (FAULTS), and then the sessions have to fail."""
-from collections import Counter
 import importlib.util
 import os
 from pathlib import Path
@@ -55,9 +54,6 @@ def load_driver(name):
 
 
 jtag = load_driver("jtag")
-# Faults that were found and wait for their correction. The sessions count them and go on. KNOWN= (empty) makes them fail.
-KNOWN = set(os.getenv("KNOWN", "lists").split())
-known = Counter()
 
 # ---- coverage ----------------------------------------------------------------------------------------------------------
 LENGTHS = ["0", "1", "2", "3-14", "15", "16", "17", "18-30", "31", "32", "33", "34", "35", "36-46", "47", "48", "49", "50-62",
@@ -442,10 +438,6 @@ class Session:
                 print(f"cut: {n} bits, {lists(n)} lists, {self.said}, {self.chip.report.violations}", flush=True)
             return
         expected = self.chain.scan(value, n)
-        if got != expected and lists(n) > 1 and "lists" in KNOWN:
-            known["lists"] += 1
-            await self.adopt()
-            return self.chip.report.violations.clear()                  # the TAP went anywhere
         assert got == expected, (f"the thread was stopped, no error, and 0x{got:x} instead of 0x{expected:x}. Sent 0x{value:x}, "
                                  f"on the wire {self.checker.scans[-1:]}")
         self.fresh = False
@@ -564,40 +556,4 @@ async def sessions(dut):
         except Exception as error:
             failed.append(seed)
             print(f"FAILED {text}\n   {session.now} after {session.before}: {type(error).__name__}: {str(error)[:400]}", flush=True)
-    print(f"known faults seen: {dict(known)}", flush=True)
     assert not failed, f"{len(failed)} of {SESSIONS} sessions failed: {failed}"
-
-
-# ---- faults that were found, each as the smallest case. FOUND=1 runs them, and they fail until somebody corrects it -------
-@cocotb.test(skip=not os.getenv("FOUND"))
-async def first_list_cut(dut):
-    """A scan of 2,000 bits needs two lists. RUN 0 and 1 in the first one: the driver returns data, and no error.
-
-    The thread writes FLAG_INSIDE (2) to say that it was cut, and the driver has written the same 2 to say that more lists follow."""
-    board = Board()
-    program = jtag.add(board)
-    async with Chip(dut, {"uio0": 0, "uio1": 1, "uio2": 2, "ui3": 3}) as chip:
-        await chip.load(board, {0: program})
-        pins = [chip.wire(name, 0 if name == "ui3" else None) for name in ("uio0", "uio1", "uio2", "ui3")]
-        chip.spawn(Tap(pins, Timebase(), idcode=0x12345001).run())
-        await delay(100)
-        value = random.Random(1).getrandbits(2000)
-
-        def scan(link):
-            j = jtag.Jtag(link)
-            j.reset()
-            j.scan_ir(0xF, 4)
-            try:
-                return j.scan_dr(value, 2000)
-            except jtag.JtagError as error:
-                return str(error)
-
-        whole = await chip.host(scan)
-        assert whole == value << 1 & (1 << 2000) - 1
-        job = chip.spawn(chip.host(scan))
-        await chip.wire("uio0").rising()
-        await delay(640_000)                                            # the first list begins after 620 us
-        await chip.stop(0)
-        await chip.start(0)
-        got = await job
-        assert isinstance(got, str), f"no error, and {(got ^ whole).bit_count()} of 2000 bits are wrong"

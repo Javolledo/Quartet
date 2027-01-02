@@ -625,7 +625,8 @@ class Talk:
                 assert await chip.host(lambda link: raises(swd.SwdError, self.linked(link).connect, switch=False))
             switch = jtag or s.chance(0.5)
             s.cover(START, target="JTAG" if jtag else "SWD", switch=switch, dirty=dirty)
-            await self.connect("start", s.choice((None, "connect with switch")) if switch else s.choice((None, "connect")), switch)
+            # A target that somebody has used keeps its SELECT and CTRL over a line reset: only connect() writes them
+            await self.connect("start", ("connect with switch" if switch else "connect") if dirty else None, switch)
             kinds = {"transfer": 30, "read back": 5, "wait": 8, "fault": 4, "bad parity": 6, "bad ack": 7, "reconnect": 2, "unplugged": 1.5,
                      "cut call": 2, "thread stopped": 2}
             for _ in range(steps):
