@@ -1,0 +1,2 @@
+# item | bin | reason
+spi_target.stop.* | * | open fault "start": after a stop in a select the thread starts with the line unit as the stop left it, and the next select reads wrong data or writes a register that nobody addressed (faults/protocol.py, first_select_after_a_start and start_in_a_select_writes_registers). The sessions stop the thread only between two selects: spi_target.stop at rest
