@@ -21,6 +21,14 @@ MEMERASE = 0x40084D02                           # struct erase_info_user {u32 st
 LIRC_SET_REC_MODE, LIRC_SCANCODE = 0x40046912, 8
 
 
+def busy(name, argv):
+    """The program that drives the board, or None, from the name of a process and its command line. The one that reads the flash is
+    a Python script: the kernel cuts its name off, and sudo is in front of it."""
+    if name in ("openocd", "openFPGALoader", "picocom"):
+        return name
+    return next((tool for tool in (os.path.basename(word) for word in argv) if tool == "fpgas-acorn-flash"), None)
+
+
 class Tty:
     """/dev/ttyAMA0, raw 8N1."""
 
@@ -113,8 +121,10 @@ class Pi:
             with contextlib.suppress(OSError):
                 with open(path) as handle:
                     name = handle.read().strip()
-                if name in ("openocd", "openFPGALoader", "picocom") and int(path.split("/")[2]) not in mine:
-                    found.append("%s runs, process %s" % (name, path.split("/")[2]))
+                with open(path.replace("/comm", "/cmdline")) as handle:
+                    tool = busy(name, handle.read().split("\0"))
+                if tool and int(path.split("/")[2]) not in mine:
+                    found.append("%s runs, process %s" % (tool, path.split("/")[2]))
         if not ignore_who:
             ours = set()
             for pid in mine:

@@ -41,7 +41,7 @@ def test(rig, bitstream):
     rig.control(status != 0 and "is the bitstream loaded" in text, "acorn.py id before the load fails",
                 (text.strip().splitlines() or [""])[-1])
     if not rig.passed:
-        raise Failed("the card answers already: press Reset on the board page, then start again")
+        raise Failed("the card answers already: `acorn.py release` first, and when it ends with 0, Reset on the board page")
     digest = hashlib.sha256(bitstream.read_bytes()).hexdigest()
     known = bitstreams.find(digest)
     if not rig.check(known, "the SHA-256 of the file on the Pi is in pi/bitstreams.py", digest):

@@ -404,6 +404,13 @@ finally:
 """
 
 
+LEAVE_FLASH = """import acorn
+with acorn.open_board() as card:
+    card.flash(True)
+    print("flash %(flash_on)d %(flash_ready)d" % card.status())
+"""
+
+
 @cocotb.test(skip=not os.getenv("OPENOCD"))
 async def test_cli(dut):
     """The command line of acorn.py, acorn.link() and the card of fpga/acorn/pi/rpi.py, each as a process of its own,
@@ -452,6 +459,10 @@ async def test_cli(dut):
         assert "FAIL" not in text, text
         assert control(await run(command, "id")) >> acorn.C_ON & 15 == 0, "selftest leaves a wire connected"
         assert "1024 of 1024 words of seed 100 equal" in await run("-c", WORDS)
+        assert await run("-c", LEAVE_FLASH) == "flash 1 1"          # a program that ends with the flash in hand
+        assert int(dut.dut.flash_released.value) == 0
+        assert "are released" in await run(command, "release")
+        assert int(dut.dut.flash_released.value) == 1
         said = await run(command, "id", deaf=True)
         assert "openocd" in said or "bitstream" in said, said
         seen = notes.read_text().splitlines()

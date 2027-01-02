@@ -19,6 +19,8 @@ come from the environment, and stay as they are without it:
 Command line: `python3 acorn.py id` says what answers, and `python3 acorn.py selftest [stage ...]` runs
 sw/demo_board/selftest.py on the virtual pins, and ends with 0 (passed), 1 (failed), or 3 if nothing failed but JTAG was too
 slow to measure all. Both release the four wires only for selftest.
+`python3 acorn.py release` releases the wires and the configuration flash, and resets the chip. **It has to end with 0 before a
+Reset of the Pi or another load of the FPGA:** either of them in the middle of an order would take CS away from the flash guard.
 
 Runs in CPython 3.11.
 """
@@ -151,6 +153,14 @@ class Card:
         self._set(C_FLASH, 1, int(on))
         if on and not self.status()["flash_ready"]:     # the spare clocks take 2 us, less than a scan
             raise RuntimeError("the guard of the flash does not start")
+
+    def release(self):
+        """Wires and flash released, and the chip reset. Whether the guard has let go of the flash: it has raised CS and is off.
+        Only then may the FPGA be loaded again or the Pi be reset."""
+        self.clear()
+        self.reset()
+        status = self.status()              # the guard needs 12 clocks for it, less than a scan
+        return not status["flash_on"] and not status["flash_ready"]
 
 
 class Pins:
@@ -369,7 +379,11 @@ class OpenOcd:
         with contextlib.suppress(OSError, RuntimeError):
             self.command("shutdown")
         self.socket.close()
-        self.process.wait(timeout=10)
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:           # while it lives nobody else can release the flash
+            self.process.kill()
+            self.process.wait(timeout=10)
         self.log.close()
         # The JTAG lines go back to inputs, as the pages of fpgas.online ask.
         for gpio in (8, 9, 10, 11) if self.on_pi else ():
@@ -419,6 +433,11 @@ def main(arguments):
             results = selftest.run(card.link, card.pins, chip_hz=card.hz, sure=SURE, edges=EDGES, **options)
             wrong = [entry for entry in results.values() if not entry["ok"]]
             return 0 if not wrong else 3 if all(entry.get("late", 0) == len(entry["errors"]) > 0 for entry in wrong) else 1
+        if command == "release":
+            released = card.release()
+            print("the wires and the flash are released: a Reset or a load may come" if released
+                  else "THE FLASH IS NOT RELEASED: no Reset and no load")
+            return int(not released)
         status = card.status()
         print("clock %d Hz, chip ID 0x%04X, SIZE 0x%04X, control 0x%X"
               % (card.hz, card.link.read_word(7, 0), card.link.read_word(7, 1), status["control"]))

@@ -12,6 +12,7 @@ from rig import CHIP_INPUTS
 from uart import RX_HEAD, RX_RING, RX_SIZE, RX_TAIL, TX_HEAD, TX_RING, TX_SIZE, TX_TAIL
 
 LEVEL, ENABLE = isa.PIN_LEVEL, isa.PIN_ENABLE
+GUARD_HOLDS = "guard-holds"                     # the guard keeps the flash for ever once it has had it
 SCAN_S = 0.0003                                 # a guess: the round trip to OpenOCD, besides the bits
 TCK_HZ = 600_000                                # a guess, T0 measures it
 MISO_NS = 26                                    # the way to the flash of the card and back: between the samples of run 5
@@ -74,11 +75,15 @@ class FakeChip:
         self.remote = []                        # scancodes on their way
         self.flash_closed, self.selection = 0, b""     # the guard, and what the flash of the card got since CS fell
         self.flash_orders = []                  # all that it got
+        self.flash_scans = 0                    # scans with the flash in hand
 
     # -- JTAG ---------------------------------------------------------------------------
     def scan(self, ir, data, bits):
         self.world.scans += 1
         self.world.bits += bits
+        if self.control >> C_FLASH & 1:
+            self.flash_scans += 1
+        self.world.scanned()
         self.world.advance(SCAN_S + bits / (60_000 if self.fault("slow-jtag") and self.kind("target") else TCK_HZ))
         if not self.loaded:
             self.trespasses += ir == USER1 or ir == USER2 and data >> REG_W - 1 & 1
@@ -98,7 +103,8 @@ class FakeChip:
 
     def status(self):
         values = {"magic": acorn.MAGIC, "clk_div": acorn.VCO_HZ // self.hz, "control": self.control & (1 << C_FLASH) - 1,
-                  "flash_on": self.control >> C_FLASH, "flash_ready": self.control >> C_FLASH, "flash_here": 1,
+                  "flash_on": self.control >> C_FLASH, "flash_here": 1,
+                  "flash_ready": self.control >> C_FLASH | (self.fault(GUARD_HOLDS) and self.flash_scans > 0),
                   "flash_closed": self.flash_closed, "flash_started": 1,
                   "uio": sum(self.uio_in(n) << n for n in range(8)),
                   "uo": sum(int(bool(self.pin_words.get("uo%d" % n, 0) & LEVEL)) << n for n in range(8))}

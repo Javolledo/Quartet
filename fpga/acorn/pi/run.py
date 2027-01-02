@@ -124,12 +124,13 @@ def run_test(rig, name, bitstream, before):
     except Exception as error:                  # noqa: BLE001 - every test reports and the run goes on
         rig.check(False, "ran to its end", "%s: %s" % (type(error).__name__, error))
     finally:
-        rig.unwind()
-        try:
-            rig.close_card()
-        except Exception as error:              # noqa: BLE001
-            rig.check(False, "closing OpenOCD", str(error))
-        restore(rig, before)
+        with common.no_interrupts():            # also between the steps
+            rig.unwind()
+            try:
+                rig.close_card()
+            except Exception as error:          # noqa: BLE001
+                rig.check(False, "closing OpenOCD", str(error))
+            restore(rig, before)
     rig.check(rig.controls > 0, "its negative control ran")
     missed = rig.passed and name in rig.unmeasured
     rig.log.add("end", name, common.NOT_MEASURED if missed else "passed" if rig.passed else "FAILED", common.NOT_MEASURED if missed else rig.passed,
@@ -137,19 +138,30 @@ def run_test(rig, name, bitstream, before):
     return rig.passed
 
 
+NO_RESET = "NO RESET and no load of the FPGA before `acorn.py release` has ended with 0"
+
+
 def final(rig, before, loaded):
-    """Rule 5: wires released, and the Pi as it was. loaded: our design has to be there. If another one answers nothing is written."""
+    """Rule 5: wires and flash released, and the Pi as it was. loaded: our design has to be there. If another one answers nothing is
+    written. Twice, if the first time fails: an OpenOCD that has died is no reason to leave the flash with the chip."""
     rig.name, rig.passed = "END", True
     with common.no_interrupts():
-        try:
+        released, error = None, None
+        for _ in range(2):
             try:
-                rig.fresh()
-            finally:                            # OpenOCD ends also if it is not our design that answers
-                rig.close_card()
-        except Exception as error:              # noqa: BLE001 - before T0 there is no chip to release
-            rig.info("the card could not be reached: %s" % error)
-            if loaded:
-                rig.check(False, "our design still answers")
+                try:
+                    released = rig.release_flash()
+                finally:                        # OpenOCD ends also if it is not our design that answers
+                    rig.close_card()
+            except Exception as failure:        # noqa: BLE001 - before T0 there is no chip to release
+                error = failure
+                rig.info("the card could not be reached: %s" % failure)
+            if released is not None:
+                break
+        if released is not None:
+            rig.check(released, "the guard has released the flash: a Reset or a load may come", None if released else NO_RESET)
+        elif loaded:
+            rig.check(False, "our design still answers", "%s. %s" % (error, NO_RESET))
         restore(rig, before)
         after = step(rig, "look at the Pi", snapshot, rig)
         rig.check(after == before, "the pins and the overlays of the Pi are as before")
