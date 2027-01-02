@@ -53,7 +53,8 @@ verif/sigrok/sim_build/venv/bin/python examples/pulse_family/sigrok_cases.py --b
 - LED lamps read a bit inside of a window of one clock (17 ns), which needs the line unit. A SK6812 may have a 0 of
   0.45 us and a 1 of 0.45 us: no sample tells them apart. The chip takes each 1 of the table and a 0 up to 0.433 us.
   The lamps pass nothing on to a next LED.
-- Sending: 20 clocks a step, 76 a bit at least. `quartet.timing` does not prove it; the tests look at the flag `late`.
+- Sending: 24 clocks a step (16 the first one of a 0), 76 a bit. More around the bits and between messages without a gap:
+  72 and 184. The driver refuses less.
 - The CEC initiator stops as soon as the line is low while it lets go (HDMI 1.4, CEC 9). So of two that start together
   the one with the faster clock can win, not the lower address. It does not look in the last 64 clocks (1 us) before
   its own edges. The follower takes starts of 3.45 to 3.99 ms low and 4.25 to 4.75 ms in all: 50 to 90 us more than
