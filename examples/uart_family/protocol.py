@@ -633,3 +633,99 @@ async def sdi12_sensor_spoilt(dut):
         got = await bench.run(lambda sensor: (sensor.read(), sensor.bad))
         assert got == ([], 1), got
         chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+@cocotb.parametrize(case=["least", "restart", "others", "framing", "short_mark", "gap", "pieces"])
+async def sdi12_sensor_rules(dut, case):
+    """least: the shortest break and mark of the standard, with their tolerance. restart: a break cuts a command, and
+    the next one is whole. others: another sensor answers, and then our command comes without a break. framing: a
+    character without its stop bit. short_mark: 4.2 ms after the break and not 8.33. gap: 3 ms inside a command, and
+    1.66 is the most. pieces: 11 ms, so that "M!" comes alone, which is no command for the sensor M."""
+    async with chip_for(dut, **{TX: 0}) as chip:
+        bench = await sdi_bench(chip, "sensor", ppm=0)
+
+        async def send(data, gap_ms=0, inject=None, wake=(16, 10)):
+            if wake:
+                await bench.peer.send_break(bits=wake[0], recovery_bits=wake[1])
+            await bench.peer.send_bytes(data, gap_ns=gap_ms * 1e6, inject_at=inject)
+
+        async def read():
+            bench.rx_wire.release()
+            await delay(3_000_000)
+            return await bench.run(lambda sensor: (sensor.read(), sensor.bad))
+
+        want, bad = [(True, "0M!")], 0
+        if case == "least":
+            await send(b"0M!", gap_ms=1.66, wake=(14.4, 9.52))
+        elif case == "restart":
+            await send(b"0M")
+            await send(b"0M!")
+            bad = 1
+        elif case == "others":
+            await send(b"1M!")
+            await delay(9_000_000)
+            await send(b"10013\r\n", wake=None)
+            await delay(20_000_000)
+            await send(b"0M!", wake=None)
+            want = [(True, "1M!"), (False, "0M!")]
+        elif case == "pieces":
+            await send(b"0")
+            await delay(11_000_000)
+            await send(b"M!", wake=None)
+            want, bad = [], 2
+        else:
+            spoil = {1: device.UartErrorInjection(framing_error=case == "framing")}
+            await send(b"0M!", gap_ms=3 * (case == "gap"), inject=spoil, wake=(16, 5 if case == "short_mark" else 10))
+            want, bad = [], 1
+        assert await read() == (want, bad)
+        await delay(20_000_000)
+        await send(b"0M!", wake=None)                   # the next try, 16.67 to 87 ms later and without a break
+        assert await read() == ([(False, "0M!")], bad)
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+@cocotb.parametrize(case=["asleep", "spoilt", "dead", "awake"])
+async def sdi12_recorder_retry(dut, case):
+    """Standard 7.2. asleep: the sensor hears nothing before 99 ms after the break. spoilt: its first answer has a wrong
+    parity. dead: no answer. awake: wake=False, and one command without a break is enough. The command goes again 16.67
+    to 87 ms after the one before, and one comes later than 100 ms after the break. All that is done three times."""
+    async with chip_for(dut, **{TX: 0}) as chip:
+        bench = await sdi_bench(chip, "recorder", ppm=0)
+        sent, breaks = [], []
+
+        async def sensor():
+            while True:
+                frame = await bench.listener.receive_frame(timeout_ns=300e6)
+                if not frame.framing_ok:
+                    breaks.append(frame.start_ns + 20 * bench.cfg.bit_ns)       # its end
+                    frame = await bench.listener.receive_frame()
+                good([frame, await bench.listener.receive_frame()], b"0!")
+                sent.append((frame.start_ns, get_sim_time("ns")))
+                if case == "dead" or case == "asleep" and frame.start_ns - breaks[-1] < 99e6:
+                    continue
+                await delay(9_000_000)
+                hurt = case == "spoilt" and len(sent) == 1
+                await bench.peer.send_bytes(b"0\r\n", inject_at={0: device.UartErrorInjection(parity_error=hurt)})
+                bench.rx_wire.release()
+                if not hurt:
+                    return
+
+        def ask(recorder):
+            try:
+                return recorder.command("0!", wake=case != "awake")
+            except TimeoutError:
+                return None
+        task = chip.spawn(sensor())
+        got = await bench.run(ask)
+        assert got == (None if case == "dead" else "0"), got
+        counts = dict(asleep=(3, 1), spoilt=(2, 1), dead=(9, 3), awake=(1, 0))
+        assert (len(sent), len(breaks)) == counts[case], (sent, breaks)
+        silences = [(b[0] - a[1]) / 1e6 for a, b in zip(sent, sent[1:])]
+        if case in ("asleep", "dead"):
+            assert all(16.67 <= t <= 87 or case == "dead" and i % 3 == 2 for i, t in enumerate(silences)), silences
+            assert sent[2][0] - breaks[0] > 100e6, sent
+        if case != "dead":
+            await task
+        chip.report.clean()
