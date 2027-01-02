@@ -51,11 +51,11 @@ of them is over, so nobody sees it: `late_silence_is_hidden` measures it. It wou
 [the faults](../../verif/random/faults).
 
 How often: 900 random sessions with the final program, with disturbed bits in the frames and flags, clocks up to 6250 ppm away and late edges.
-All passed, and 16 of them met a line of this table.
+All passed, and 18 of them met a line of this table.
 
 | Rate | Sessions | Met one |
 |---|---|---|
-| 1 Mbit/s | 288 | 15 |
+| 1 Mbit/s | 288 | 17 |
 | 800 kbit/s | 165 | 1 |
 | 500 kbit/s | 142 | 0 |
 | 250 kbit/s | 150 | 0 |
