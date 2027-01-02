@@ -2,7 +2,8 @@
 
 The whole chip, two clusters, closes at **60 MHz** on the xc7a200tfbg484-3 with Vivado 2025.2 and its default strategy. The
 open tools reach 44.58 MHz. The flash guard is proved on Vivado's netlist, and a second reader has read that proof: it may be loaded, under
-[three conditions](#the-second-reader). **On 2 January 2027 it has not been loaded anywhere yet.**
+[three conditions](#the-second-reader). **It has run once on a card, on 2 January 2027: 13 of 14 tests passed, with the flash of the card read at 30 MHz.** One read
+of the 1-Wire thermometer gave an old value, and the cause is not proved ([run 6](PLAN.md#result-run-6)).
 
 ## The bitstream
 
@@ -173,4 +174,4 @@ on purpose, and only a load opens it.
 With a real OpenOCD 0.12 (`OPENOCD=1`, on another computer, which has Docker) the chip at 60 MHz passes `test_openocd`, also with the four scans in one
 line of Tcl, and `test_cli`.
 
-**Not checked:** the whole stage `efpga` through JTAG in simulation (it takes hours; it ran on the boards at 30 MHz), and anything on a board at 60 MHz.
+**Not checked:** the whole stage `efpga` through JTAG in simulation (it takes hours; it ran on the boards at 30 MHz). On a board: [run 6](PLAN.md#result-run-6).

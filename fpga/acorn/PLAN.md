@@ -26,7 +26,7 @@ The output of each run is in [`results/`](results), also of those that fail.
 | 3 | `c855a22` | **T0 to T8b passed, 10 of 10**, with every negative control noticed |
 | 4 | `c855a22` | The same on another board of the same kind: **10 of 10** |
 | 5 | `688bc3f` | The flash of the card, with its own bitstream: **T0 to T2 and T9 to T12 passed, 7 of 7**, with every negative control noticed. The flash is the same before and after |
-| 6 | | At 60 MHz: [planned](#the-run-at-60-mhz), not run yet |
+| 6 | `bcb866d` | The same RTL at **60 MHz**, all tests after one load, on another board than run 5: **13 of 14, so the run has not passed.** T8a failed: one of 11 reads of the thermometer gave an old value. The flash is the same before and after. [Result](#result-run-6) |
 
 Between runs 2 and 3 each test was tried alone on the loaded card ([`trials.txt`](results/trials.txt)). The chip passed. What
 was corrected, all of it outside the chip:
@@ -528,6 +528,46 @@ python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump qu
 
 From the times of runs 3 and 5 it takes about 12 minutes, and 20 with the dumps and the Reset. The limits of the tests add up to 80 minutes.
 
+### Result: run 6
+
+Once, on one board, on 2 January 2027: [`run6.txt`](results/run6.txt), [the two dumps](results/run6-dumps.txt). The commit is the one of the public repository.
+**13 of 14 tests passed. The run has not passed.** The flash, 32 MiB, is the same before and after:
+`884fafb1fc22f0062a791c32fc900b4d587885343eb8cdfde23dd4b68c1f3c3e`. Every negative control was noticed, the guard had released the flash at the end, and the
+Pi was as before.
+
+| Test | Result |
+|---|---|
+| T0 | 59,999,792 Hz over 10 s of the Pi. TCK 249 to 290 kHz |
+| T1 | 12 of 12. `CAP` was measured: 36 edges, with 61 to 66 % of a turn around each |
+| T2, T3, T4 | passed. T3 up to 921,600 baud, both ways at once |
+| T5 | passed, with the new program of `examples/spi_flash` |
+| T6, T7 | passed: 100 of 100 reads of each driver, and 20 of 20 of the DHT11 |
+| **T8a** | **failed.** Infrared and DHT11 right after 10 of 10 swaps, 102 reads of the memory and 206 of the temperature right. Of 11 reads of the thermometer one gave 23.25 degrees instead of 21.75 |
+| T8b | passed: 20 of 20 replacements, not one byte of 27,912 lost or wrong |
+| T9 | the identity in 20 of 20 at each of the seven rates, up to **30 MHz** |
+| T10 | 84 of 84 reads equal the other tool |
+| T11 | 2,051,024 bytes at 30 and at 15 MHz: both times the SHA-256 that the makers of the card publish. 20.7 kB/s at both |
+| T12 | `35` closes the guard, and nothing but a load opens it |
+
+**T8a, what is certain.** 23.25 degrees is the value with which the program of the thermometer starts. The host had set 21.75 before Linux found the device. The
+program copies the value of the host into what Linux reads only when it gets the order Convert T, and nothing else writes it. So the wrong read was the first
+one, no Convert T had been carried out before it, and the data came over the wire whole, with a right CRC.
+
+**The likely cause, not proved:** the order Convert T of the first read was spoiled on the wire. `w1-gpio` makes each bit in software, and an interrupt makes a bit longer. That was
+measured at 30 MHz (above, "Nothing, explained": 4 of 216 searches failed with the cores busy), and in T8a three loops and the overlays keep the Pi busy. A thermometer that
+misses that order keeps its old value, and a real DS18B20 does the same. Linux does not notice it. **The other possibility is that the chip missed a good order.** This log cannot tell the two apart: it
+does not have `CNT_CONV`, the number of orders that the program has carried out. T6 and T7 at 60 MHz say little about it, as the value is the same in all their reads, and a lost order
+shows only in the first one.
+
+**What would tell them apart,** in another run: the host sets a new value before each read, and the log has `CNT_CONV` and `CNT_READ` of the program. And a recording of the wire for a read in
+which they differ. The condition of T8a stays as it is.
+
+**When the data of the flash comes back.** At 30 MHz on the wire the sample 16.7 ns after the edge is right too, and the one at the edge is not. So on this card, for one block, the way
+back is shorter than 16.7 ns, where the sum of the worst cases says 27.4.
+
+**One difference with the commands above:** `run.py` had `--ignore-who`. Without it, it takes the window of the tmux that the site itself opens for a person, and does not start. `look.py`, which
+knows that window, had found nobody one second before.
+
 ### Checked without the board
 
 All of it with the scripts and the RTL of this commit, at 30 and at 60 MHz:
@@ -549,5 +589,5 @@ All of it with the scripts and the RTL of this commit, at 30 and at 60 MHz:
 - The self-test on the model and with MicroPython (24,798 calls), and its stages `host` and `efpga` on the RTL.
 - `proof/guard.py`: the eight rules, and the spoiled copies rejected.
 
-**Not checked before the run:** the chip at 60 MHz on any board; the time that OpenOCD needs between the scans of one line, and with it whether `CAP` can be measured;
+**Not checked before the run** (the result is above): the chip at 60 MHz on any board; the time that OpenOCD needs between the scans of one line, and with it whether `CAP` can be measured;
 the way back of the flash at 30 MHz.
