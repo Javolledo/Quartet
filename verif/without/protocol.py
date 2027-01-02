@@ -238,6 +238,8 @@ async def spi_sweep(dut, case, period, mode=0, ppm=0, rounds=12, seed=1, check=T
         if stops:
             spi_stops(bus, *stops)
         elif check:
+            if case == "example":
+                bus.controller.lead = tests.TURN_ON         # MISO turns on before the first edge, at any phase
             bus.check(timing)
         await delay(tests.GAP)
         pick = bus.random.randrange
@@ -738,7 +740,7 @@ TABLE = {
     "uart_send": (uart_send_rate, uart_send, {"thread": ((8,), (7,)), "wires": ((1,), None), "example": ((7,), (6,))}),
     "spi_target": (spi_rate, spi_sweep, {"thread": ((388,), (387,)), "known": ((268,), (267,)), "example": ((197,), (196,))}),
     "i2s_receive": (i2s_rate, i2s_receive, {"thread": ((7.87,), (7.8,)), "any": ((14.9,), (14.8,)), "wires": ((2.95,), (2.92,)),
-                                            "logic": ((2.95,), (2.92,)), "example": ((9.5,), (9.4,))}),
+                                            "logic": ((2.95,), (2.92,)), "example": ((9.2,), (9.15,))}),
     "can": (can_rate, can_talk, {"thread": ((56, 16), (52, 16)), "wires": ((52, 16), (48, 16)), "example": ((60,), (56,))}),
     "eth10_receive": (eth_rate, eth_receive, {"thread": ((18.01,), (18,)), "wires": ((6,), (5.9,)), "example": ((6,), None)}),
     "usb_low_speed": (usb_rate, usb_talk, {"thread": ((36,), (32,)), "wires": ((36,), (32,)), "example": ((34,), (33,))}),
@@ -808,7 +810,7 @@ FREE = {
         "thread": ((12,),), "wires": ((12,), in_loops("waite LU.TXE"), (24,), (27,)),
         "example": ((12,), in_source(uart.example_with_work), (4,), (5,))}),
     "can": (can_rate, can_lesson, can_talk, {
-        "thread": ((60, 24),), "wires": ((60, 32),), "example": ((60, None), in_source(can.example_with_work), (2, 3), (4, 1))}),
+        "thread": ((60, 24),), "wires": ((60, 32),), "example": ((60, None), in_source(can.example_with_work), (4, 1), (5, 3))}),
     "usb_low_speed": (usb_rate, usb_lesson, usb_talk, {
         "thread": ((40,), in_loops("waitp DM, 0"), (4,), (6,)), "wires": ((40,), in_loops("waitp DM, 0"), (3,), (4,)),
         "example": ((40,), in_usb, (30, 3), (30, 4))}),

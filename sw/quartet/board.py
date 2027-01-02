@@ -628,7 +628,7 @@ class Board:
         (FABEN); give the pins back to their lines; and RUN last, after SUM and HERR are checked.
 
         previous   the board that the chip holds now. Without it the chip can be in any state: every thread is
-                   stopped and everything is written
+                   stopped and everything is written. After a reset never give it: the chip holds nothing
         restart    threads (numbers, or (cluster, thread)) to start again although they did not change
         """
         new = self._image()

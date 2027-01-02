@@ -21,19 +21,20 @@
 .equ TXC_XOR, 0            ; nonzero only for negative control
 
 ; The host can stop the thread in the middle of a transfer and start it again. The line unit does not stop with it.
-        hi    CS
+; r7 at `main`: FLAGS of the transfer before, with FLAG_HOLD_CS if CS is low. Here it is high.
+start:  hi    CS
 clean:  ld    r0, LU.STAT  ; let it send what it has
         tsti  r0, 3
         bnz   clean
         ldi   r0, CTRL_OFF
         st    r0, LU.CTRL  ; the receiver forgets a part of a word
         ld    r0, LU.RXD   ; and this a word that nobody has read
-        ldi   r0, FLAG_STARTED
-        st    r0, [FLAGS]  ; the host reads it: a transfer that it was waiting for has been cut
+        ldi   r7, FLAG_STARTED
+        st    r7, [FLAGS]  ; the host reads it: a transfer that it was waiting for has been cut
         jmp   free
 
-done:   ld    r2, [FLAGS]
-        tsti  r2, FLAG_HOLD_CS
+done:   ld    r7, [FLAGS]
+        tsti  r7, FLAG_HOLD_CS
         bnz   free
         hi    CS
 free:   ldi   r0, 0
@@ -45,8 +46,11 @@ main:   waite MAIL0        ; it can come without a transfer
         bz    main
         ld    r2, [FLAGS]
         tsti  r2, FLAG_CONTINUE
-        bnz   kept
-        hi    CS           ; a call that was cut can have left it low
+        bz    new
+        tsti  r7, FLAG_HOLD_CS
+        bz    start        ; the select that it belongs to has been cut: say so again, because this header hid it
+        jmp   kept
+new:    hi    CS           ; a call that was cut can have left it low
 kept:   ld    r3, [4]
         st    r3, LU.DIV
         ld    r3, [5]

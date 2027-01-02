@@ -158,6 +158,19 @@ async def midi_in_spoilt(dut):
         chip.report.clean()
 
 
+@cocotb.test(skip=RTL)
+async def midi_in_cut(dut):
+    """Any status byte but those of real time ends a system exclusive: both messages come. F9 and FD are not defined:
+    they are ignored, and the running status stays."""
+    async with chip_for(dut) as chip:
+        bench = await midi_bench(chip, ppm=10_000)
+        await bench.peer.send_bytes([0xF0, 1, 0xF8, 2, 0x90, 60, 96, 61, 0xF9, 0xFD, 97])
+        await delay(500_000)
+        got = await bench.run(lambda midi: midi.read())
+        assert got == [b"\xF8", b"\xF0\x01\x02", lib.note_on(1, 60, 96), lib.note_on(1, 61, 97)], got
+        chip.report.clean()
+
+
 # -- DMX512 ---------------------------------------------------------------------------------------------------------
 async def edges(wire, seen):
     while True:
@@ -447,6 +460,82 @@ async def modbus_client_spoilt(dut):
     await modbus_client_run(dut, spoil=True)
 
 
+MODBUS_ANSWERS = dict(ok=(True, "06 0000 dead"), other_server=(True, "06 0000 dead"), echo=(False, "06 0001 dead"),
+                      echo_many=(False, "10 0000 0001"), short=(False, "03 02 1234"), long_count=(False, "03 04 1234"),
+                      bits=(False, "01 01 05"))
+
+
+@cocotb.test(skip=RTL)
+@cocotb.parametrize(case=list(MODBUS_ANSWERS))
+async def modbus_client_checks(dut, case):
+    """A good frame that is no answer to the request. Of another server: the client waits on, and the right one comes
+    2.6 ms later. The echo of a write or the byte count of a read does not fit: ModbusError."""
+    right, answer = MODBUS_ANSWERS[case]
+    answer = bytes.fromhex(answer)
+    function = answer[0]
+    request = bytes.fromhex({1: "01 0000 000a", 3: "03 0000 0002", 6: "06 0000 dead",
+                             16: "10 0000 0002 04 0001 0002"}[function])
+    async with chip_for(dut) as chip:
+        bench = await modbus_bench(chip, 0, lib.ModbusClient)
+
+        async def server():
+            good(await bench.listener.receive_n(len(request) + 3, timeout_ns=100e6), adu(1, request))
+            for who in (2, 1) if case == "other_server" else (1,):
+                await delay(2_600_000)
+                await bench.peer.send_bytes(adu(who, answer))
+
+        def ask(client):
+            call = {1: lambda: client.read_coils(1, 0, 10), 3: lambda: client.read_holding_registers(1, 0, 2),
+                    6: lambda: client.write_register(1, 0, 0xDEAD), 16: lambda: client.write_registers(1, 0, [1, 2])}
+            try:
+                call[function]()
+            except lib.ModbusError as error:
+                return str(error)
+        task = chip.spawn(server())
+        text = await bench.run(ask)
+        assert (text is None) == right, text
+        await task
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+async def modbus_client_deadline(dut):
+    """Another server never stops. The time for the answer goes on: the client gives up all the same."""
+    async with chip_for(dut) as chip:
+        bench = await modbus_bench(chip, 0, lib.ModbusClient)
+
+        async def others():
+            while True:
+                await bench.peer.send_bytes(adu(2, b"\x06\0\0\0\1"))
+                await delay(2_600_000)
+        chip.spawn(others())
+
+        def ask(client):
+            client.line.patience = 40
+            try:
+                client.write_register(1, 0, 1)
+            except lib.ModbusError as error:
+                return str(error)
+        before = get_sim_time("ns")
+        text = await bench.run(ask)
+        assert "does not answer" in text and get_sim_time("ns") - before < 60e6, text
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+@cocotb.parametrize(silence_us=[1_940, 1_975])
+async def modbus_server_noise(dut, silence_us):
+    """A byte of noise before a good write. 3.5 characters are 2,005 us, and the chip cuts at 1,953: see README.md."""
+    async with chip_for(dut) as chip:
+        bench = await modbus_bench(chip, 0, lambda link, port: lib.ModbusServer(link, port, 1, holding=[0]))
+        await bench.peer.send_bytes(b"\x55")
+        await delay(silence_us * 1_000)
+        await bench.peer.send_bytes(adu(1, b"\x06\0\0\xDE\xAD"))
+        await delay(3_000_000)
+        got = await bench.run(lambda server: (server.poll(), server.holding))
+        assert got == ((1, [0xDEAD]) if silence_us > 1_953 else (0, [0])), got
+
+
 # -- NMEA 0183 ------------------------------------------------------------------------------------------------------
 def sentence(body):
     return b"$%s*%02X\r\n" % (body.encode(), lib.nmea_checksum(body.encode()))
@@ -526,14 +615,33 @@ async def nmea_listener_pynmea2(dut, baud):
     await nmea_listener_run(dut, baud, judged=True)
 
 
+@cocotb.test(skip=RTL)
+async def nmea_listener_strict(dut):
+    """What IEC 61162-1, 7.4, wants a listener to find, each with the right checksum: a character that is not allowed, a
+    wrong length of the address, and no CR LF. Before them, good ones: of a manufacturer, and one of 82 characters."""
+    async with chip_for(dut) as chip:
+        bench = await nmea_bench(chip, 38_400, ppm=0)
+        fine = [sentence("PGRMZ,93,f,3"), sentence("GPTXT," + "~" * 70), sentence("HCHDG,1^F8,,,,")]
+        longest = sentence("PGRM," + "A" * 71)
+        wrong = [longest[:-2] + b"xx", sentence("GPHDG,12\0.0,,,,"), sentence("GPHDG,12\x7F,,,,"),
+                 sentence("GHDG,120.0,,,,"), sentence("GPSHDG,120.0,,,,"), sentence("PGR,1")]
+        assert len(longest) == len(fine[1]) == 82
+        for line in fine + wrong + fine[:1]:
+            await bench.peer.send_bytes(line)
+        await delay(1_000_000)
+        got = await bench.run(lambda nmea: (nmea.read(), nmea.bad))
+        assert got == ([line[:-2].decode() for line in fine + fine[:1]], len(wrong)), got
+        chip.report.clean()
+
+
 @cocotb.test()
 async def slow_fabric(dut):
     """uart_slow.v both ways, one after the other, in a short run that also suits the RTL: 7,200 baud."""
     async with chip_for(dut) as chip:
         bench = await nmea_bench(chip, 7_200, ppm=20_000)
-        want = sentence("PX,1")
+        want = sentence("PXYZ,1")
         heard = bench.hear(len(want))
-        await bench.run(lambda nmea: nmea.send("PX,1"))
+        await bench.run(lambda nmea: nmea.send("PXYZ,1"))
         good(await heard, want)
         await delay(2_000_000)
         await bench.peer.send_bytes(want)
@@ -632,4 +740,100 @@ async def sdi12_sensor_spoilt(dut):
         await recorder("0M!", {1: device.UartErrorInjection(parity_error=True)})
         got = await bench.run(lambda sensor: (sensor.read(), sensor.bad))
         assert got == ([], 1), got
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+@cocotb.parametrize(case=["least", "restart", "others", "framing", "short_mark", "gap", "pieces"])
+async def sdi12_sensor_rules(dut, case):
+    """least: the shortest break and mark of the standard, with their tolerance. restart: a break cuts a command, and
+    the next one is whole. others: another sensor answers, and then our command comes without a break. framing: a
+    character without its stop bit. short_mark: 4.2 ms after the break and not 8.33. gap: 3 ms inside a command, and
+    1.66 is the most. pieces: 11 ms, so that "M!" comes alone, which is no command for the sensor M."""
+    async with chip_for(dut, **{TX: 0}) as chip:
+        bench = await sdi_bench(chip, "sensor", ppm=0)
+
+        async def send(data, gap_ms=0, inject=None, wake=(16, 10)):
+            if wake:
+                await bench.peer.send_break(bits=wake[0], recovery_bits=wake[1])
+            await bench.peer.send_bytes(data, gap_ns=gap_ms * 1e6, inject_at=inject)
+
+        async def read():
+            bench.rx_wire.release()
+            await delay(3_000_000)
+            return await bench.run(lambda sensor: (sensor.read(), sensor.bad))
+
+        want, bad = [(True, "0M!")], 0
+        if case == "least":
+            await send(b"0M!", gap_ms=1.66, wake=(14.4, 9.52))
+        elif case == "restart":
+            await send(b"0M")
+            await send(b"0M!")
+            bad = 1
+        elif case == "others":
+            await send(b"1M!")
+            await delay(9_000_000)
+            await send(b"10013\r\n", wake=None)
+            await delay(20_000_000)
+            await send(b"0M!", wake=None)
+            want = [(True, "1M!"), (False, "0M!")]
+        elif case == "pieces":
+            await send(b"0")
+            await delay(11_000_000)
+            await send(b"M!", wake=None)
+            want, bad = [], 2
+        else:
+            spoil = {1: device.UartErrorInjection(framing_error=case == "framing")}
+            await send(b"0M!", gap_ms=3 * (case == "gap"), inject=spoil, wake=(16, 5 if case == "short_mark" else 10))
+            want, bad = [], 1
+        assert await read() == (want, bad)
+        await delay(20_000_000)
+        await send(b"0M!", wake=None)                   # the next try, 16.67 to 87 ms later and without a break
+        assert await read() == ([(False, "0M!")], bad)
+        chip.report.clean()
+
+
+@cocotb.test(skip=RTL)
+@cocotb.parametrize(case=["asleep", "spoilt", "dead", "awake"])
+async def sdi12_recorder_retry(dut, case):
+    """Standard 7.2. asleep: the sensor hears nothing before 99 ms after the break. spoilt: its first answer has a wrong
+    parity. dead: no answer. awake: wake=False, and one command without a break is enough. The command goes again 16.67
+    to 87 ms after the one before, and one comes later than 100 ms after the break. All that is done three times."""
+    async with chip_for(dut, **{TX: 0}) as chip:
+        bench = await sdi_bench(chip, "recorder", ppm=0)
+        sent, breaks = [], []
+
+        async def sensor():
+            while True:
+                frame = await bench.listener.receive_frame(timeout_ns=300e6)
+                if not frame.framing_ok:
+                    breaks.append(frame.start_ns + 20 * bench.cfg.bit_ns)       # its end
+                    frame = await bench.listener.receive_frame()
+                good([frame, await bench.listener.receive_frame()], b"0!")
+                sent.append((frame.start_ns, get_sim_time("ns")))
+                if case == "dead" or case == "asleep" and frame.start_ns - breaks[-1] < 99e6:
+                    continue
+                await delay(9_000_000)
+                hurt = case == "spoilt" and len(sent) == 1
+                await bench.peer.send_bytes(b"0\r\n", inject_at={0: device.UartErrorInjection(parity_error=hurt)})
+                bench.rx_wire.release()
+                if not hurt:
+                    return
+
+        def ask(recorder):
+            try:
+                return recorder.command("0!", wake=case != "awake")
+            except TimeoutError:
+                return None
+        task = chip.spawn(sensor())
+        got = await bench.run(ask)
+        assert got == (None if case == "dead" else "0"), got
+        counts = dict(asleep=(3, 1), spoilt=(2, 1), dead=(9, 3), awake=(1, 0))
+        assert (len(sent), len(breaks)) == counts[case], (sent, breaks)
+        silences = [(b[0] - a[1]) / 1e6 for a, b in zip(sent, sent[1:])]
+        if case in ("asleep", "dead"):
+            assert all(16.67 <= t <= 87 or case == "dead" and i % 3 == 2 for i, t in enumerate(silences)), silences
+            assert sent[2][0] - breaks[0] > 100e6, sent
+        if case != "dead":
+            await task
         chip.report.clean()

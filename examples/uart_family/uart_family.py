@@ -107,7 +107,8 @@ class Midi:
         self.port.send(stream)
 
     def read(self):
-        """The messages that are complete, in order. A real time byte comes out at once, wherever it was."""
+        """The messages that are complete, in order. A real time byte comes out at once, wherever it was. A system
+        exclusive that another status byte ends comes without its F7."""
         found = []
         for byte in self.port.receive():
             if byte.framing or byte.lost:
@@ -116,11 +117,12 @@ class Midi:
                     continue
             value = byte.data
             if value >= 0xF8:
-                found.append(bytes((value,)))
+                if value not in (0xF9, 0xFD):           # not defined: to be ignored
+                    found.append(bytes((value,)))
                 continue
             if value >= 0x80:
-                if self.status == 0xF0 and value == 0xF7:
-                    found.append(b"\xF0" + self.data + b"\xF7")
+                if self.status == 0xF0:
+                    found.append(b"\xF0" + self.data + (b"\xF7" if value == 0xF7 else b""))
                 self.status, self.data = (None if value == 0xF7 else value), b""
             elif self.status is None:
                 continue
@@ -278,24 +280,41 @@ class ModbusClient:
         self.line = um.Messages(link, port)
 
     def request(self, server, pdu):
-        """Sends a request and returns the answer without address and CRC. None for a broadcast (server 0)."""
+        """Sends a request and returns the answer without address and CRC. None for a broadcast (server 0).
+
+        A good frame of another server does not end the wait, and does not make it longer."""
         self.line.receive()                             # what came before is no answer to this
         self.line.send(bytes((server,)) + pdu)
         if not server:
             return None
+        found = []
+
+        def answered():
+            found.extend(m for m in self.line.receive() if _spoilt(m) or m.data[0] == server)
+            return found
         try:
-            reply, = self.line.receive(1)
+            self.line._wait(answered, "no answer")
         except TimeoutError:
             raise ModbusError("server %d does not answer" % server) from None
-        data = reply.data
-        if _spoilt(reply) or len(data) < 5 or data[0] != server or data[1] & 0x7F != pdu[0]:
+        data = found[0].data
+        if _spoilt(found[0]) or len(data) < 5 or data[1] & 0x7F != pdu[0]:
             raise ModbusError("a bad answer: %s" % data.hex())
         if data[1] & 0x80:
             raise ModbusError("exception %d" % data[2], data[2])
         return data[1:-2]
 
     def _read(self, function, server, address, count):
-        return self.request(server, bytes((function,)) + _bytes_of((address, count)))[2:]
+        pdu = self.request(server, bytes((function,)) + _bytes_of((address, count)))
+        size = (count + 7) // 8 if function < 3 else 2 * count
+        if pdu[1] != size or len(pdu) != 2 + size:
+            raise ModbusError("%d bytes of data were asked for, and the answer is %s" % (size, pdu.hex()))
+        return pdu[2:]
+
+    def _write(self, server, pdu, echo):
+        """echo: how many bytes of the request the answer repeats."""
+        reply = self.request(server, pdu)
+        if server and reply != pdu[:echo]:
+            raise ModbusError("the answer is not the echo of the request: %s" % reply.hex())
 
     def read_coils(self, server, address, count):
         data = self._read(1, server, address, count)
@@ -312,14 +331,14 @@ class ModbusClient:
         return _registers(self._read(4, server, address, count))
 
     def write_coil(self, server, address, value):
-        self.request(server, b"\x05" + _bytes_of((address, 0xFF00 if value else 0)))
+        self._write(server, b"\x05" + _bytes_of((address, 0xFF00 if value else 0)), 5)
 
     def write_register(self, server, address, value):
-        self.request(server, b"\x06" + _bytes_of((address, value)))
+        self._write(server, b"\x06" + _bytes_of((address, value)), 5)
 
     def write_registers(self, server, address, values):
         head = b"\x10" + _bytes_of((address, len(values))) + bytes((2 * len(values),))
-        self.request(server, head + _bytes_of(values))
+        self._write(server, head + _bytes_of(values), 5)
 
 
 class ModbusServer:
@@ -416,23 +435,36 @@ class Nmea:
         self.line.flush()
 
     def read(self):
-        """The sentences with a good checksum, from their $ or ! to the checksum. The others are counted in .bad."""
+        """The good sentences, from their $ or ! to the checksum. Those with a wrong checksum, character or length of
+        the address, or without CR LF, are counted in .bad (IEC 61162-1, 7.4)."""
         found = []
         for message in self.line.receive():
             text = message.data
             text = text[max(text.rfind(b"$"), text.rfind(b"!"), 0):]
             body, star, check = text[1:-2].rpartition(b"*")
+            address = body.split(b",")[0]
+            right = len(address) >= 4 if address[:1] == b"P" else len(address) == 5      # P: of a manufacturer
             if (text[:1] not in (b"$", b"!") or not star or message.framing or message.lost
+                    or not right or not text.endswith(b"\r\n") or not all(0x20 <= byte <= 0x7E for byte in body)
                     or check.upper() != b"%02X" % nmea_checksum(body)):
                 self.bad += 1
                 continue
-            found.append(text[:-2].decode("ascii", "replace"))
+            found.append(text[:-2].decode("ascii"))
         return found
 
 
 # -- SDI-12 (version 1.4) --------------------------------------------------------------------------------------------
 SDI_BREAK = [SPACE] * 2             # 16.7 ms (12 at least)
 SDI_MARK = [MARK]                   # 8.33 ms (8.33 at least)
+SDI_TRIES = 3                       # a command is sent this many times after a break, and all that as many times
+SDI_QUIET_MS = 43                   # without an answer, until the next try: 16.67 to 87. So the third one comes later
+#                                     than 100 ms after the break, which is the time that a sensor has to wake up
+
+
+def _sdi_silences(mark, pause=None):
+    """timeout and pause of uart_messages for silences in bits of 833 us. Its bit is a tick of uart_slow.v, a sixteenth,
+    and it takes the time to the next byte for the silence and a byte of that size."""
+    return dict(timeout=16 * (mark + 2) - 2, pause=pause and 16 * (pause + 10) - 10)
 
 
 def add_sdi12(board, *, role="recorder", pin="uio0", group=0, **where):
@@ -441,8 +473,12 @@ def add_sdi12(board, *, role="recorder", pin="uio0", group=0, **where):
     The wire is 5 V: the chip needs a level shifter, and the shifter its direction."""
     if role not in ("recorder", "sensor"):
         raise ValueError("role is recorder or sensor")
+    # The recorder takes 8.33 ms of mark for the end of an answer. The sensor wants the break as a message of its own:
+    # its byte 0 is there after 9.5 bits, and the command has to start 22 bits or more after the start of the break (the
+    # least in the standard is 23.9). A mark of more than 2.5 bits inside a command is an error (1.66 ms are 2).
+    silences = _sdi_silences(10) if role == "recorder" else _sdi_silences(12, 2.5)
     port = _add(board, (pin, pin), baud=16 * 1_200, data_bits=7, parity="even",
-                end=b"\r\n" if role == "recorder" else b"!", maximum=82, group=group, **where)
+                end=b"\r\n" if role == "recorder" else b"!", maximum=82, group=group, **silences, **where)
     _swap(board, port, "uart_slow.v", group=group, tag=1, one_wire=True)
     return port
 
@@ -452,27 +488,58 @@ class Sdi12Recorder:
         self.line = um.Messages(link, port, patience=2000)
 
     def command(self, text, wake=True):
-        """Sends "0M!" and the like, after a break and a mark, and returns the answer without CR LF."""
+        """Sends "0M!" and the like, after a break and a mark, and returns the answer without CR LF.
+
+        Without a good answer it sends the command again, as the standard asks: three times after a break, and all that
+        three times. wake=False: no break before the first three. Then ValueError for a bad answer, or TimeoutError."""
         self.line.receive()
-        _send_words(self.line, (SDI_BREAK + SDI_MARK if wake else []) + _words(self.line, text.encode("ascii")))
-        reply, = self.line.receive(1)
-        if reply.parity or reply.framing or reply.lost or reply.reason != "end":
-            raise ValueError("a bad answer: %r" % reply.data)
-        return reply.data[:-2].decode("ascii")
+        words, bad = _words(self.line, text.encode("ascii")), None
+        for attempt in range(SDI_TRIES * SDI_TRIES):
+            first = attempt % SDI_TRIES == 0 and (wake or attempt)
+            _send_words(self.line, (SDI_BREAK + SDI_MARK if first else []) + words)
+            self.line.flush()
+            for reply in self._heard():
+                if not (reply.parity or reply.framing or reply.lost) and reply.reason == "end":
+                    return reply.data[:-2].decode("ascii")
+                bad = reply
+        if bad:
+            raise ValueError("a bad answer: %r" % bad.data)
+        raise TimeoutError("no answer to %s" % text)
+
+    def _heard(self):
+        """The messages that arrive until the line has been quiet for SDI_QUIET_MS."""
+        link, cluster = self.line.link, self.line.port.cluster
+        clock = lambda: link.read_word(cluster, isa.sys_address("TIMEH"))
+        last, quiet = clock(), 0
+        while quiet * 65_536_000 < SDI_QUIET_MS * self.line.port.hz:
+            busy = link.read_word(cluster, self.line._lu("STAT")) & 0x0F08      # a byte is on its way
+            found = self.line.receive()
+            yield from found
+            now = clock()
+            # two units at most for a look: a computer that was away for longer does not know what it missed
+            quiet = 0 if busy or found else quiet + min((now - last) & 0xFFFF, 2)
+            last = now
 
 
 class Sdi12Sensor:
     def __init__(self, link, port):
         self.line = um.Messages(link, port, patience=2000)
         self.bad = 0
+        self.woke = self.cut = False                    # what came last: a break, a piece of a command
 
     def read(self):
-        """List of (after a break, command). The break arrives as a byte 0 without stop bit."""
+        """List of (after a break, command). The break arrives as a byte 0 without stop bit, in a message of its own.
+
+        A command with a wrong character or a long mark, and one that is not whole, is counted in .bad."""
         found = []
         for message in self.line.receive():
-            text = message.data.lstrip(b"\0")
-            woke = len(text) < len(message.data)
-            if message.parity or message.lost or message.framing and not woke or not text.endswith(b"!"):
+            text, woke, cut = message.data, self.woke, self.cut
+            self.woke = text.endswith(b"\0")
+            self.cut = not text.endswith((b"\0", b"!", b"\r\n"))
+            if not text.strip(b"\0") or text.endswith(b"\r\n"):
+                continue                                # a break, or the answer of another sensor
+            if (cut or b"\0" in text or message.parity or message.framing or message.paused or message.lost
+                    or not text.endswith(b"!")):
                 self.bad += 1
                 continue
             found.append((woke, text.decode("ascii")))

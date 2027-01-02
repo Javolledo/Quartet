@@ -11,7 +11,7 @@
 // - Each bit is compared before its rising edge goes out. The first bit that no allowed order has does not get its
 //   edge: CS goes high instead, after 7 clocks at most. No order of the flash is shorter than 8.
 // - mosi_o moves only when sck_o is low or falls, so it is stable for a clock before and after each rising edge.
-// - cs_n_o never moves together with a rising edge of sck_o: a whole clock, 33 ns, is between them.
+// - cs_n_o never moves together with a rising edge of sck_o: a whole clock of the chip is between them.
 // - After a wrong order CS stays high until the next load of the FPGA: closed_q has no reset.
 // - The pads are released only when CS has been driven high for a whole clock or two, also in a reset: released_q has
 //   none. A released CCLK rises by its pull-up, and that must not be a clock of the flash. If the clock stops, CS stays driven.

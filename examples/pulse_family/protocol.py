@@ -93,6 +93,61 @@ def chip_for(dut, **options):
     return Chip(dut, {"uio0": 0, "uio1": 1, "uo0": 2}, ppm=100, **options)
 
 
+# -- The limits of pulse_out.s ---------------------------------------------------------------------------------------
+@cocotb.test(skip=RTL)
+async def sender_limits(dut):
+    """The shortest steps that the driver takes, in every place of a message: each edge in its clock. One clock pair less is refused."""
+    def us(steps):
+        return [(level, clocks * 1e6 / lib.HZ) for level, clocks in steps]
+
+    bits = "0110" * 9 + "1"
+    table = [(1, 16), (0, 60)], [(1, 52), (0, 24)]                      # a step of 24, the first of a 0 of 16, 76 together
+    around = [(1, 16), (0, 72)], [(1, 24), (0, 72)]
+    again = [(1, 16), (0, 184)], [(1, 24), (0, 184)]
+    cases = [(table, bits, {}), (around, bits, dict(tail=[(1, 72), (0, 72)])), (around, bits, dict(head=[(1, 72), (0, 72)])),
+             (table, "", dict(head=[(1, 28), (0, 28)] * 3)), (table, bits, dict(repeat=3, gap=140)),
+             (again, "1", dict(repeat=5)), (again, "01", dict(repeat=3, head=[(1, 184), (0, 184)]))]
+    async with chip_for(dut) as chip:
+        bench = Bench(chip, "uio0", idle=0)
+        ports = [lib.add_sender(bench.board, "uio0", *map(us, cases[0][0]), idle=0)]
+        await bench.load(lambda link: lib.Sender(link, ports[0]))
+        for number, (steps, sent, extra) in enumerate(cases):
+            extra = {key: us(value) if key in ("head", "tail") else value for key, value in extra.items()}
+            gap = extra.pop("gap", 0)
+            words = lib._steps(us(steps[0]), 1, lib.HZ) + lib._steps(us(steps[1]), 1, lib.HZ)
+            port = ports[0]._replace(second=min(steps[0][1][1], steps[1][1][1]))
+            sender = await chip.host(lambda link: lib.Sender(link, port))
+            await chip.host(lambda link: link.write(port.cluster, isa.data_address(port.thread), words))
+            before = len(bench.edges["uio0"])
+            await chip.host(lambda _: (sender.prepare(sent, gap=gap * 1e6 / lib.HZ, **extra), sender.start(), sender.wait()))
+            await delay(5_000)
+            message = extra.get("head", []) + [step for bit in sent for step in us(steps[int(bit)])] + extra.get("tail", [])
+            message[-1] = message[-1][0], message[-1][1] + gap * 1e6 / lib.HZ
+            want = samples.merged(message * extra.get("repeat", 1))
+            edges = bench.edges["uio0"][before:]
+            seen = [(level, (after - t) / 1000) for (t, level), (after, _) in zip(edges, edges[1:])]
+            assert len(seen) == len(want) - 1, (number, len(seen), len(want))
+            assert all(a == c and abs(b - d) < 0.002 for (a, b), (c, d) in zip(seen, want)), (number, seen[:9], want[:9])
+        await bench.end()
+
+        def refused(function, *args, **kw):
+            try:
+                function(*args, **kw)
+            except ValueError:
+                return True
+            return False
+
+        for zero, one in (((14, 62), (52, 24)), ((16, 60), (54, 22)), ((16, 58), (52, 24)), ((58, 20), (52, 24))):
+            assert refused(lib.add_sender, Board(), "uio0", us([(1, zero[0]), (0, zero[1])]), us([(1, one[0]), (0, one[1])])), (zero, one)
+        assert refused(lib.add_sender, Board(), "uio0", [(1, 1), (0, 100_000)], [(1, 2), (0, 100_000)])
+        for second, sent, extra in ((70, "1", dict(tail=[(1, 72)])), (72, "1", dict(tail=[(1, 70)])), (72, "1", dict(head=[(1, 70)])),
+                                    (72, "", dict(head=[(1, 26)])), (182, "1", dict(repeat=0)), (184, "", dict(repeat=0)),
+                                    (184, "1", dict(repeat=2, tail=[(1, 182)])), (184, "1", dict(repeat=2, gap=2))):
+            extra = {key: us(value) if key in ("head", "tail") else value for key, value in extra.items()}
+            sender.port = ports[0]._replace(second=second)
+            assert refused(sender.prepare, sent, **extra), (second, sent, extra)
+
+
 # -- Sony SIRC -------------------------------------------------------------------------------------------------------
 @cocotb.test(skip=RTL)
 async def sony_remote(dut):

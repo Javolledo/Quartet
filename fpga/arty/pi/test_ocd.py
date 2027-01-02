@@ -2,6 +2,7 @@
 purpose, and the seconds are tenths. No board.
 
     .venv/bin/python -B fpga/arty/pi/test_ocd.py"""
+import functools
 import os
 import signal
 import socket
@@ -153,9 +154,10 @@ def visitors():
     """Nothing but one harmless question reaches the OpenOCD of somebody else, and it goes on."""
     for ours, words in (("import sys; sys.exit(1)", "ended with status 1"), ("import time; time.sleep(0.4)", "another program answers"),
                         ("import time; time.sleep(60)", "another program answers")):
-        said, told, runs = visitor(Quick, ours)
-        assert words in said or "another program answers" in said, said
-        assert runs and set(told) <= {"set quartet_word"}, (told, runs)
+        for kind in (Quick, functools.partial(arty.acorn.OpenOcd, adapter=["none"], group=0)):     # that of the Arty and that of the Acorn
+            said, told, runs = visitor(kind, ours)
+            assert words in said or "another program answers" in said, said
+            assert runs and set(told) <= {"set quartet_word"}, (told, runs)
     said, told, runs = visitor(Old, "import sys; sys.exit(1)")      # planted: attack a2
     assert said == "nothing" and "irscan xc7.tap 0xb" in told and told[-1] == "shutdown" and not runs, (said, told, runs)
     # and our own process ends after the start: nothing more is sent

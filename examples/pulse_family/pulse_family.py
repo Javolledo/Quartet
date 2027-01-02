@@ -15,7 +15,7 @@ HERE = Path(__file__).parent
 HZ = 60_000_000
 LONGEST = 32_766                        # clocks of one wait
 
-SenderPort = namedtuple("SenderPort", "cluster thread hz times buffer size")          # size: words
+SenderPort = namedtuple("SenderPort", "cluster thread hz times buffer size second")   # size: words. second: see add_sender
 ReceiverPort = namedtuple("ReceiverPort", "cluster thread hz slots buffer size")     # size: words of a slot
 
 
@@ -64,20 +64,27 @@ def _steps(steps, times, hz):
     return words
 
 
+def _wait(word):
+    """Clocks of one of the TIMES waits of a step."""
+    return 2 * (word & 0x7FFF)
+
+
 def add_sender(board, pin, zero, one, *, idle=1, thread=0, cluster=0, group=0, hz=HZ, open_drain=False, buffer=None):
     """zero, one: the two steps of each bit, [(level, us), (level, us)]. buffer: (address, words) for the bits of long
     messages; without it the page has room for 3,072."""
-    lengths = [_clocks(us, hz) for _, us in [*zero, *one]]
-    if min(lengths[0] + 4, *lengths[1:]) < 20 or min(sum(lengths[:2]), sum(lengths[2:])) < 76:
-        raise ValueError("too fast: a step has 20 clocks at least, the first one of a 0 has 16, and a bit has 76")
-    times = max(1, -(-max(lengths) // LONGEST))
+    times = max(1, -(-max(_clocks(us, hz) for _, us in [*zero, *one]) // LONGEST))
+    words = _steps(zero, times, hz) + _steps(one, times, hz)
+    lengths = [_wait(word) for word in words]
+    if min(lengths[0] + 8, *lengths[1:]) < 24 or min(sum(lengths[:2]), sum(lengths[2:])) < 76:
+        raise ValueError("too fast: a step has 24 clocks at least, the first one of a 0 has 16, and a bit has 76. In a "
+                         "table with a step over %d clocks, %d times as many" % (LONGEST, times))
     address, size = buffer or (isa.data_address(thread, BITS), 256 - BITS)
-    data = dict(enumerate(_steps(zero, times, hz) + _steps(one, times, hz) + [times, address]))
+    data = dict(enumerate(words + [times, address]))
     data.update({word: 0 for word in range(DATA + 1, DONE + 1)})    # an early order sends nothing
     data[REPEAT] = 1
     board.thread(thread, _program("pulse_out.s", LINE=pin), data=data, group=group, cluster=cluster)
     board.pin(pin, enable="opendrain" if open_drain else "thread", idle=idle, group=group, cluster=cluster)
-    return SenderPort(cluster, thread, hz, times, address, size)
+    return SenderPort(cluster, thread, hz, times, address, size, min(lengths[1], lengths[3]))
 
 
 class Sender(_Page):
@@ -94,14 +101,21 @@ class Sender(_Page):
         head, tail = (_steps(steps, self.port.times, self.port.hz) for steps in (head, tail))
         if len(words) > self.port.size or max(len(head), len(tail)) > 24:
             raise ValueError("the message is too long: %d bits, room for %d" % (len(bits), 16 * self.port.size))
+        gap = _clocks(gap, self.port.hz)
+        waits = -(-gap // LONGEST)
+        gap = gap // max(waits, 1)
+        # What the program does between two edges takes longest around the bits, and from one message to the next
+        again = repeat != 1 and not waits
+        needs = 184 if again else 72 if words or head and tail else 28
+        steps = [_wait(word) for word in head + tail] + [self.port.second] * bool(words and (tail or again))
+        if min(steps, default=0 if again else needs) < needs or repeat != 1 and waits and gap < 140:
+            raise ValueError("too fast: here a step of head and tail, and the second one of a bit, has %d clocks at least, "
+                             "and a gap between two messages has 140" % needs)
         if words and store:
             self.link.write(self.port.cluster, self.port.buffer, words)
         for where, steps in ((HEAD_STEPS, head), (TAIL_STEPS, tail)):
             if steps:
                 self._put(where, steps)
-        gap = _clocks(gap, self.port.hz)
-        waits = -(-gap // LONGEST)
-        gap = gap // max(waits, 1)
         self._put(DATA, [self.port.buffer, len(words), first, len(head), len(tail), gap, waits, repeat])
 
     def start(self, *others):
@@ -129,6 +143,9 @@ class Sender(_Page):
 HEAD, TAIL, LOST, TABLES, SLOT_WORDS = 0, 1, 2, 24, 16
 SPOILT, OVER, SPOILT_MARK, CUT_MARK = 0x10, 0x20, 0x8000, 0x4000
 LATENCY = 20                            # clocks from an edge to the start of the time of the next level
+# Clocks that pulse_in.s needs before the first border of a time, if the time before it was none, 1, 2, 3 or more bits
+# (up to 15), in the worst case: the slot is full then. Each one is proved by quartet.timing.
+FIRST = (280, 516, 540, 564, 1_072)
 
 
 def _classes(known, end, idle, hz):
@@ -144,6 +161,18 @@ def _classes(known, end, idle, hz):
             words += [width, meaning]
             at += width
     return words + [0, OVER | (0 if idle else SPOILT)]
+
+
+def _tables(low, high, hz):
+    """The words of both tables, if the program is in time with them."""
+    for what, table, before in (("low", low, high), ("high", high, low)):
+        first = FIRST[min(max(meaning & 15 for meaning in before[1::2]), len(FIRST) - 1)]
+        if table[0] < first:
+            raise ValueError("too fast: the shortest time %s is %.1f us at least"
+                             % (what, (first + LATENCY) * 1e6 / hz))
+        if min(table[2:-2:2], default=60) < 60:
+            raise ValueError("two limits of the time %s are nearer than 60 clocks" % what)
+    return dict(enumerate(low + high, TABLES))
 
 
 def _add_receiver(board, pins, data, thread, cluster, group, hz, buffer, slot):
@@ -162,7 +191,7 @@ def add_length_receiver(board, pin, low, high, end, *, idle=1, thread=0, cluster
     """low, high: the lengths that each level can have and the bits that they are, [(from us, to us, bits)]."""
     low, high = (_classes(known, end, idle == level, hz) for level, known in ((0, low), (1, high)))
     page = isa.data_address(thread)
-    data = {3: 0, 4: page + TABLES, 5: page + TABLES + len(low), **dict(enumerate(low + high, TABLES))}
+    data = {3: 0, 4: page + TABLES, 5: page + TABLES + len(low), **_tables(low, high, hz)}
     if max(data) >= 128:
         raise ValueError("the table of lengths is too long")
     return _add_receiver(board, {"LINE": pin}, data, thread, cluster, group, hz, buffer, slot)
@@ -171,7 +200,9 @@ def add_length_receiver(board, pin, low, high, end, *, idle=1, thread=0, cluster
 def add_sampling_receiver(board, clock, data, sample, end, *, thread=0, cluster=0, group=0, hz=HZ, buffer=None,
                           slot=SLOT_WORDS):
     """A bit is the level of `data`, `sample` us after `clock` rises. `end` us without an edge end the message."""
-    waits = -(-_clocks(end, hz) // LONGEST)
+    waits = max(1, -(-_clocks(end, hz) // LONGEST))
+    if _clocks(end, hz) // waits < 96:
+        raise ValueError("end is 1.6 us at least, with a clock of 60 MHz")
     words = {3: 1, 6: max(4, _clocks(sample, hz) - 14), 7: _clocks(end, hz) // waits, 8: waits}
     return _add_receiver(board, {"LINE": clock, "DATA": data}, words, thread, cluster, group, hz, buffer, slot)
 

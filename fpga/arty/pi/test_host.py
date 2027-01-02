@@ -120,6 +120,28 @@ def visitors():
     return len(cases)
 
 
+def acorn_pi():
+    """A Pi with an Acorn as it is when nobody is there, read on 2 January 2027, and what a visitor adds to it."""
+    help_ = "tmux new-session -d -s default -n h cat '/usr/share/fpgas-online-setup-pi/tmux-help'; exec tail -f /dev/null"
+    free = {906: (1, "/usr/bin/python3 /usr/local/lib/fpgas-online/fleet/fleet_agent.py", 0), 1147: (1, "/bin/bash -x /usr/local/bin/fpgas-gst-libcam.sh", 0),
+            6090: (1, "/lib/systemd/systemd --user", 7), 6091: (6090, "(sd-pam)", 7), 6172: (1, help_, 7), 6173: (6172, "tail -f /dev/null", 7),
+            1143: (1, "/usr/bin/python3 -m fpgas_tt --device /dev/ttboard", 7)}
+    more = {"nothing": (None, False), "a shell in that tmux": ((6172, "-bash", 7), True), "a tail of a visitor": ((1, "tail -f /dev/null", 7), True),
+            "the flash tool": ((1, "/usr/bin/python3 /usr/bin/fpgas-acorn-flash dump x", 0), True), "another tmux": ((1, "tmux new-session -d -s mine", 7), True),
+            "a service of systemd --user": ((6090, "python3 run.py", 7), True), "a user who takes the name of a service": ((1, free[906][1], 7), True)}
+    for what, (entry, seen) in more.items():
+        table = free | ({9000: entry} if entry else {})
+        site = look.of_the_site({pid: one[:2] for pid, one in table.items()}, {pid: one[2] for pid, one in table.items()})
+        assert site == set(free) - {1143} and (9000 in table) == seen, (what, site)
+        left = {pid: one for pid, one in table.items() if pid not in site}
+        found, _ = look.people({pid: one[:2] for pid, one in left.items()}, 1000, 50, lambda pid: 2000 if pid == 9000 else 5, set(left))
+        programs = [pid for pid, one in left.items() if look.PROGRAMS.search(one[1])]
+        assert bool(found or programs) == seen, (what, found, programs)
+    window, person = "pi pts/1 1970-01-07 04:35 (tmux(6172).%0)", "pi pts/2 2027-01-02 01:00 (192.0.2.4)"
+    assert look.terminals(window + "\n" + person, True) == [person] and look.terminals(window) == [window]
+    return len(more)
+
+
 def times():
     now = time.time()
     with mock.patch.dict("os.environ", TZ="Asia/Tokyo"):        # the zone of the computer changes nothing
@@ -182,6 +204,7 @@ def main():
     print("the texts of ethtool are read right, and 4 wrong adapters are refused")
     print("routes: %d harmless changes pass, %d others are noticed" % routes())
     print("%d lists of processes: a new login is seen, an old one is counted, and nothing of it is printed" % visitors())
+    print("%d lists of a Pi with an Acorn: what the site runs is nobody, and a visitor beside it is seen" % acorn_pi())
     times()
     print("--since is in UTC whatever the zone is, and not in the future")
     packed()

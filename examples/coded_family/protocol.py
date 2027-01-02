@@ -34,6 +34,8 @@ ROUTES = {"uio0": 0, "uio1": 1, "uio2": 2, "uo5": 3, "uo4": 4}
 
 
 def chip_for(dut, hz):
+    if RTL:             # a slow clock, to be short, under the limits of the receivers: no message here fills its slot, the long way of the program
+        lib.pf.FIRST = (0,) * 5
     return Chip(dut, ROUTES, ppm=100, hz=hz, host_hz=min(8_000_000, hz // 8))
 
 
@@ -292,7 +294,7 @@ def vpw_read(runs):
 @cocotb.test()
 async def j1850_node(dut):
     """Sends, receives, and loses an arbitration: then sends again."""
-    hz = 6_000_000 if RTL else 60_000_000
+    hz = 10_000_000 if RTL else 60_000_000
     mine, theirs = s.J1850_FRAMES[:1] if RTL else s.J1850_FRAMES[:2], s.J1850_FRAMES[2:3] if RTL else s.J1850_FRAMES[2:]
     async with chip_for(dut, hz) as chip:
         bench = Bench(chip, {"uio0": 0})
@@ -351,7 +353,7 @@ async def j1850_refuses(dut):
 # -- T55xx -----------------------------------------------------------------------------------------------------------
 @cocotb.test()
 async def t55xx_writer(dut):
-    hz = 3_000_000 if RTL else 60_000_000
+    hz = 5_000_000 if RTL else 60_000_000
     writes = s.T55_WRITES[:1] if RTL else s.T55_WRITES
     async with chip_for(dut, hz) as chip:
         bench = Bench(chip, {"uio0": 0, "uio2": 0})
@@ -974,6 +976,25 @@ async def garage_receiver(dut):
         assert [(code.address, code.buttons) for code in got[:len(keys)]] == want and refused == bad, (got, refused)
         assert RTL or got[2].trits == s.PT2262 and [tuple(code[:2]) for code in got[3:]] == [keys[1]] * 2, got
         await bench.end()
+
+
+@cocotb.test(skip=RTL)
+async def receiver_limits(dut):
+    """The fastest settings with which the programs are in time, and one a little faster: refused."""
+    def taken(add, **settings):
+        try:
+            add(Board(), **settings)
+        except ValueError:
+            return False
+        return True
+    for add, name, good, bad in ((lib.add_dsi_lamp, "rate", 32_000, 33_000), (lib.add_garage_receiver, "unit_us", 17.9, 17.8),
+                                 (lib.add_swim_device, "hz", 60_000_000, 53_000_000),
+                                 (lib.add_pjdl_receiver, "hz", 6_000_000, 5_900_000)):
+        assert taken(add, **{name: good}) and not taken(add, **{name: bad}), name
+    # low: no bits, and then the time high can be short. high: a bit, and the time low has to be longer. Then two limits that are too near
+    for low, high, good in ((9, (5.1, 12, 13), True), (9, (4.9, 12, 13), False), (8.8, (5.1, 12, 13), False), (9, (5.1, 12, 12.5), False)):
+        assert good == taken(lib.pf.add_length_receiver, pin="uio1", low=[(low, 20, "")], end=50,
+                             high=[(high[0], high[1], "0"), (high[2], 20, "1")]), (low, high)
 
 
 # -- PJDL ------------------------------------------------------------------------------------------------------------
