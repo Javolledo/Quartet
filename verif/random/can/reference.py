@@ -5,13 +5,22 @@ if that was right, counts its errors, and knows what has to come in the next bit
 
 `known` are the differences that the chip declares in the head of examples/can/can.s. Without them the reference is the standard.
 """
+import copy
 from dataclasses import dataclass, field
 
 KNOWN = {"third": "a start bit in the third bit of the intermission makes us a receiver",
          "suspend": "error passive: 8 bits also after a frame that it received",
          "passive flag": "the 6 equal bits of a passive flag are only looked for from a later one on, at the high rates",
          "passive overload": "error passive: the first bit of the overload flag is recessive",
-         "own flag": "a recessive bit in our own dominant flag is not counted"}
+         "own flag": "a recessive bit in our own dominant flag is not counted",
+         "long delimiter": "over 800 kbit/s, up to 2 bits more of delimiter when others hold the bus for 8 bits more than our flag"}
+
+# Faults of the program that are open: see verif/random/faults. Each one is allowed beside what is right, and nothing else is. When one is
+# corrected, take out its line here: every place that asks for it then only takes what is right.
+OPEN = {"CAN-1": "a stuff error soon after a lost arbitration is not counted, and a long flag counts as that of a sender",
+        "CAN-2": "an error passive sender that was alone counts an overload flag",
+        "CAN-3": "the same one or two bits more of delimiter at 1 Mbit/s when nobody makes our flag longer, or by a few bits",
+        "CAN-4": "if the end of our flag is not seen, the delimiter is shorter"}
 
 
 @dataclass(frozen=True)
@@ -166,10 +175,11 @@ class Event:
     """Something that the coverage and the scoreboard want to know."""
     kind: str
     info: dict = field(default_factory=dict)
+    when: tuple = None          # time and clock, from the one who calls `step`
 
 
 class Reference:
-    def __init__(self, known=(), tec=0, rec=0, passive_from=2):
+    def __init__(self, known=(), tec=0, rec=0, allowed=(), fast=False):
         self.known, self.tec, self.rec = set(known), tec, rec
         self.state, self.sender = "idle", False
         self.out = None                     # of the next bit. None: it may start a frame
@@ -178,7 +188,45 @@ class Reference:
         self.count = self.extra = 0
         self.quiet = 99                     # bits since the last frame, without the intermission
         self.flag_bits = []
-        self.passive_from = passive_from    # with "passive flag" in known: the first bit, from 0, that it compares
+
+        self.allowed, self.fast = allowed, fast     # names of OPEN, and is the rate over 800 kbit/s
+        self.script, self.asked, self.tolerated = (), [], ()
+        self.lost_at, self.alone, self.late_blame, self.longer, self.grace = None, False, False, 0, 0
+
+    # Two ways are right at times: what the standard says, and a fault that is open or a difference that depends on clocks. Then the one who calls follows both, until one is wrong.
+    def maybe(self, name):
+        if name not in self.allowed and name not in self.known:
+            return False
+        answer = self.script[len(self.asked)] if len(self.asked) < len(self.script) else False
+        self.asked.append(name)
+        if answer and name in OPEN:
+            self.tolerated += (name,)
+        return answer
+
+    def copy(self):
+        new = copy.copy(self)
+        new.events, new.flag_bits = list(self.events), list(self.flag_bits)
+        if self.parser:
+            new.parser = copy.copy(self.parser)
+            new.parser.raw = list(self.parser.raw)
+        return new
+
+    def branches(self, rx, tx):
+        """[(reference after this bit, what the chip did wrong or None)], the right way first."""
+        found, scripts = [], [()]
+        while scripts:
+            script = scripts.pop()
+            new = self.copy()
+            new.script, new.asked = script, []
+            found.append((new, new.step(rx, tx)))
+            scripts += [script + (False,) * (i - len(script)) + (True,) for i in range(len(script), len(new.asked))]
+        return found
+
+    def same(self, other):
+        """Will both say the same from here on?"""
+        skip = ("events", "script", "asked", "tolerated", "parser")
+        a, b = ({k: v for k, v in vars(r).items() if k not in skip} for r in (self, other))
+        return a == b and (self.state != "frame" or vars(self.parser) == vars(other.parser))
 
     # What the others can see
     @property
@@ -219,6 +267,7 @@ class Reference:
         if self.sender:
             self.message = self.pending
             self.wire = wire_of(self.message)
+        self.lost_at, self.alone, self.longer = None, False, 0
         self.tell("start", role=self.role, quiet=min(self.quiet, 12), mode=self.mode)
         self.quiet = 0
         self.out = 0
@@ -252,7 +301,8 @@ class Reference:
             self.state, self.out = "idle", None
 
     def _off(self, rx, tx):
-        pass
+        self.grace = max(0, self.grace - 1)
+        self.out = None if self.grace else 1
 
     # ---- a frame
     def _frame(self, rx, tx):
@@ -264,7 +314,7 @@ class Reference:
                 if due:
                     error = "stuff"                 # exception 2 of rule 3
                 else:
-                    self.sender = False
+                    self.sender, self.lost_at = False, self.at
                     self.tell("lost", bit=len(p.raw), extended=self.message.extended, name=name)
             elif name != "ack":
                 error = "bit"
@@ -293,12 +343,12 @@ class Reference:
 
     def done(self, rx):
         if self.sender:
+            self.tell("sent", message=self.message, counter=self.tec)
             self.tec = max(0, self.tec - 1)
-            self.tell("sent", message=self.message)
             self.pending = None
         else:
+            self.tell("received", message=self.parser.message, counter=self.rec)
             self.rec = 127 if self.rec > 127 else max(0, self.rec - 1)
-            self.tell("received", message=self.parser.message)
         self.state, self.count, self.out = "intermission", 0, 1
         if not rx:
             self.tell("overload", why="last bit", role=self.role, mode=self.mode)
@@ -312,10 +362,12 @@ class Reference:
             self.rec += amount
 
     def error(self, kind, exempt=False):
+        if kind == "stuff" and not self.sender and self.lost_at is not None and self.at - self.lost_at <= 20 and self.maybe("CAN-1"):
+            self.sender = exempt = True
         self.kind, self.exempt = kind, exempt
         self.was = self.mode
         self.first = not self.sender                # rule 2 is for a receiver after an error flag
-        self.count, self.extra, self.flag_bits = 0, 0, []
+        self.count, self.extra, self.flag_bits, self.longer, self.alone = 0, 0, [], 0, False
         if self.was == "active":
             self.state, self.out = "flag", 0
         else:
@@ -334,9 +386,14 @@ class Reference:
 
     def overload(self):
         self.was, self.first, self.late_blame = "overload", False, False
-        self.state, self.count, self.extra, self.out = "flag", 0, 0, 0
+        self.state, self.count, self.extra, self.out, self.longer = "flag", 0, 0, 0, 0
         if self.mode == "passive" and "passive overload" in self.known:
             self.out = None                         # any level
+        if self.alone and self.maybe("CAN-2"):
+            self.alone, self.tec = False, self.tec + 8
+            if self.mode == "bus-off":
+                self.off()
+                self.out, self.grace = None, 4      # the flag is cut somewhere
 
     def _flag(self, rx, tx):
         self.count += 1
@@ -344,10 +401,12 @@ class Reference:
             self.tell("bit error in flag", bit=self.count, role=self.role)
             self.blame(8)
         if rx and not tx and self.count == 6:
-            self.count = 5                          # the flag goes on: one bit more in the chip
+            self.count, self.longer = 5, self.longer + 1    # the flag goes on: one bit more in the chip
         self.out = 0
         if self.count == 6:
             self.state, self.count, self.out = "after", 0, 1
+            if self.longer and not self.maybe("CAN-4"):
+                self.longer = 0
 
     def _passive_flag(self, rx, tx):
         b = self.flag_bits
@@ -358,20 +417,23 @@ class Reference:
             self.off()
             if self.state == "off":
                 return
-        first = self.passive_from if "passive flag" in self.known else 0
-        if "passive flag" in self.known:
-            ended = len(b) >= 6 and (len(set(b[first:6])) == 1 if len(b) == 6 else len(set(b[-6:])) == 1)
-        else:
-            ended = len(b) >= 6 and len(set(b[-6:])) == 1
+        ended = len(b) >= 6 and len(set(b[-6:])) == 1
+        if len(b) == 6 and not ended and len(set(b[2:])) == 1:
+            ended = self.maybe("passive flag")      # how many of the first two bits it misses depends on the rate
         if ended:
             self.tell("passive flag", others="silent" if all(b) else "dominant" if not any(b) else "mixed", size=min(len(b), 13), role=self.role)
             self.state, self.count, self.out = "after", 0, 1
+            self.alone, self.late_blame = self.late_blame, False
 
     def _after(self, rx, tx):
         """After the flag, until the bus is recessive. That bit is the first one of the delimiter."""
         if rx:
             self.tell("flag over", extra=self.extra, role=self.role, was=self.was)
-            self.state, self.count = "delimiter", 1
+            self.state, self.count, self.longer = "delimiter", 1 + self.longer, 0
+            if self.fast:
+                name = "long delimiter" if self.extra >= 8 else "CAN-3"
+                if self.maybe(name):
+                    self.count -= 2 if self.maybe(name) else 1
             return
         self.extra += 1
         if self.extra == 1 and self.first:
@@ -386,6 +448,7 @@ class Reference:
             if self.count == 8:
                 self.tell("overload", why="delimiter", role=self.role, mode=self.mode)
                 return self.overload()
+            self.alone = False
             self.tell("error", kind="form", name="delimiter", role=self.role, mode=self.mode, stuff=False, exempt=False, bit=self.count, eof=0,
                       level=0)
             return self.error("form")

@@ -117,23 +117,23 @@ def tx(rig):
 
 
 @cocotb.test()
-@cocotb.parametrize(bit=range(8, 11), rate=(500_000, 1_000_000), passive=(False, True))
-async def overload_after_a_silent_flag(dut, bit, rate, passive):
-    """The chip receives a frame with a wrong CRC, and nobody else complains. In bit 8 of its error delimiter, or in one of the first two of
+@cocotb.parametrize(bit=range(8, 11), rate=(500_000, 1_000_000), passive=(False, True), extra=(0, 1, 2))
+async def overload_after_a_silent_flag(dut, bit, rate, passive, extra):
+    """The chip receives a frame with a wrong CRC, and nobody else complains, or the bus stays dominant for `extra` bits after its flag. In bit 8 of its error delimiter, or in one of the first two of
     the intermission, somebody begins an overload flag. The chip sends one too, of 6 bits, from the next bit on: 7.1, point 3, and 3.2.4."""
     async with Rig(dut, rate) as rig:
         await rig.counters(130 if passive else 0, 0)
         await rig.play(device.encode(FRAME)[0] + [1] * 30)           # a good frame, after which the program looks at the counters
         frame = list(device.encode(FRAME, "CRC")[0])[:-7]           # up to the acknowledge delimiter
-        cocotb.start_soon(rig.play(frame + [1] * (6 + bit - 1) + [0] * 7))
-        await delay((len(frame) + 6 + bit - 1 + .02) * rig.bit)     # the first dominant bit begins
+        cocotb.start_soon(rig.play(frame + [1] * 6 + [0] * extra + [1] * (bit - 1) + [0] * 7))
+        await delay((len(frame) + 6 + extra + bit - 1 + .02) * rig.bit)     # the first dominant bit begins
         start = 0
         while tx(rig) and start < 20:
             await delay(.1 * rig.bit)
             start += 1
         await delay(40 * rig.bit)
         status = await rig.host("status")
-        assert start <= 16 and status.receive_errors == status.errors == 1, (start / 10, status)
+        assert start <= 16 and status.errors == 1 and status.receive_errors == (9 if extra else 1), (start / 10, status)
 
 
 @cocotb.test()

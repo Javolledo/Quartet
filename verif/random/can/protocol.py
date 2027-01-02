@@ -3,9 +3,11 @@
 The chip is compared in every bit with `reference.py`, which was written from the standard. So every session checks at once when it
 drives the bus, each error flag and its length, the delimiters, the error counters, and the frames of both directions.
 """
+import importlib.util
 import os
 import random
 import sys
+import tempfile
 from ctypes import byref, c_uint
 from pathlib import Path
 
@@ -14,7 +16,13 @@ from cocotb.simtime import get_sim_time
 from cocotb.triggers import Event, First, Lock, Timer, ValueChange
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "examples/can"))
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("sessions", HERE.parent / "common.py")
+sessions = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sessions)
+PLANT = sessions.PLANT
+# The program before its error flag was made in time in every turn of the threads, with the driver that belongs to it
+sys.path.insert(0, str(HERE / "planted/late_flag" if PLANT == "late_flag" else ROOT / "examples/can"))
 
 from bench import Chip
 from common import Timebase, delay
@@ -24,20 +32,82 @@ from quartet.asm import assemble, assemble_file
 from quartet.board import Board
 
 import can
-from reference import KNOWN, Message, Parser, Reference, wire_of
+from reference import KNOWN, OPEN, Message, Parser, Reference, wire_of
 
-NOISE = "top: " + "ld r0, [1]\n st r0, [2]\n" * 120 + " jmp top\n"
 ERR = isa.sys_address("ERR")
-COVER = {}                              # {point: {bin: hits}}
+UNSURE = .08                            # of a bit: an edge so near to the sample point can fall on both sides of it
 
-
-def cover(point, value):
-    bins = COVER.setdefault(point, {})
-    bins[value] = bins.get(value, 0) + 1
+# Errors planted in the program or in the eFPGA: what is there, what is put in its place
+PLANTS = {"late_flag": None,
+          "no_late_edge": ("can.v", "wire near  = tx_half | rx_hunt | rx_end;", "wire near  = rx_hunt | rx_end;"),
+          "first_bit": ("can.s", "        ldi   r4, 8\n        waitt r0\n        bnz   wait\n", "        ldi   r4, 8\n        waitt r0\n        jmp   wait\n")}
 
 
 def ns():
     return get_sim_time("ps") / 1000
+
+
+# ---- bins
+ROLES, STATES = ["sender", "receiver"], ["active", "passive"]
+KINDS = ["bit", "stuff", "crc", "form", "ack"]
+STUFFED = ["id", "rtr/srr", "ide", "id ext", "rtr ext", "control", "data", "crc"]
+EOF = [f"eof {i}" for i in range(1, 8)]
+
+
+def errors():
+    """Every error that the standard knows, as `kind, field, role` (CX-1)."""
+    for name in STUFFED:
+        yield from (f"stuff, {name}, receiver", f"bit, {name}, sender")
+        if name in ("id", "rtr/srr", "ide", "id ext", "rtr ext"):
+            yield f"stuff, {name}, sender"
+    yield from ("bit, sof, sender", "bit, crc delimiter, sender", "form, crc delimiter, receiver", "ack, ack, sender", "bit, ack, receiver",
+                "bit, ack delimiter, sender", "form, ack delimiter, receiver", "crc, ack delimiter, receiver")
+    yield from (f"form, {name}, sender" for name in EOF)
+    yield from (f"form, {name}, receiver" for name in EOF[:-1])
+    yield from (f"form, delimiter, {role}" for role in ROLES)
+
+
+PPM = {"-6250 to -3000": (-6250, -3000), "to -500": (-2999.999, -500), "small": (-499.999, 499.999), "500 to 3000": (500, 2999.999), "to 6250": (3000, 6250)}
+SETTINGS = sessions.Group("can.settings", {
+    "rate": [1_000_000, 800_000, 500_000, 250_000, 125_000], "pins": ["one", "two"], "thread": [0, 1, 2, 3], "nodes": [1, 2, 3],
+    "neighbours": [0, 1, 2, 3], "chip_ppm": [-100, 0, 100], "node_ppm": PPM, "jitter": [0, .05],
+    "delay": {"none": 0, "to 10 %": (.0001, .1), "to 20 %": (.1, .2)}, "turn": sessions.TURN, "part": sessions.PART},
+    crosses=[("rate", "turn"), ("rate", "node_ppm"), ("rate", "neighbours"), ("nodes", "delay"), ("rate", "delay")])
+ERROR = sessions.Group("can.error", {
+    "what": list(errors()), "kind": KINDS, "role": ROLES, "state": STATES, "phase": list(range(16)), "fast": [False, True]},
+    crosses=[("what", "state"), ("kind", "phase"), ("kind", "role", "state"), ("kind", "fast")])
+EXEMPT = sessions.Group("can.stuff bit lost in the arbitration", {"state": STATES})
+EXTRA = {"0": 0, "1": 1, "2 to 6": (2, 6), "7": 7, "8": 8, "9 to 15": (9, 15), "16 to 23": (16, 23), "24 or more": (24, 10 ** 6)}
+FLAG = sessions.Group("can.flag", {"kind": ["active", "passive", "overload"], "role": ROLES, "others": EXTRA}, crosses=[("kind", "role", "others")])
+SILENT = sessions.Group("can.passive flag", {
+    "role": ROLES, "others": ["silent", "dominant", "mixed"], "bits": {"6": 6, "7 to 12": (7, 12), "13 or more": 13}},
+    crosses=[("role", "others"), ("role", "bits")])
+LATE = sessions.Group("can.overload flag that starts late", {"state": STATES, "tenths": [2, 3, 4, 5, 6]})
+LOST = {"standard": list(range(1, 13)), "extended": [n for n in range(1, 33)]}
+ARBITRATION = sessions.Group("can.arbitration", {
+    "lost": [f"{kind} {n}" for kind, bits in LOST.items() for n in bits], "ours": ["standard", "extended"], "then": ["standard", "extended", "error"]},
+    crosses=[("ours", "then")])
+START = sessions.Group("can.start", {
+    "role": ROLES, "state": STATES, "after": {"at once": 1, "2 to 8": (2, 8), "9": 9, "10 or more": (10, 12), "third bit": 0}},
+    crosses=[("role", "state", "after")])
+THIRD = sessions.Group("can.third bit", {"waiting": [False, True]})
+SUSPEND = sessions.Group("can.start of others while we leave 8 bits", {"bit": list(range(1, 9))})
+OVERLOAD = sessions.Group("can.overload", {
+    "why": ["last bit", "delimiter", "intermission 1", "intermission 2"], "role": ROLES, "state": STATES}, crosses=[("why", "role", "state")])
+DLC = list(range(16))
+RECEIVED = sessions.Group("can.received", {
+    "format": ["standard", "extended"], "remote": [False, True], "dlc": DLC, "srr": [0, 1], "reserved": [0, 1, 2, 3], "counter": ["0", "1 to 127", "over 127"]},
+    crosses=[("format", "remote", "dlc"), ("format", "srr"), ("format", "reserved")])
+SENT = sessions.Group("can.sent", {"format": ["standard", "extended"], "remote": [False, True], "dlc": DLC, "counter": ["0", "1 to 127", "over 127"],
+                                   "attempts": {"1": 1, "2": 2, "3 or more": (3, 10 ** 6)}},
+                      crosses=[("format", "remote", "dlc")])
+PLACES = ["sof", "id", "rtr/srr", "ide", "id ext", "rtr ext", "control", "data", "crc", "crc delimiter", "ack", "ack delimiter", "eof",
+          "intermission", "flag", "passive_flag", "after", "delimiter", "suspend"]
+DISTURBED = sessions.Group("can.disturbed", {"place": PLACES, "how": ["bus", "chip"], "role": ROLES}, crosses=[("place", "how", "role")])
+STATE = sessions.Group("can.state", {"change": ["active to passive", "passive to active", "passive to bus-off", "active to bus-off",
+                                                "bus-off to active, quiet", "bus-off to active, a frame waits", "bus-off to active, others talk"]})
+USER = sessions.Group("can.user", {"what": ["frame taken back", "ring full, frames lost", "nothing lost", "short pulse on a free bus"]})
+TOLERATED = sessions.Group("can.tolerated", {"fault": list(OPEN)})
 
 
 # ---- the other nodes. The model of verif/devices/can only knows DLC up to 8 and the usual reserved bits. So a frame is a Message here.
@@ -62,18 +132,40 @@ def arbitration_end(wire):
 device.encode = odd_encode
 
 
+class FalseStart(Exception):
+    """The bus was dominant for a moment, and recessive again in the sample point: not a start of frame."""
+
+
+class Clock(device.Clock):
+    """The model takes the edge alone for a start of frame, and then answers a short pulse with an error flag."""
+
+    async def bit(self, drive=None, sof=False):
+        level = await super().bit(drive, sof)
+        if sof and drive and level:
+            raise FalseStart
+        return level
+
+
 class Monitor:
-    """Samples both sides of the chip once for each bit and asks the reference. Its clock is that of the chip."""
+    """Samples both sides of the chip once for each bit and asks the reference. Its clock is that of the chip.
+
+    There can be several references at a time: when an edge is so near to the sample point that nobody knows what the chip saw, or where a
+    fault is open. Each one that does not agree with the chip goes, and when none is left the session fails. What has happened is told when
+    only one is left."""
 
     def __init__(self, rig, reference):
-        self.rig, self.ref, self.bits = rig, reference, 0
-        self.trace, self.wrong = [], []
-        self.resting = True
+        self.rig, self.refs, self.bits = rig, [reference], 0
+        self.trace, self.moved = [], -1e9
+
+    @property
+    def ref(self):
+        return self.refs[0]
 
     async def run(self):
-        rig, ref = self.rig, self.ref
+        rig = self.rig
         bit, last, due = rig.chip_bit, 1, None
         while True:
+            ref = self.ref
             if ref.state == "idle" and due is None:
                 if rig.rx.read() and rig.tx():
                     await First(rig.rx.falling(), *rig.tx_moves())
@@ -81,62 +173,116 @@ class Monitor:
                         continue
                 due = ns() + .75 * bit
             timer = Timer(max(1, round((due - ns()) * 1000)), "ps")
-            was_rx, was_tx, at = rig.rx.read(), rig.tx(), ns()
+            was_rx, was_tx = rig.rx.read(), rig.tx()
             if await First(timer, rig.rx.change(), *rig.tx_moves()) is not timer:
                 await Timer(1, "ps")
-                rx, tx = rig.rx.read(), rig.tx()
-                edge = (was_tx and not tx) or (was_rx and not rx and last and tx)
-                if edge:
-                    phase = ns() - (due - .75 * bit)            # from the start of this bit
-                    if was_tx and not tx and ref.state in ("flag", "frame"):
-                        # Our own edge. In the middle of a bit it is a flag that starts late
-                        late = (phase + .3 * bit) % bit - .3 * bit
-                        if ref.state == "flag" and late > .2 * bit:
-                            cover("flag that starts late: kind, role, state, tenths of a bit", (ref.was, ref.role, ref.mode, round(late / bit * 10)))
-                        elif late < .26 * bit:
-                            due = ns() + .75 * bit
-                    elif -.26 * bit < phase < .26 * bit:
-                        due = ns() + .75 * bit
-                    elif phase > .74 * bit:
-                        due = ns() + .75 * bit                  # an early one belongs to the next bit
+                due = self.edge(was_rx, was_tx, last, due)
                 continue
-            rx, tx = rig.rx.read(), rig.tx()
-            self.step(rx, tx)
-            last, due = rx, due + bit
-            if ref.state in ("idle", "off") and rx and tx:
-                due = None if ref.state == "idle" else due
-            # The next bit is known now. What somebody does to it starts a quarter of a bit later
+            rx, tx, seen = rig.rx.read(), rig.tx(), {rig.rx.read()}
+            if ns() - self.moved < UNSURE * bit:
+                seen.add(1 - rx)
+            # An edge a moment later makes it unsure too. An early edge of the next bit can be there already
+            after = due + bit
+            timer = Timer(round(UNSURE * bit * 1000), "ps")
+            while True:
+                was_rx, was_tx = rig.rx.read(), rig.tx()
+                if await First(timer, rig.rx.change(), *rig.tx_moves()) is timer:
+                    break
+                await Timer(1, "ps")
+                if rig.rx.read() != was_rx:
+                    seen.add(1 - rx)
+                after = self.edge(was_rx, was_tx, rx, after)
+            self.step(sorted(seen, key=lambda value: value != rx), tx)
+            last, due, ref = rx, after, self.ref
+            if all(r.state == "idle" for r in self.refs) and rig.rx.read() and rig.tx():
+                due = None
+            # The next bit is known now. What somebody does to it starts at the beginning of that bit
             if rig.saboteur:
                 rig.saboteur.plan(due if due else ns() + bit)
 
-    def step(self, rx, tx):
-        ref = self.ref
-        before = ref.place(), ref.count, ref.mode
-        wrong = ref.step(rx, tx)
+    def edge(self, was_rx, was_tx, last, due):
+        """Something moved. Gives the next sample point."""
+        rig, bit, ref = self.rig, self.rig.chip_bit, self.ref
+        rx, tx = rig.rx.read(), rig.tx()
+        if rx != was_rx:
+            self.moved = ns()
+        if not ((was_tx and not tx) or (was_rx and not rx and last and tx)):
+            return due
+        phase = ns() - (due - .75 * bit)                        # from the start of this bit
+        if was_tx and not tx and ref.state in ("flag", "frame"):
+            # Our own edge. In the middle of a bit it is a flag that starts late
+            late = (phase + .3 * bit) % bit - .3 * bit
+            if ref.state == "flag" and late > .2 * bit:
+                if ref.was == "overload":
+                    rig.cover(LATE, state=ref.mode, tenths=round(late / bit * 10))
+                return due
+            return ns() + .75 * bit if late < .26 * bit else due
+        if -.26 * bit < phase < .26 * bit or phase > .74 * bit:     # an early one belongs to the next bit
+            return ns() + .75 * bit
+        return due
+
+    def step(self, seen, tx):
+        before = self.ref.place(), self.ref.count
+        found = [(new, wrong) for ref in self.refs for rx in seen for new, wrong in ref.branches(rx, tx)]
         self.bits += 1
-        self.trace.append((before, rx, tx, ref.tec, ref.rec))
-        if len(self.trace) > 60:
-            del self.trace[:20]
-        if wrong:
-            self.fail(wrong)
+        self.trace.append((before, seen[0], tx))
+        del self.trace[:-40]
+        when = ns(), (get_sim_time("step") - self.rig.chip.start_ps) / self.rig.chip.period
+        good = []
+        for new, wrong in found:
+            for event in new.events:
+                event.when = event.when or when
+            if not wrong:
+                twin = next((i for i, old in enumerate(good) if old.same(new)), None)
+                if twin is None:
+                    good.append(new)
+                elif len(new.tolerated) < len(good[twin].tolerated):
+                    good[twin] = new
+        if not good:
+            self.fail(found[0][1])
+        self.refs = good
+        if len(good) > 64:
+            self.fail("too many ways to understand this")
         # The chip counts the frame before in the first bits of the next one, and later when it is passive. The model of the chip runs ahead
         # of the time until something changes, so it has to take small steps before somebody looks at its memory.
-        if ref.state == "frame" and not self.rig.chip.hardware:
-            if ref.at == 10:
+        if self.ref.state == "frame" and not self.rig.chip.hardware:
+            if self.ref.at == 10:
                 self.rig.chip.transport.limit = 4
-            elif ref.at == 20:
-                mine, chip = (ref.tec, min(ref.rec, 128)), (self.rig.peek(can.TEC), self.rig.peek(can.REC))
-                if mine != chip:
-                    self.fail(f"the chip has counted TEC, REC = {chip}, and it is {mine}")
-            elif ref.at > 20:
+            elif self.ref.at == 20:
+                self.counted(self.rig.peek(can.TEC), self.rig.peek(can.REC))
+            elif self.ref.at > 20:
                 self.rig.chip.transport.limit = 512
-        for event in ref.events:
-            self.rig.event(event)
-        ref.events.clear()
+        self.tell()
+
+    def counted(self, tec, rec):
+        """These are the counters of the chip."""
+        good = [r for r in self.refs if (r.tec, min(r.rec, 128)) == (tec, rec)]
+        if not good:
+            self.fail(f"the chip has counted TEC, REC = {(tec, rec)}, and it is {(self.ref.tec, self.ref.rec)}")
+        self.refs = good
+
+    def tell(self):
+        if len(self.refs) == 1:
+            ref = self.ref
+            for name in ref.tolerated:
+                self.rig.cover(TOLERATED, fault=name)
+                self.rig.s.note(f"{ns():.0f} tolerated: {name}")
+            ref.tolerated = ()
+            events = ref.events[:]
+            ref.events.clear()
+            for event in events:
+                self.rig.event(event)
 
     def fail(self, text):
-        tail = " ".join(f"{p[0][:5]}{p[1]}:{rx}{tx}" for p, rx, tx, *_ in self.trace[-24:])
-        raise AssertionError(f"at {ns():.0f} ns, bit {self.bits}: {text}\n  place:seen,driven  {tail}")
+        for ref in self.refs:                                   # what was not told yet
+            self.rig.s.note(f"now {ref.state} {ref.role} {ref.tec} {ref.rec} {ref.tolerated} " + " / ".join(
+                f"{e.when[0]:.0f} {e.kind} " + " ".join(f"{k}={v}" for k, v in e.info.items() if k != "message") for e in ref.events[-4:]))
+        if not self.rig.chip.hardware:
+            words = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS, can.GROUPS)]
+            self.rig.s.note(f"the chip has TEC, REC, errors, groups {words}, and {self.rig.errors} errors were told")
+        tail = " ".join(f"{p[0][:5]}{p[1]}:{rx}{tx}" for p, rx, tx in self.trace[-24:])
+        self.rig.s.note(f"place:seen,driven  {tail}")
+        raise AssertionError(f"at {ns():.0f} ns, bit {self.bits}: {text}")
 
 
 class Saboteur:
@@ -151,7 +297,8 @@ class Saboteur:
         self.orders.append([place, skip, how, size, role])
 
     def plan(self, due):
-        ref, rig = self.rig.ref, self.rig
+        rig = self.rig
+        ref = rig.ref
         if not self.left and self.orders:
             place, skip, how, size, role = self.orders[0]
             if ref.place() == place and role in (None, ref.role):
@@ -161,7 +308,7 @@ class Saboteur:
                     self.orders.pop(0)
                     self.left, self.how = size, how
                     self.fired += 1
-                    cover("disturbed: place, how, role", (place, how, ref.role))
+                    rig.cover(DISTURBED, place=place, how=how, role=ref.role)
         now = self.how if self.left else None
         self.left = max(0, self.left - 1)
         if now or self.driving:
@@ -177,19 +324,16 @@ class Saboteur:
 class Rig:
     """The chip, its transceiver or its one wire, and the other nodes."""
 
-    def __init__(self, dut, rng, c):
-        self.rng, self.c = rng, c
+    def __init__(self, dut, s, c):
+        self.s, self.rng, self.c, self.cover = s, s.rng, c, s.cover
         self.two = c["pins"] == "two"
         routes = {"ui3": 0, "uio5": 1, "uio6": 2} if self.two else {"uio0": 0}
-        os.environ["QUARTET_PHASE"] = str(c["phase"])
-        os.environ["QUARTET_SEED"] = str(c["memory"])
         self.chip = Chip(dut, routes, ppm=c["chip_ppm"])
         self.board = Board()
         self.port = can.add(self.board, threads=(c["thread"],), rate=c["rate"], pins=("ui3", "uio5") if self.two else ("uio0",))
         self.board.interrupts(events=3 << 2 * c["thread"])
-        if c["noise"]:
-            for thread in set(range(4)) - {c["thread"]}:
-                self.board.thread(thread, assemble(NOISE), group=1)
+        others = [n for n in range(4) if n != c["thread"]]
+        sessions.busy_neighbours(self.board, assemble, others[:c["neighbours"]])
         self.bit = 1e9 / c["rate"]
         self.chip_bit = self.bit / (1 + c["chip_ppm"] * 1e-6)
         self.saboteur = None
@@ -212,6 +356,8 @@ class Rig:
         self.hand = chip.wire(bus, 3)
         timing = device.Timing(rate=c["rate"])
         self.nodes = [device.Node(chip.wire(bus, i), Timebase(c["node_ppm"][i], c["jitter"], seed=i + 1), timing) for i in range(c["nodes"])]
+        for node in self.nodes:
+            node.clock = Clock(node.bus, node.clock.time, timing)
         if self.two:
             self.out, self.near, self.view = chip.wire("uio5"), chip.wire(bus, 2), chip.wire("ui3", 0)
             chip.spawn(self.transceiver())
@@ -219,15 +365,24 @@ class Rig:
         await chip.load(self.board, {c["thread"]: assemble_file(can.HERE / "can.s")})
         await delay(40 * self.bit)
         await chip.write(0, self.page + can.TEC, [c["tec"], c["rec"]])
-        # The program reads the level for the first time about 100 clocks after the flag began. At 250 kbit/s that still is its first bit.
-        self.ref = Reference(KNOWN, c["tec"], c["rec"], passive_from=2 if c["rate"] > 500_000 else 1 if c["rate"] > 250_000 else 0)
-        self.monitor = Monitor(self, self.ref)
+        self.monitor = Monitor(self, self.reference(c["tec"], c["rec"]))
         self.saboteur = Saboteur(self)
         self.watch = self.spawn(self.monitor.run())
         return self
 
     async def __aexit__(self, *error):
         await self.chip.__aexit__(*error)
+
+    def reference(self, tec=0, rec=0):
+        return Reference(KNOWN, tec, rec, allowed=OPEN, fast=self.c["rate"] > 800_000)
+
+    @property
+    def ref(self):
+        return self.monitor.ref
+
+    def want(self, message):
+        for ref in self.monitor.refs:
+            ref.pending = message
 
     @property
     def page(self):
@@ -253,12 +408,12 @@ class Rig:
             if last == self.out.read():
                 await self.out.change()
             last = self.out.read()
-            self.chip.spawn(self.later(self.c["delay"] / 2, self.near.open_drain, last))
+            self.chip.spawn(self.later(self.c["delay"] * self.bit / 2, self.near.open_drain, last))
 
     async def receiver(self):
         while True:
             await self.bus.change()
-            self.chip.spawn(self.later(self.c["delay"] / 2, self.show))
+            self.chip.spawn(self.later(self.c["delay"] * self.bit / 2, self.show))
 
     async def later(self, pause, function, *args):
         await delay(max(pause, .001))
@@ -277,51 +432,64 @@ class Rig:
 
     # ---- what the reference tells
     def event(self, e):
-        i, kind = e.info, e.kind
-        self.log.append((round(ns()), kind, self.ref.tec, self.ref.rec, {k: v for k, v in i.items() if k not in ("message", "stuff", "bit")}))
-        turn = (self.chip.clock - self.c["thread"]) % 4
+        i, kind, (at, clocks), cover = e.info, e.kind, e.when, self.cover
+        told = {k: v for k, v in i.items() if k not in ("message", "stuff")}
+        self.s.note(f"{at:.0f} {kind} {self.ref.tec} {self.ref.rec} " + " ".join(f"{k}={v}" for k, v in told.items()))
+        shape = lambda m: "extended" if m.extended else "standard"
+        count = lambda n: "0" if not n else "1 to 127" if n < 128 else "over 127"
+        mode = i.get("mode")
+        if mode and mode != self.mode:
+            change = f"{self.mode} to {mode}"
+            if self.mode != "bus-off":
+                cover(STATE, change=change)
+            self.mode = mode
         if kind == "start":
-            cover("start: role, bits after the intermission", (i["role"], i["quiet"]))
-            if i["role"] == "sender":
-                cover("turn of our start", turn)
+            cover(START, role=i["role"], state=mode, after=i["quiet"])
+            self.attempts += i["role"] == "sender"
         elif kind == "error":
             self.errors += 1
-            where = i["name"] + (f" {i['eof']}" if i["name"] == "eof" else "")
-            cover("error: kind, field, role", (i["kind"], where, i["role"]))
-            cover("error: kind, role, state", (i["kind"], i["role"], i["mode"]))
-            cover("error: kind, turn", (i["kind"], turn))
+            name = i["name"] + (f" {i['eof']}" if i["name"] == "eof" else "")
+            cover(ERROR, what=f"{i['kind']}, {name}, {i['role']}", kind=i["kind"], role=i["role"], state=mode, phase=int(clocks % 4 * 4),
+                  fast=self.c["rate"] > 500_000)
             if i["exempt"]:
-                cover("stuff bit lost in the arbitration", 1)
+                cover(EXEMPT, state=mode)
+            self.beaten("error")
         elif kind == "lost":
-            cover("arbitration lost: format, bit", ("extended" if i["extended"] else "standard", i["bit"]))
+            self.lost_at = ("extended" if i["extended"] else "standard"), i["bit"]
         elif kind == "overload":
-            cover("overload: why, role, state", (i["why"], i["role"], i["mode"]))
+            cover(OVERLOAD, why=i["why"], role=i["role"], state=mode)
         elif kind == "flag over":
-            cover("dominant bits after the flag: kind, role, bits", (i["was"], i["role"], min(i["extra"], 25)))
+            cover(FLAG, kind=i["was"], role=i["role"], others=i["extra"])
         elif kind == "passive flag":
-            cover("passive flag: role, others, bits", (i["role"], i["others"], i["size"]))
+            cover(SILENT, role=i["role"], others=i["others"], bits=i["size"])
         elif kind == "third":
-            cover("start in the third bit: waiting", i["waiting"])
+            cover(THIRD, waiting=i["waiting"])
         elif kind == "suspend cut":
-            cover("suspend cut in bit", i["bit"])
+            cover(SUSPEND, bit=i["bit"])
         elif kind == "received":
             m = i["message"]
-            cover("received: extended, remote, dlc", (m.extended, m.remote, m.dlc))
-            cover("received: srr, reserved", (m.extended, m.srr, m.reserved))
-            if m.plain() not in self.all and not self.forged:
+            cover(RECEIVED, format=shape(m), remote=m.remote, dlc=m.dlc, srr=m.srr, reserved=m.reserved, counter=count(i["counter"]))
+            self.beaten(shape(m))
+            if m.plain() not in self.all:
                 raise AssertionError(f"a frame that nobody sent: {m}")
             self.expected.append((m.plain(), len(self.expected)))
         elif kind == "sent":
             m = i["message"]
-            cover("sent: extended, remote, dlc", (m.extended, m.remote, m.dlc))
-            self.sent += 1
+            cover(SENT, format=shape(m), remote=m.remote, dlc=m.dlc, counter=count(i["counter"]), attempts=max(1, self.attempts))
+            self.sent, self.attempts = self.sent + 1, 0
         elif kind == "invented":
-            raise AssertionError(f"at {ns():.0f} ns the chip starts a frame that nobody gave it")
+            raise AssertionError(f"at {at:.0f} ns the chip starts a frame that nobody gave it")
         elif kind == "bus-off":
-            cover("bus-off", 1)
-            self.off = True
+            cover(STATE, change=f"{self.mode} to bus-off")
+            self.mode, self.off = "bus-off", True
 
-    forged = False
+    def beaten(self, by):
+        if self.lost_at:
+            ours, bit = self.lost_at
+            self.cover(ARBITRATION, lost=f"{ours} {bit}", ours=ours, then=by)
+            self.lost_at = None
+
+    mode, attempts, lost_at = "active", 0, None
 
     # ---- tasks. The first error of any of them ends the session, when the others have finished what they do with the port of the host
     def spawn(self, coro):
@@ -364,6 +532,9 @@ class Rig:
             ident = base ^ (1 << rng.randrange(width) if rng.random() < .8 else 0)
         else:
             ident = piece(width)
+        same = self.last and rng.random() < .04                 # two senders with the same identifier
+        if same:
+            ident, extended = self.last
         self.last = ident, extended
         dlc = rng.choice((0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 8))
         if rng.random() < (.1 if ours else .2):
@@ -385,7 +556,7 @@ class Rig:
                 await delay(10 * self.bit)
             m = self.message(True)
             before, self.given = self.sent, m
-            self.ref.pending = m
+            self.want(m)
             await self.host("start", m.identifier, m.data, m.extended, m.remote, m.dlc)
             quiet, patience = 0, rng.randrange(300, 4000)
             while self.sent == before and not self.off:
@@ -395,14 +566,14 @@ class Rig:
                     self.monitor.fail("a frame waits and the bus is free, but it does not start")
                 patience -= 5
                 if patience < 0:
-                    cover("frame taken back", 1)
+                    self.cover(USER, what="frame taken back")
                     await self.host("cancel")
                     await delay(3 * self.bit)
                     while self.ref.state not in ("idle", "off") and self.ref.sender:
                         await delay(self.bit)
                     await delay(3 * self.bit)
                     if not (self.ref.sender and self.ref.state == "frame"):
-                        self.ref.pending = None
+                        self.want(None)
                         break
             if self.off:
                 break
@@ -412,6 +583,15 @@ class Rig:
                     self.monitor.fail("the frame went out and the driver says that it still waits")
             self.given = None
         self.given = None
+
+    async def free(self, bits):
+        """Waits until the bus has been recessive for so long."""
+        start, run = ns(), 0
+        while run < bits:
+            await delay(self.bit)
+            run = run + 1 if self.bus.read() else 0
+            if ns() - start > 20000 * self.bit:
+                raise AssertionError("the bus does not come to rest")
 
     async def reading(self):
         while True:
@@ -452,7 +632,7 @@ class Rig:
                 node.overloads = rng.randrange(1, 3)
             try:
                 result = await node.attempt(mine if not self.hold else None, timeout_ns=rng.choice((3, 30, 100)) * self.bit)
-            except TimeoutError:
+            except (TimeoutError, FalseStart):
                 continue
             if result == "sent":
                 mine = None
@@ -461,7 +641,7 @@ class Rig:
 
     async def check(self):
         """Nobody starts anything new. The counters have to be those of the reference, and all frames are there."""
-        self.hold = True
+        self.hold, rng = True, self.rng
         for _ in range(3000):
             await delay(5 * self.bit)
             if self.given is None and self.ref.state == "idle" and self.bus.read():
@@ -473,7 +653,16 @@ class Rig:
         if self.off:
             return
         await delay(30 * self.bit)
+        # A pulse that is over long before the sample point is not a start of frame
+        for _ in range(rng.randrange(3)):
+            self.hand.open_drain(0)
+            await delay((.02 + .4 * rng.random()) * self.bit)
+            self.hand.open_drain(1)
+            self.cover(USER, what="short pulse on a free bus")
+            await delay((2 + 10 * rng.random()) * self.bit)
         status = await self.host("status")
+        self.monitor.counted(status.transmit_errors, status.receive_errors)
+        self.monitor.tell()
         mine = (self.ref.mode, self.ref.tec, min(self.ref.rec, 128), self.errors & 0xFFFF)
         if status[:4] != mine:
             self.monitor.fail(f"the driver says {status}, and it is {mine}")
@@ -485,51 +674,60 @@ class Rig:
         self.expected.clear()
         if bool(self.lost) != status.dropped:
             self.monitor.fail(f"{self.lost} frames were lost, and the driver says {status.dropped}")
-        cover("frames lost in a full ring", bool(self.lost))
+        self.cover(USER, what="ring full, frames lost" if self.lost else "nothing lost")
         errors = await self.chip.read(0, ERR, 2)
         if errors != [0, 0]:
             self.monitor.fail(f"error flags of the chip {errors}")
         self.hold = False
 
 
-PLACES = ["sof", "id", "rtr/srr", "ide", "id ext", "rtr ext", "control", "data", "crc", "crc delimiter", "ack", "ack delimiter", "eof",
-          "intermission", "flag", "passive_flag", "after", "delimiter", "suspend"]
 LONG = {"id": 11, "id ext": 18, "control": 6, "data": 40, "crc": 15, "eof": 7, "intermission": 3, "flag": 6, "passive_flag": 8, "delimiter": 7,
         "suspend": 8}
 
 
-def settings(rng):
-    rate = rng.choice((1_000_000, 1_000_000, 800_000, 500_000, 250_000))
+def plant():
+    """One of PLANTS, which the sessions must find. The driver takes its program and its eFPGA from a copy."""
+    if PLANTS[PLANT] and can.HERE == ROOT / "examples/can":
+        name, old, new = PLANTS[PLANT]
+        folder = Path(tempfile.mkdtemp())
+        for file in ("can.s", "can.v"):
+            text = (can.HERE / file).read_text()
+            if file == name:
+                assert text.count(old) == 1, f"{name} has changed, and this planted error does not fit any more"
+                text = text.replace(old, new)
+            (folder / file).write_text(text)
+        can.HERE = folder
+
+
+def settings(s):
+    rng = s.rng
+    rate = rng.choice((1_000_000, 1_000_000, 800_000, 500_000, 250_000, 125_000))
     two = rng.random() < .6
-    sign = rng.choice((-1, 1))
-    return dict(rate=rate, pins="two" if two else "one", thread=rng.randrange(4), phase=rng.random() * 64, memory=rng.randrange(1, 1000),
-                chip_ppm=rng.choice((0, 100, -100)), nodes=rng.choice((1, 2, 2) if two else (1, 2, 2, 3)),           # a wire has four drivers
-               
-                node_ppm=[rng.choice((0, 0, sign * 500, sign * 5000 * rng.random())) for _ in range(3)], jitter=rng.choice((0, .05)),
-                delay=rng.choice((0, rng.random() * .2)) * 1e9 / rate if two else 0, noise=rng.random() < .3,
+    sign = rng.choice((-1, 1))          # one clock can be 6250 ppm away from the chip, not two in opposite ways
+    return dict(rate=rate, pins="two" if two else "one", thread=rng.randrange(4), neighbours=rng.choice((0, 0, 1, 2, 3)),
+                chip_ppm=rng.choice((0, 100, -100)), nodes=rng.choice((1, 2, 2) if two else (1, 2, 2, 3)),          # a wire has four drivers
+                node_ppm=[sign * rng.choice((0, 0, 500, 6250, 6250 * rng.random())) for _ in range(3)], jitter=rng.choice((0, .05)),
+                delay=rng.choice((0, rng.random() * .2, .2)) if two else 0,
                 tec=rng.choice((0, 0, rng.randrange(100, 128))), rec=rng.choice((0, 0, rng.randrange(100, 128))),
                 errors=rng.choice((0, .3, 1, 3)), load=rng.choice((.05, .3, 1)), slow_host=rng.choice((500, 500, 5000)),
-                lonely=rng.random() < .1)
+                lonely=rng.random() < .1, frames=rng.randrange(4, 13), rounds=rng.randrange(1, 4))
 
 
-async def session(dut, seed, frames=12, rounds=3):
-    rng = random.Random(seed)
-    c = settings(rng)
-    async with Rig(dut, rng, c) as rig:
-        for k in ("rate", "pins", "thread", "nodes", "noise", "chip_ppm"):
-            cover(k, c[k])
-        cover("phase, sixteenths of a turn", int(c["phase"] % 4 * 4))
-        cover("delay of the bus, % of a bit", round(c["delay"] / rig.bit * 20) * 5)
-        body = rig.spawn(traffic(rig, frames, rounds))
+async def session(dut, s):
+    c = settings(s)
+    s.note(f"settings {c}")
+    if PLANT:
+        plant()
+    async with Rig(dut, s, c) as rig:
+        rig.chip.spawn(s.watch(rig.chip))
+        s.cover(SETTINGS, rate=c["rate"], pins=c["pins"], thread=c["thread"], nodes=c["nodes"], neighbours=c["neighbours"], chip_ppm=c["chip_ppm"],
+                node_ppm=max(c["node_ppm"][:c["nodes"]], key=abs), jitter=c["jitter"], delay=c["delay"], turn=int(s.phase), part=s.phase % 1)
+        body = rig.spawn(traffic(rig, c["frames"], c["rounds"]))
         await First(body.complete, rig.failed.wait())
         await rig.finish()
         if rig.failure:
-            print("SETTINGS", c)
-            print("   the chip has now TEC, REC, errors", await rig.chip.read(0, rig.page + can.TEC, 2), await rig.chip.read(0, rig.page + can.ERRORS))
-            for line in rig.log[-int(os.getenv("RANDOM_LOG", "12")):]:
-                print("  ", line)
+            s.note(f"settings {c}")
             raise rig.failure
-    return rig
 
 
 async def traffic(rig, frames, rounds):
@@ -556,49 +754,53 @@ async def traffic(rig, frames, rounds):
         if rig.off:
             await bus_off(rig)
         elif rig.ref.mode == "passive" and rig.ref.tec > 127 and rng.random() < .5:
-            rig.ref.tec = rng.randrange(128, 252)               # nearer to bus-off
-            await rig.chip.write(0, rig.page + can.TEC, rig.ref.tec)
+            tec = rng.randrange(128, 252)                       # nearer to bus-off
+            for ref in rig.monitor.refs:
+                ref.tec = tec
+            await rig.chip.write(0, rig.page + can.TEC, tec)
 
 
 async def bus_off(rig):
     """The chip is silent while the others talk. Then the user asks it to come back, and it does after 128 times 11 free bits."""
-    rig.hold = False
-    await delay(rig.rng.random() * 600 * rig.bit)
+    rng, bit = rig.rng, rig.bit
+    talk, rig.hold = rig.c["load"] > .05 and rng.random() < .6, False
+    await delay(rng.random() * 600 * bit)
     if (await rig.host("status")).state != "bus-off":
         rig.monitor.fail("the driver does not say bus-off")
-    await rig.host("recover")
-    await delay(rig.rng.random() * 800 * rig.bit)
-    rig.hold = True
-    start, free = ns(), 0
-    while free < 129 * 11 + 30:                                 # all in one piece, so the last group cannot be cut
-        await delay(rig.bit)
-        free = free + 1 if rig.bus.read() else 0
-        if ns() - start > 20000 * rig.bit:
-            raise AssertionError("the bus does not come to rest")
+    waiting = rig.ref.pending
+    if waiting and (talk or rng.random() < .5):                 # with others on the bus nobody knows in which bit the chip is back
+        await rig.host("cancel")
+        waiting = None
+    if talk:
+        await rig.host("recover")
+        await delay(rng.random() * 800 * bit)
+        rig.hold = True
+        await rig.free(129 * 11 + 30)
+    else:
+        rig.hold = True
+        await rig.free(30)
+        start, before = ns(), rig.sent
+        await rig.host("recover")
     while await rig.take():
         pass
     rig.watch.cancel()
-    rig.ref.__init__(KNOWN, passive_from=rig.ref.passive_from)
-    rig.monitor = Monitor(rig, rig.ref)
+    rig.monitor = Monitor(rig, rig.reference())
     rig.watch = rig.spawn(rig.monitor.run())
-    rig.off = rig.hold = False
-    cover("back from bus-off", 1)
-
-
-FIRST, COUNT = int(os.getenv("RANDOM_SEED", "1")), int(os.getenv("RANDOM_COUNT", "20"))
+    rig.mode, rig.attempts, rig.acks, rig.off = "active", 0, True, False
+    if not talk:
+        rig.want(waiting)
+        if waiting:                                             # it goes out alone when the chip is back
+            await First(rig.rx.falling(), Timer(round(2000 * bit), "ns"))
+            if not 128 * 11 - 2 < (ns() - start) / bit < 129 * 11 + 30:
+                rig.monitor.fail(f"back {(ns() - start) / bit:.0f} bits after the user asked for it")
+            while rig.sent == before and not rig.off:
+                await delay(10 * bit)
+        else:
+            await delay((129 * 11 + 30) * bit)
+    rig.hold = False
+    rig.cover(STATE, change="bus-off to active, " + ("others talk" if talk else "a frame waits" if waiting else "quiet"))
 
 
 @cocotb.test()
-async def sessions(dut):
-    failed = []
-    for seed in range(FIRST, FIRST + COUNT):
-        try:
-            await session(dut, seed)
-        except Exception as error:
-            failed.append(seed)
-            print(f"FAILED seed {seed}: {type(error).__name__} {error}", flush=True)
-            if len(failed) >= int(os.getenv("RANDOM_FAILURES", "3")):
-                break
-    for point in sorted(COVER):
-        print(point, dict(sorted(COVER[point].items(), key=str)))
-    assert not failed, failed
+async def random_sessions(dut):
+    await sessions.run(dut, "can", session, limit_ms=600)
