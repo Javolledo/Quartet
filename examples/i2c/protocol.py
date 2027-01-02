@@ -970,6 +970,28 @@ async def target_shortest_high(dut, mode):
             chip.report.clean()
 
 
+@cocotb.test()
+async def host_after_restart(dut):
+    """Stop a list after the thread has taken the mail. The same driver can send a new one."""
+    async with Chip(dut, ROUTES) as chip:
+        bench = Bench(chip, 400_000, check=False, threads=(1,))
+        sensor = bench.sensor()
+        program = await bench.load()
+        assert program.names["idle"]["value"] == lib.IDLE
+        bench.i2c.patience = 1
+
+        async def interrupt():
+            await chip.wire(SCL).falling()
+            await chip.stop(1)
+            await chip.start(1)
+
+        task = chip.spawn(interrupt())
+        await bench.fails(TimeoutError, SENSOR, [1, 0x11])
+        await task
+        await bench.transfer(SENSOR, [2, 0x22])
+        assert sensor.registers[1:3] == bytes([0, 0x22])
+
+
 @cocotb.test(skip=model_only)
 async def host_gives_up(dut):
     """A call that timed out leaves a list that the thread has still to run: the next call waits for it, and does not
