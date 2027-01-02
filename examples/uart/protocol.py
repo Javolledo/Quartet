@@ -61,8 +61,8 @@ class Bench:
     def frame_ns(self):
         return self.cfg.frame_bits * self.cfg.bit_ns
 
-    async def exchange(self, to_peer, to_chip):
-        """Both directions at once, without gaps."""
+    async def exchange(self, to_peer, to_chip, lost=False):
+        """Both directions at once, without gaps. lost: the first byte for the host has the mark."""
         listener = self.chip.spawn(self.listener.receive_n(len(to_peer), timeout_ns=20 * self.frame_ns() + 2e6))
         await self.host("send", to_peer)
         sender = self.chip.spawn(self.peer.send_bytes(to_chip))     # the chip is still sending
@@ -74,7 +74,7 @@ class Bench:
         assert [f.data for f in frames] == [b & self.mask for b in to_peer], [hex(f.data) for f in frames]
         assert all(f.framing_ok and f.parity_ok for f in frames), frames
         assert [r.data for r in got] == [b & self.mask for b in to_chip], got
-        assert not any(r.framing or r.parity or r.lost for r in got), got
+        assert not any(r.framing or r.parity for r in got) and [r.lost for r in got] == [lost] + [False] * (len(got) - 1), got
         assert await self.host("lost") == (0, False)
 
 
@@ -151,7 +151,55 @@ async def restart(dut):
         assert not talks.done(), "the thread sends old bytes again"
         talks.cancel()
         assert await bench.host("waiting") == 0
-        await bench.exchange(pattern(6, 5), pattern(6, 7))
+        await bench.exchange(pattern(6, 5), pattern(6, 7), lost=True)
+        chip.report.clean()
+
+
+async def cut(bench, clocks):
+    """RUN 0 after so many clocks, and 1 at once. It takes less than a frame of 1 Mbaud."""
+    await delay(clocks * 1e9 / HZ)
+    await bench.chip.stop(0)
+    await bench.chip.start(0)
+
+
+@cocotb.test()
+async def restart_while_sending(dut):
+    """RUN 0 and 1 at every clock of two frames: one of them can be missing, and none comes twice."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=5_000_000)
+        await bench.load()
+        missing = 0
+        for clocks in range(0, 240, 1 if MODEL else 37):
+            before = len(bench.checker.frames)
+            await bench.host("send", range(20))
+            await cut(bench, clocks)
+            await bench.host("flush")
+            await delay(1.5 * bench.frame_ns())
+            sent = [f.data for f in bench.checker.frames[before:]]
+            assert sent == sorted(set(sent)) and len(sent) >= 19, (clocks, sent)
+            missing += 20 - len(sent)
+        assert missing <= 2 * 5, missing                # a place of one instruction in each of the two frames
+        chip.report.clean()
+
+
+@cocotb.test()
+async def restart_while_receiving(dut):
+    """RUN 0 and 1 at every clock around the end of a frame: it can be missing, and the next one always says so."""
+    async with Chip(dut, routes()) as chip:
+        bench = Bench(chip, baud=1_000_000)
+        await bench.load()
+        missing = 0
+        for clocks in range(480, 640, 1 if MODEL else 23):
+            sender = chip.spawn(bench.peer.send_bytes([1, 2, 3]))
+            await cut(bench, clocks)
+            await sender
+            await delay(3_000)
+            got = {r.data: r.lost for r in await bench.host("receive")}
+            assert sum(got.values()) == 1 and 3 in got, (clocks, got)
+            assert all(got.get(i + 1) for i in (1, 2) if i not in got), (clocks, got)
+            missing += 3 - len(got)
+        assert 0 < missing or not MODEL, missing
+        assert (await bench.host("lost"))[0] == 0
         chip.report.clean()
 
 
@@ -251,7 +299,7 @@ async def fastest(dut):
 def sizes():
     """(LUTs, program words, data words)"""
     luts = int(compile_file(HERE / "uart.v").report.split("/")[0])
-    return luts, len(lib.add(Board()).words), 5 + lib.TX_SIZE + lib.RX_SIZE
+    return luts, len(lib.add(Board()).words), 6 + lib.TX_SIZE + lib.RX_SIZE
 
 
 def readme_text():
@@ -392,7 +440,7 @@ async def edges_of_run(dut, noise, baud):
         # The frames are in the ring before the thread starts. The start is one write to RUN, which needs no bus, so
         # it lands in the same clock however busy the chip is.
         frames = [bench_frame(bench).encode(b) for b in pattern(24, 3)]
-        data = {lib.TX_HEAD: len(frames), lib.TX_TAIL: 0, lib.RX_HEAD: 0, lib.RX_TAIL: 0, lib.LOST: 0}
+        data = {lib.TX_HEAD: len(frames), lib.TX_TAIL: 0, lib.RX_HEAD: 0, lib.RX_TAIL: 0, lib.LOST: 0, lib.MARK: 0}
         data.update({lib.TX_RING + i: word for i, word in enumerate(frames)})
         board.drop_thread(0)
         board.thread(0, program, data=data, start=False)
