@@ -327,7 +327,7 @@ alone:  and   isr, r3
         bz    blame
         call  over
         teste LU.EV0
-        bz    known
+        bz    silent                ; its flag is always passive
 ; and `count` returns to the `teste`
 ; Adds r4 to the error counter of our role, but not below 0. Of what we were doing only the role is left
 count:  andi  osr, ROLE
@@ -369,7 +369,7 @@ known:  tsti  r2, PASSIVE           ; of this flag. An overload flag has it neve
         bz    six
 ; A passive flag ends after 6 equal bits. RXS has the last bits of the bus. Somebody else can be sending meanwhile, so each look sets the
 ; deadline again: the first one behind the next sample point counts, and the clock of who sends does not move it away
-        ld    r0, [BIT]
+silent: ld    r0, [BIT]
         jmp   last6
 same:   sync  r0
 last6:  ld    isr, LU.RXS

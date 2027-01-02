@@ -1206,6 +1206,36 @@ async def flag_after_a_wrong_crc(dut, rate, hold):
 
 
 @cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 500_000), bit=(7, 8, 9))
+async def alone_every_clock(dut, rate, bit):
+    """An error passive node sends right after the frame of another node, which comes in every half clock of an instruction, and nobody gives the
+    acknowledge. Then a bit after its flag is dominant: in bit 7 an error, in bit 8 or 9 an overload flag of somebody. That one is no error."""
+    good, ours, wrong = device.encode(SAMPLES[1])[0], device.encode(Frame(0x123, b"a"))[0], []
+    async with Rig(dut, rate=rate, **TWO) as rig:
+        transmit = rig.chip.wire(rig.pins[1])
+        for place in range(8):
+            for late in range(0, 13, 2):                        # hundredths of a bit
+                await counters(rig, transmit=140)
+                before = (await rig.host("status")).errors
+                clock = get_sim_time("ns") * .06
+                await delay((int(clock / 4 + 2) * 4 + place / 2 - clock) / .06)
+                player = rig.chip.spawn(play(rig, good + [1] * 3))
+                await rig.give(Frame(0x123, b"a"))
+                await player
+                await first_edge(transmit)
+                await delay((len(ours) - 8 + 6 + bit - 1 + late / 100) * rig.bit)
+                await play(rig, [0] * (1 if bit == 7 else 6))
+                await rig.host("cancel")
+                await rig.idle(40)
+                await rig.expect(SAMPLES[1])
+                errors = (await rig.host("status")).errors - before
+                if errors != 1 + (bit == 7):
+                    wrong.append((place, late, errors))
+        assert not wrong, wrong
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
 @cocotb.parametrize(TURNS)
 async def taken_back_in_the_pause(dut, rate, turn):
     """A frame waits behind one of another node. The host takes it back after the intermission, in the 8 bits that an error passive node leaves
