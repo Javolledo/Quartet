@@ -277,12 +277,10 @@ class Rig:
         elif damage == "part of a byte":
             bits += [rng.getrandbits(1) for _ in range(rng.randrange(2, 8))]
         wired, places = stuffed(bits)
-        nearly = False
         if damage == "stuffing":
             if places:
                 spoilt = rng.choice(places)
                 wired[spoilt] = 1
-                nearly = data and spoilt == len(wired) - 2 and wired[-1]      # 8 ones at the end: USB-6
             else:
                 bits, damage = [1, 1, 1, 1, 1, 1] + bits[6:], "PID"     # nothing to spoil here
                 wired, places = stuffed(bits)
@@ -312,9 +310,6 @@ class Rig:
             heard = [real]
         elif damage == "part of a byte":
             heard = [real, broken]                                  # 8.7.1 has no error for bits that are not a byte
-        elif nearly and "USB-6" in OPEN:
-            heard = [broken, real]
-            self.cover(TOLERATED, fault="USB-6")
         else:
             heard = [broken]
             self.damaged += data

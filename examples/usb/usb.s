@@ -102,7 +102,7 @@ byte:   waite LU.RXF | LU.EV0, get
         ld    r2, LU.RXD        ; also if the packet was cut: the next byte would count as one lost
         tsti  r7, F_EV0
         bnz   eop
-        ld    r3, LU.CRCH       ; in each byte, because a hub may stretch the last bit into one more
+        ld    r3, LU.CRCH       ; save the CRC before a hub can add a bit
         swap  r0, r0
         andi  r0, 0xFF
         swap  r2, r2
@@ -125,7 +125,7 @@ eop:    ld    r7, [T_TURN]
         andi  r0, 0xFF          ; the PID
         waitp DM, 1, to
         bz    reset
-        teste LU.RXF | LU.EV0
+        teste LU.RXF | LU.EV0 | LU.EV1, get
         mov   r2, r4
         ldi   r4, 0
         andi  r1, 31            ; bytes
@@ -171,8 +171,7 @@ send:   waitt r7                ; only the wait counts, not the new deadline
         own   r1, r1
         addi  r2, -1            ; bytes left minus one
         bn    crc
-word:   ld    r3, [TXC_WORD]
-        cmpi  r2, 0
+word:   ld    r3, [TXC_WORD]    ; z from the byte count
         bnz   full
         ld    r3, [TXC_BYTE]
 full:   waite LU.TXE
@@ -180,10 +179,10 @@ full:   waite LU.TXE
         ld    r7, [r1]
         st    r7, LU.TXD
         addi  r1, 1
+        tsti  r1, 3             ; end of the four words of a packet
+        bz    crc
         addi  r2, -2
-        bn    crc
-        tsti  r1, 3             ; 4 words in a packet, and descriptors start at a multiple of 4
-        bnz   word
+        bnn   word
 crc:    waite LU.TXE
         ld    r7, [TXC_CRC]
         st    r7, LU.TXC
@@ -241,7 +240,9 @@ flip:   own   r2, r2
         jmp   listen
 
 ; ---- DATA0 or DATA1 of the host
-data:   ld    r7, [GOOD]
+data:   tsti  r7, 8             ; seventh one, even if it ended the last byte
+        bnz   bad
+        ld    r7, [GOOD]
         cmp   r3, r7
         bnz   bad
         cmpi  r2, SETUP
@@ -319,8 +320,7 @@ legal:  ld    r6, [r1+3]
         or    r6, r7
         jmp   listen
 order:  own   r1, r6            ; without data for the host, the answer is the address of some code
-        ldi   r6, 0
-        jr    r1
+        jr    r1                ; the high byte of r6 is already zero for the status packet
 
 set_address:
         ld    r3, [TOK_ZERO]
