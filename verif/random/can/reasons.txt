@@ -12,3 +12,4 @@ can.received.format x reserved | standard x 2 | a standard frame has one reserve
 can.received.format x reserved | standard x 3 | the same
 can.disturbed.place x how x role | sof x bus x * | the start bit is dominant already, and nobody can make it recessive for all
 can.state.change | active to bus-off | one error adds 8 at most, so a node is passive before
+can.overload flag that starts late.tenths | 2 | it is 0.15 of a bit at 500 kbit/s and 0.4 at 800: head of can.s. The sessions have no rate between them

@@ -582,7 +582,8 @@ class Rig:
         elif kind == "sent":
             m = i["message"]
             cover(SENT, format=shape(m), remote=m.remote, dlc=m.dlc, counter=count(i["counter"]), attempts=max(1, self.attempts))
-            self.sent, self.attempts = self.sent + 1, 0
+            # This can be told late, and the user may have taken that frame back and given another one since
+            self.sent, self.attempts = self.sent + (self.given is None or m.plain() == self.given.plain()), 0
         elif kind == "invented":
             raise AssertionError(f"at {at:.0f} ns the chip starts a frame that nobody gave it")
         elif kind == "bus-off":
