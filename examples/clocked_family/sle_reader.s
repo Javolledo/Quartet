@@ -14,7 +14,7 @@
         lo    RST
         lo    CLK
         hi    IO
-idle:   waite MAIL0
+idle:   waite MAIL0             ;! old MAIL0: host order given before start must run (clocked_family.py:197)
         ld    r3, [HALF]
         ld    r0, [OP]
         mov   r1, r3
