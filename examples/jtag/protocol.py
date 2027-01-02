@@ -328,6 +328,39 @@ async def test_restart(dut):
         chip.report.clean()
 
 
+@cocotb.test(timeout_time=100, timeout_unit="ms")
+async def test_restart_long(dut):
+    """The same in a scan of several lists, where the first ones also leave the TAP inside: the right data or an error."""
+    board, src = _build_board(div=32)
+    sent = 0x8421_7BDE_0F1E_2D3C
+    whole, jtag_mod.MAX_PAIRS = jtag_mod.MAX_PAIRS, 3
+    try:
+        async with Chip(dut, PIN_MAP) as chip:
+            await _with_tap(chip, board, src)
+            cuts = 0
+            for at in range(30_000, 190_000, 40_000 if RTL else 7_100):
+                def scan(link):
+                    try:
+                        return jtag_mod.Jtag(link).scan_dr(sent, 96)
+                    except jtag_mod.JtagError:
+                        return None
+
+                await chip.host(lambda link: jtag_mod.Jtag(link).reset())
+                call = chip.spawn(chip.host(scan))
+                await delay(at)
+                await chip.stop(0)
+                await delay(at // 100 % 5 * 4_000)
+                await chip.start(0)
+                got = await call
+                cuts += got is None
+                assert got in (None, 0x12345001 | sent << 32), (at, hex(got))
+            assert cuts > 1, cuts
+            await delay(100)
+            chip.report.clean()
+    finally:
+        jtag_mod.MAX_PAIRS = whole
+
+
 @cocotb.test()
 async def test_cut_call(dut):
     """The computer interrupts a call before any of its transfers. The next call waits for the scan and has the right data."""

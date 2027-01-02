@@ -215,6 +215,40 @@ async def test_controller_faults(dut):
     cuts, _, _ = await with_device(dut, stopped, div=40)
     assert cuts > 2, cuts
 
+    def stopped_long(c):
+        """A scan of several lists, where the first ones also leave the TAP inside: the right data or an error."""
+        c.activate()
+        run, cuts, whole, real = isa.sys_address("RUN"), 0, cjtag.MAX_PAIRS, c.link.transfer
+        cjtag.MAX_PAIRS = 3
+        try:
+            for after in range(4, 60, 3):
+                left = [after]
+
+                def transfer(frame):
+                    left[0] -= 1
+                    if not left[0]:
+                        real(bytes([0x86, run & 255, 0, 0]))
+                        real(bytes([0x86, run & 255, 0, 1]))
+                    return real(frame)
+
+                c.reset()
+                c.link.transfer = transfer
+                try:
+                    got = c.scan_dr(number(DATA), 32 + 8 * len(DATA))
+                except cjtag.CjtagError:
+                    got = None
+                c.link.transfer = real
+                assert got in (None, 0x1234_5001 | number(DATA) << 32), (after, hex(got))
+                if got is None:
+                    cuts += 1
+                    c.activate()
+        finally:
+            cjtag.MAX_PAIRS, c.link.transfer = whole, real
+        return cuts
+
+    cuts, _, _ = await with_device(dut, stopped_long, div=40)
+    assert cuts > 2, cuts
+
 
 class AsDevice:
     """async with AsDevice(dut) as d: the chip is the device. d.c: the controller. d.call(f): f(CjtagTarget) on the host."""
