@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import cocotb
+from cocotb.triggers import Timer
 
 from bench import Chip
 from common import delay
@@ -14,9 +15,9 @@ from quartet import isa
 from quartet.asm import assemble_file
 from quartet.board import Board
 
-from standby import RUN, Clock, Wire, now
+from standby import MODEL, RUN, Clock, Wire, now
 
-__all__ = ["sensor", "sensor_wrong_second"]
+__all__ = ["sensor", "sensor_wrong_second", "clock_from_any_moment"]
 
 TARGET = Path(__file__).parents[1] / "i2c" / "target.s"
 SDA, SCL = "uio0", "uio1"
@@ -52,9 +53,7 @@ class Bus:
         checker = device.I2cChecker(self.chip.wire(SDA), self.chip.wire(SCL), self.chip.report, mode="fast")
         self.chip.spawn(checker.run())
         self.clock = Clock(self.chip)
-        self.clock.origin = now()
-        await self.clock.calibrate(1, 3)
-        self.clock.origin = self.clock.changed          # an edge of the clock of the chip
+        await self.clock.find(1, 3)
 
     async def restore(self):
         """Starts thread 0 again on an idle bus, and gives both pages the same registers."""
@@ -169,6 +168,32 @@ async def sensor(dut, kind):
              r["shift"], r["other"], r["pulses"], r["alive"]),
           flush=True)
     assert not r["failed"], r["failed"][:10]
+
+
+@cocotb.test()
+async def clock_from_any_moment(dut):
+    """The test finds the clock of the chip from any moment, 1/16 of a clock apart, in each of the four turns: a halt
+    has to come in the clock that was asked for. Otherwise the sweeps would name the wrong clocks."""
+    async with bus_chip(dut) as chip:
+        bus = Bus(chip, {})
+        await bus.load()
+        clock, wrong = bus.clock, []
+        steps = range(64) if MODEL else range(0, 64, 4)
+        zero = clock.ps(clock.now() + 100)
+        for k in steps:
+            clock.origin = zero                         # the edges do not move: each step starts k/16 clocks after one
+            await clock.sleep(clock.now() + 8)
+            await Timer(clock.ps(clock.now() + 8 - clock.now() % 4 + k / 16) - now(), "ps")
+            await clock.find(1, 3)
+            true = Clock(chip)
+            true.origin = zero
+            at = clock.now() + 1000
+            seen = await clock.run(2, at)
+            if seen != at or abs(clock.ps(at) - true.ps(true.of(clock.ps(at)))) > 2:
+                wrong.append((k / 16, seen - at))
+            await chip.write(0, RUN, 3)
+        print("clock of the chip found from %d moments: wrong from %d" % (len(steps), len(wrong)), flush=True)
+        assert not wrong, wrong
 
 
 @cocotb.test()

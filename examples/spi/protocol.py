@@ -143,14 +143,14 @@ async def test_limits(dut):
         chip.report.clean()
         assert rx == [0x1234] + tx[:-1]
 
-    # DIV=3 -> 20 MHz: a part that answers in 11 ns, behind 22 ns of pads
-    for width in (10, 16, 20, 32):
-        board, src = _build_board(mode=0, width=width, div=3)
+    # DIV=3 -> 20 MHz: a part that answers in 11 ns, behind 22 ns of pads. DIV=2 -> the shortest words, at the pins of the chip
+    for div, width, answer in ((3, 10, 11 + 22), (3, 16, 11 + 22), (3, 20, 11 + 22), (3, 32, 11 + 22), (2, 14, 3), (2, 28, 3)):
+        board, src = _build_board(mode=0, width=width, div=div)
         async with Chip(dut, PIN_MAP, ppm=100) as chip:
             await chip.load(board, src)
             pins = [chip.wire(PINS[k], 0) for k in ("cs", "sck", "mosi", "miso")]
             fmt = Format(mode=0, width=width)
-            chip.spawn(Target(pins, Timebase(ppm=-500), fmt, delay=11 + 22, disable=3, initial=0x155).run())
+            chip.spawn(Target(pins, Timebase(ppm=-500), fmt, delay=answer, disable=3, initial=0x155).run())
             await delay(100)
             tx = [0x2AA, 0x155, 0x30F, 0x0F0]
             assert await chip.host(lambda link: spi_mod.Spi(link, width=width).transfer(tx)) == [0x155] + tx[:-1], width
@@ -411,6 +411,49 @@ async def test_restart(dut):
             await chip.start(0)
             assert await chip.host(lambda link: _raises(spi_mod.SpiError, s.transfer, tx)), "CS went high meanwhile"
             assert await chip.host(lambda link: s.transfer(tx)) == [0x5A] + tx[:-1]
+
+
+@cocotb.test()
+async def test_cut_select(dut):
+    """RUN 0 and 1 while CS is low for the next words, right before the driver writes their header: that call ends with an
+    error, not with a new selection. Once between two calls, and once between two parts of one call."""
+    board, src = _build_board()
+    async with Chip(dut, PIN_MAP) as chip:
+        await chip.load(board, src)
+        target = Target(_pins(chip), Timebase(), Format(mode=0, width=8), delay=4, disable=3, initial=0x5A)
+        chip.spawn(target.run())
+        await delay(100)
+
+        def restart_before(link, header, function, *args, **kw):
+            """Calls the driver, with RUN 0 and 1 before one of its headers. True if it gives an SpiError."""
+            real, left = link.write, [header]
+
+            def write(cluster, address, data):
+                if address == isa.data_address(0, 0):
+                    left[0] -= 1
+                    if not left[0]:
+                        real(0, isa.sys_address("RUN"), 0)
+                        real(0, isa.sys_address("RUN"), 1)
+                return real(cluster, address, data)
+
+            link.write = write
+            try:
+                return _raises(spi_mod.SpiError, function, *args, **kw)
+            finally:
+                link.write = real
+
+        def host(link):
+            s = spi_mod.Spi(link)
+            s.transfer([1, 2], hold_cs=True)
+            assert restart_before(link, 1, s.transfer, [3, 4]), "between two calls"
+            assert s.transfer([5, 6]) == [0x5A, 5]
+            assert restart_before(link, 2, s.transfer, [7] * 250), "between two parts"
+            assert s.transfer([8, 9], hold_cs=True) == [0x5A, 8]
+            assert s.transfer([10]) == [9]
+
+        await chip.host(host)
+        await delay(100)
+        assert target.transactions == [[1, 2], [5, 6], [7] * spi_mod.MAX_WORDS, [8, 9, 10]], target.transactions
 
 
 @cocotb.test()
