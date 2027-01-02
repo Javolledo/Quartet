@@ -18,12 +18,12 @@ Own lines: code lines (no comments) that only this protocol has. Resources: thre
 | | driver | 1 MHz | spi + max7219 | 8 | 1/1/6/214 |
 | SD card, SPI mode | card | 0.4, 2 MHz | spi + sdcard_spi | 321 (new program) | 1/1/7/253 |
 | | host | 2 MHz | spi + sdcard_spi | 99 | 1/1/6/214 |
-| EDID over DDC | monitor | 100, 400 kbit/s | i2c + edid | 30 | 1/0/0/189 |
-| | reader | 100 kbit/s | i2c + edid | 12 | 1/0/0/254 |
+| EDID over DDC | monitor | 100, 400 kbit/s | i2c + edid | 30 | 1/0/0/178 |
+| | reader | 100 kbit/s | i2c + edid | 12 | 1/0/0/256 |
 | MCP23008 | expander | 100, 400 kbit/s | i2c + mcp230xx | 64 | 2/0/0/226 |
-| | driver | 100 kbit/s | i2c + mcp230xx | 17 | 1/0/0/254 |
+| | driver | 100 kbit/s | i2c + mcp230xx | 17 | 1/0/0/256 |
 | SMBus with PEC | device | 100 kHz | i2c, PEC by crccheck | 181 (new program) | 1/0/0/144 |
-| | controller | 100 kHz | i2c, PEC by crccheck | 19 | 1/0/0/254 |
+| | controller | 100 kHz | i2c, PEC by crccheck | 19 | 1/0/0/256 |
 
 Shared by the shift devices: `ShiftDevice` (46 lines), `shift.s` (63) and `shift.v` (12). By the SPI controllers:
 `SpiRole` (8). The tests run with two busy neighbours, except five short ones of errors, and with the chip at +100 ppm

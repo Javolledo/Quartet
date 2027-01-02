@@ -10,6 +10,7 @@ HERE = Path(__file__).parent
 # Words of the page of the thread, as in controller.s
 DONE, RESULT, AT, TRIES, RECOVERED, A, B, C, PAUSE, FREE, CHUNK, NCHUNK, RETRIES, BUSY = range(14)
 LIST, LIST_SIZE = 32, 224
+IDLE = 5                            # controller.s: waite MAIL0, in both versions
 OK, NACK, LOST, SCL_HELD, SDA_STUCK, BUS_BUSY = range(1, 7)
 STOP, REPEATED, READ, READ_LAST, WRITE_MARK = 0, 1, 2, 3, 0x80
 
@@ -125,6 +126,10 @@ def _controller_data(speed, hz, ppm, stretch_us, free_us, busy_us, retries):
     if high <= HIGH_BY_INSTRUCTIONS:
         release += detect - 4       # one deadline, four clocks early for the branch: C is not used
     first = min(release, max(limit // 2, FIRST_WAIT))
+    # Until D the thread sleeps even if another controller has pulled SCL low. Put the extra clocks of a slow
+    # bit in C, where it waits for the fall. With one deadline it watches SCL as soon as it has read the bit.
+    if high > HIGH_BY_INSTRUCTIONS:
+        first = min(first, high)
     stretch = max(limit - first - STRETCH_OVERHEAD, 4)
     chunks = max(-(-stretch // 32000), 1)
     busy = round(busy_us * hz / 1e6) // 65536 + 1
@@ -182,8 +187,7 @@ class I2cController:
     def __init__(self, link, *, thread=0, cluster=0, patience=1000):
         """patience: longest wait for the thread, in units of 65536 clocks of the chip (1.1 ms at 60 MHz).
 
-        After a TimeoutError the next call first waits for the thread to end the old list, and leaves the page alone
-        if it does not."""
+        After a TimeoutError the next call waits for the old list, unless a restart dropped it."""
         self.link, self.cluster, self.patience, self.thread = link, cluster, patience, thread
         self.page = isa.data_address(thread)
         self.number = self._get(DONE)
@@ -208,10 +212,19 @@ class I2cController:
 
         return since
 
-    def _wait(self):
+    def _wait(self, previous=False):
         """Waits until the thread has ended the last list that it was given."""
         since = self._timer()
         while self._get(DONE) != self.number:
+            if previous:
+                # A stop before the thread takes the mail leaves a list to run. After it takes the mail, only
+                # a restart can bring it back to idle without advancing DONE. Read DONE again in case it just did.
+                flags = self.link.read_word(self.cluster, isa.sys_address("FLAGS"))
+                if not flags & (1 << 2 * self.thread):
+                    pc = self.link.read_word(self.cluster, isa.sys_address("PC0") + self.thread)
+                    if pc == 256 * self.thread + IDLE:
+                        self.number = self._get(DONE)
+                        return
             if since() > self.patience:
                 raise TimeoutError("the I2C thread does not answer: is it running?")
 
@@ -219,7 +232,7 @@ class I2cController:
         """Runs a list of commands after a START. Returns the words of the list as the thread leaves them."""
         if len(commands) > LIST_SIZE:
             raise ValueError("this transfer needs %d commands and there is room for %d" % (len(commands), LIST_SIZE))
-        self._wait()                    # a call that timed out may have left the thread at work on the page
+        self._wait(previous=True)       # a call that timed out may have left the thread at work on the page
         self.link.write(self.cluster, self.page + LIST, commands)
         self.number = (self.number + 1) & 0xFFFF
         self.link.write(self.cluster, isa.sys_address("MAIL"), 1 << 2 * self.thread)

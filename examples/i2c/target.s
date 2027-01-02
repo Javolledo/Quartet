@@ -21,20 +21,24 @@
 
 ; r0 register number, r2 word address, r3 the word of a write, r4 bit count, r5 return address
         ldi r0, 0                   ; a read before any write starts at register 0
+        st r0, [HELD]               ; RUN keeps the page, but the old write cannot continue
 idle:   hi SDA
         waitp SDA, 1
 stopped:                            ; SDA has just been high: the next START may be here already, SDA low
         waitp SDA, 0
-        waitp SDA, 0
         tstp SCL, 1
+        bnz check
+        tstp SCL, 1                 ; a short low during the START
         bz idle
+check:  tstp SDA, 0
+        bz stopped
 
 started:
-        ldi osr, 0xFF               ; nothing but released bits
-        ldih osr, 0xFF
         ldi isr, 0
+        not osr, isr                ; nothing but released bits
         ldi r4, 8
         call from_low               ; SCL falls, or it is a STOP; then seven bits
+address:
         mov r1, isr
         ld r2, [ADDRESS]
         cmp r1, r2
@@ -108,31 +112,31 @@ sending:
 first:  or r1, r3
         mov osr, r1
         ldi r4, 9                   ; our acknowledge, and the eight bits
+transmit:
         call rest
 ; The next byte is fetched before the controller answers, into r1: osr gets it only if the byte was acknowledged. The
 ; clock of the answer is watched like a bit, and it has to be reached early, so nothing is called on the way.
 send:   addi r0, 1
         andi r0, 0xFF
         tsti r0, 1
-        bnz low_byte
-        shr r2, r0
-        addi r2, 127
-        addi r2, REGISTERS - 127
-        own r2, r2
-        ld r1, [r2]
-        st r1, [SNAP]
-        jmp picked
+        bz high_byte
 low_byte:
         ld r1, [SNAP]
         swap r1, r1
+        jmp picked
+high_byte:
+        shr r2, r0
+        addi r2, REGISTERS - 256    ; own takes the low byte. Subtracting 128 saves an instruction
+        own r2, r2
+        ld r1, [r2]
+        st r1, [SNAP]
 picked: or r1, r3
         ldi r4, 1
         call answer
         tsti isr, 1
         bnz idle                    ; refused: nothing went out at the fall, what is left in osr is ones
         ldi r4, 8
-        call rest
-        jmp send
+        jmp transmit
 
 ; r2 = address of the word of register r0
 word:   shr r2, r0
@@ -145,22 +149,14 @@ word:   shr r2, r0
 answer: waitp SCL, 1
         waitp SCL, 1
         in SDA, msb
+        in SDA, msb                 ; sample twice before the controller can release SDA at the fall
+        andi isr, 3
+        bz answered
+        cmpi isr, 3
+        bz from_high                ; refused
+        in SDA, msb                 ; the two differed
         tsti isr, 1
-        bz answered_low
-        tstp SDA, 1
-        bnz from_high               ; refused
-        tstp SDA, 1
         bnz from_high
-        addi isr, -1
-        mov osr, r1
-        jmp from_low
-answered_low:                       ; as at looks_low, but nothing is loaded before the 0 is sure: a low spike on a
-        tstp SDA, 0                 ; refusal would drive its first bit
-        bnz answered
-        tstp SDA, 0
-        bnz answered
-        addi isr, 1                 ; it was a 1
-        jmp from_high
 answered:
         mov osr, r1
         jmp from_low
@@ -192,40 +188,68 @@ looks_low:
 from_high:                          ; a fall of SDA would be a START
         tstp SCL, 1
         bz fell_high
+look_high:
         tstp SDA, 1
         bnz from_high
-        tstp SDA, 1
-        bnz from_high
-        tstp SCL, 1                 ; the two were read apart: SDA counts only if SCL is still high
-        bz fell_high
-        ldi r4, 0
-        jmp condition
+        in SDA, msb                 ; confirm the change, then look at SCL in the very next turn
+        tstp SCL, 1
+        bnz restart
+        tstp SCL, 0                 ; still low: the bit ended
+        bnz ended
+restart:
+        tsti isr, 1
+        bnz same_high
+        jal r4, flush
+        ldi isr, 0
+        not osr, isr
+        ldi r4, 7                   ; SDA is released already. Go straight to the first address bit.
+        waitp SCL, 0
+        waitp SCL, 0
+        call rest
+        jmp address
+same_high:
+        shr isr, isr
+        jmp look_high
 fell_high:
-        tstp SCL, 0                 ; high again: a spike
-        bz from_high
+        tstp SCL, 0
+        bz look_high
         out SDA, msb
         djnz r4, rest
         ret
 from_low:                           ; a rise of SDA would be a STOP
         tstp SCL, 1
         bz fell_low
+look_low:
         tstp SDA, 0
         bnz from_low
-        tstp SDA, 0
-        bnz from_low
+        in SDA, msb                 ; confirm the change, then look at SCL in the very next turn
         tstp SCL, 1
-        bz fell_low
-        ldi r4, 1
-        jmp condition
+        bnz stop
+        tstp SCL, 0                 ; still low: the bit ended
+        bnz ended
+stop:
+        tsti isr, 1
+        bz same_low
+        jal r4, flush
+        jmp stopped
+same_low:
+        shr isr, isr
+        jmp look_low
 fell_low:
         tstp SCL, 0
-        bz from_low
+        bz look_low
         out SDA, msb
         djnz r4, rest
         ret
 
-; r4: 0 after a START, 1 after a STOP. A high byte that waits for its low byte is written now.
-condition:
+ended:  shr isr, isr               ; drop the extra sample of SDA
+        out SDA, msb
+        djnz r4, rest
+        ret
+
+; A START or STOP ends the write. Return straight to the right path: after a START we have only 600 ns of
+; hold and 1300 ns of SCL low to store the high byte and see SCL low twice.
+flush:
         ld r1, [HELD]
         cmpi r1, 0
         bz held_done
@@ -236,6 +260,4 @@ condition:
         ldi r1, 0
         st r1, [HELD]
 held_done:
-        cmpi r4, 0
-        bnz stopped
-        jmp started
+        jr r4

@@ -33,6 +33,13 @@ TURN = [0, 1, 2, 3]
 PART = {"first quarter": (0, 0.25), "second quarter": (0.25, 0.5), "third quarter": (0.5, 0.75), "last quarter": (0.75, 1)}
 
 
+def open_faults(*names):
+    """Faults that the sessions found and that are not corrected yet: the sessions stay away from them, so that they can
+    look for the next one. QUARTET_CLOSED=name,name takes names out, to see a fault again or to try its correction."""
+    closed = os.environ.get("QUARTET_CLOSED", "").split(",")
+    return tuple(name for name in names if name not in closed)
+
+
 def seeds():
     """QUARTET_RANDOM=seed[:count]. Without it, two short sessions, so that a plain run of the folder says something. An error that was planted has
     up to 20, and the first one that fails ends them."""
@@ -131,7 +138,7 @@ class Session:
 
 
 def command(protocol, seed):
-    names = ("CHIP", "CLUSTERS", "QUARTET_PLANT")
+    names = ("CHIP", "CLUSTERS", "QUARTET_PLANT", "QUARTET_CLOSED")
     settings = "".join(f"{name}={os.environ[name]} " for name in names if os.environ.get(name))
     return f"{settings}QUARTET_RANDOM={seed} .venv/bin/python -B verif/bench/run.py verif/random/{protocol}"
 
@@ -145,7 +152,7 @@ def save(protocol, passed, failed):
     folder = RUNS / protocol
     folder.mkdir(parents=True, exist_ok=True)
     chip = os.environ.get("CHIP", "model")
-    name = f"{chip}-{min(passed + failed)}-{len(passed) + len(failed)}.json"
+    name = f"{chip}-{seeds().start}-{len(seeds())}.json"
     (folder / name).write_text(json.dumps({"protocol": protocol, "chip": chip, "passed": passed, "failed": failed,
                                            "items": items}))
 
@@ -166,7 +173,7 @@ async def run(dut, protocol, session, limit_ms=200):
             print(f"\n{protocol} seed {seed} FAILED: {type(error).__name__}: {text[0][:300]}", flush=True)
             if os.environ.get("QUARTET_TRACE"):
                 traceback.print_exception(error)
-            for line in s.notes[-int(os.environ.get("QUARTET_NOTES", "12")):]:
+            for line in s.notes if os.environ.get("QUARTET_TRACE") else s.notes[-int(os.environ.get("QUARTET_NOTES", "12")):]:
                 print("   " + line, flush=True)
             print(f"repeat: {command(protocol, seed)}\n", flush=True)
             # After the time limit a task of the host may still be alive. Nothing that follows could be trusted.
@@ -179,6 +186,8 @@ async def run(dut, protocol, session, limit_ms=200):
             for group, values in s.samples:
                 group.sample(values)
         print(f"{protocol} seed {seed} ok, {time.monotonic() - start:.1f} s, digest {s.digest.hexdigest()[:12]}", flush=True)
+        if not PLANT and len(passed) % 25 == 0:
+            save(protocol, passed, failed)          # a long run that somebody stops keeps what it has seen
     if PLANT:
         # A planted error has to be found. The run is good if a session failed.
         assert failed, f"{protocol}: the planted error '{PLANT}' was not found by the seeds {passed}"
@@ -205,4 +214,10 @@ async def host_reads(chip, s, cluster=0, pause_ns=(2_000, 200_000)):
     while True:
         await Timer(round(rng.uniform(*pause_ns) * 1000), "ps")
         count = rng.choice((1, 1, 2, 16))
-        await chip.read(cluster, rng.randrange(0x400 - count), count)
+        try:
+            await chip.read(cluster, rng.randrange(0x400 - count), count)
+        except AssertionError as error:
+            # On the RTL a word that nobody wrote is unknown, and the bench says so. These reads are only there to
+            # keep the port of the host busy: what they return is not compared
+            if "nobody wrote it" not in str(error):
+                raise
