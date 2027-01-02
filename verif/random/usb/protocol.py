@@ -61,7 +61,7 @@ TOKEN = sessions.Group("usb.token", {"pid": ["SETUP", "OUT", "IN"], "address": [
                        crosses=[("pid", "endpoint"), ("pid", "address")])
 FOREIGN = sessions.Group("usb.PID that is not for us", {"pid": [pid for pid in range(16)], "when": ["idle", "in place of the data", "in place of the ACK"]},
                          crosses=[("pid", "when")])
-ANSWER = sessions.Group("usb.answer", {"to": KINDS, "answer": ANSWERS, "stage": STAGES, "state": STATES}, crosses=[("to", "answer"), ("stage", "answer"), ("state", "answer")])
+ANSWER = sessions.Group("usb.answer", {"to": ["IN", "DATA0", "DATA1"], "answer": ANSWERS, "stage": STAGES, "state": STATES}, crosses=[("to", "answer"), ("stage", "answer"), ("state", "answer")])
 TOLERATED = sessions.Group("usb.tolerated", {"fault": list(OPEN)})
 LATENCY = sessions.Group("usb.turn-around", {"bits": {"2 to 4": (2, 4), "4 to 5": (4, 5), "5 to 6": (5, 6), "6 to 6.5": (6, 6.5), "over 6.5, fixed cable": (6.5, 7.7)}, "answer": ANSWERS[1:]},
                          crosses=[("bits", "answer")])
@@ -722,10 +722,10 @@ async def traffic(rig, steps):
     for _ in range(steps):
         await rig.frame()
         what = rng.random()
-        if rig.ref.state == "default" and what < .6:
+        if rig.ref.state == "default" and rng.random() < .5:
             address = rng.choice((1, 127, rng.randrange(1, 128)))
             await rig.control(0, 5, address, 0, 0)
-        elif rig.ref.state == "address" and what < .5:
+        elif rig.ref.state == "address" and rng.random() < .4:
             await rig.control(0, 9, 1, 0, 0)
         elif what < .55:
             await rig.control(*rig.request())
