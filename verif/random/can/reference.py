@@ -241,6 +241,10 @@ class Reference:
         if self.state not in ("flag", "passive_flag", "after"):         # what only the flags need
             skip += ("kind", "exempt", "was", "first", "extra", "flag_bits", "late_blame", "lost_at", "again", "longer")
         a, b = ({k: v for k, v in vars(r).items() if k not in skip} for r in (self, other))
+        for r in (a, b):                                                # the end of a passive flag only looks at its last bits
+            if "flag_bits" in r:
+                bits = r["flag_bits"]
+                r["flag_bits"] = (min(len(bits), 6), bits[-5:]) if self.state == "passive_flag" else None
         a["rec"], b["rec"] = min(self.rec, 128), min(other.rec, 128)    # over 127 the next good frame makes it 127, whatever it is: rule 8
         return a == b and (self.state != "frame" or vars(self.parser) == vars(other.parser))
 

@@ -639,6 +639,8 @@ class Rig:
             ident = base ^ (1 << rng.randrange(width) if rng.random() < .8 else 0)
         else:
             ident = piece(width)
+        if extended and rng.random() < .1:                      # then a stuff bit follows the RTR bit
+            ident &= ~15
         same = self.last and rng.random() < .04                 # two senders with the same identifier
         if same:
             ident, extended = self.last
@@ -661,6 +663,11 @@ class Rig:
             await delay(rng.choice((.01, rng.random() * 20, rng.random() * 200)) * self.bit)
             while self.hold or self.off:
                 await delay(10 * self.bit)
+            if rng.random() < .15:                              # a start that is some bits late. By chance nearly all of them come in the first bits
+                late, patience = rng.randrange(3, 11), 1000
+                while not (self.ref.state == "idle" and self.ref.quiet == late) and patience:
+                    patience -= 1
+                    await delay(.5 * self.bit)
             m = self.message(True)
             before, self.given = self.sent, m
             self.want(m)
@@ -754,7 +761,7 @@ class Rig:
             if rng.random() < .05:
                 node.overloads = rng.randrange(1, 3)
             try:
-                result = await node.attempt(mine if not self.hold else None, timeout_ns=rng.choice((3, 30, 100)) * self.bit)
+                result = await node.attempt(mine if not self.hold else None, timeout_ns=rng.choice((3, 7, 8, 9, 30, 100)) * self.bit)
             except TimeoutError:
                 continue
             if result == "sent":
@@ -805,7 +812,7 @@ class Rig:
         self.hold = False
 
 
-LONG = {"id": 11, "id ext": 18, "control": 6, "data": 40, "crc": 15, "eof": 7, "intermission": 3, "flag": 6, "passive_flag": 8, "delimiter": 7,
+LONG = {"id": 11, "id ext": 18, "rtr/srr": 2, "rtr ext": 2, "control": 6, "data": 40, "crc": 15, "eof": 7, "intermission": 3, "flag": 6, "passive_flag": 8, "delimiter": 7,
         "suspend": 8}
 
 
