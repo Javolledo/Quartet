@@ -478,7 +478,7 @@ def settings(s):
             break
         except (eth10.EthernetError, ValueError):
             pass                                                # it does not fit
-    full = min(c["longest_send"], c["longest_receive"]) > 1500 and rng.random() < .5        # the longest frames that there are: rare by chance, because they take long
+    full = max(c["longest_send"], c["longest_receive"]) > 1500 and rng.random() < .5        # the longest frames, one way or the other: both do not fit. Rare by chance, because they take long
     repeater = rng.random() < .35                               # the gap is shorter behind one, and then nobody sends at the same time
     return dict(c, neighbours=rng.choice((0, 0, 1, 2, 3)), chip_ppm=rng.choice(PPM), ppm=rng.choice(PPM), jitter=rng.choice((0, 4, 8)), repeater=repeater,
                 faults=rng.choice((0, .2, .5, .7 if full else .5)), noise=rng.choice((0, 0, .1, .3)), pause=rng.choice((300, 1000, 10_000)), brief=not full and rng.random() < .7, full=full,

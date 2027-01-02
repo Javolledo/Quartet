@@ -185,7 +185,7 @@ class Monitor:
             else:
                 self.step(sorted(seen, key=lambda value: value != rx), tx)
             last, due, ref = rx, after, self.ref
-            if all(r.state == "idle" for r in self.refs) and rig.rx.read() and rig.tx() and (len(self.refs) == 1 or ref.quiet > 20):
+            if all(r.state == "idle" for r in self.refs) and rig.rx.read() and rig.tx() and ref.quiet > (12 if len(self.refs) == 1 else 20):
                 due = None
             # The next bit is known now. What somebody does to it starts at the beginning of that bit
             if rig.saboteur:
@@ -205,6 +205,8 @@ class Monitor:
                 self.step([1], tx, self.refs)                   # or the sample was already taken
             self.moved = -1e9                                   # the next one is far from this edge
             return ns() + .75 * bit
+        if was_tx and not tx and all(r.state == "idle" for r in self.refs):
+            return ns() + .75 * bit                                 # the chip starts a frame, and on a free bus that can be anywhere
         if was_tx and not tx and ref.state in ("flag", "frame"):
             # Our own edge. In the middle of a bit it is a flag that starts late
             late = (phase + .3 * bit) % bit - .3 * bit
@@ -660,14 +662,14 @@ class Rig:
         """The user gives frames to the chip, and takes some of them back."""
         rng = self.rng
         for _ in range(count):
-            await delay(rng.choice((.01, rng.random() * 20, rng.random() * 200)) * self.bit)
+            late = rng.randrange(2, 11) if rng.random() < .15 else 0
+            if not late:
+                await delay(rng.choice((.01, rng.random() * 20, rng.random() * 200)) * self.bit)
             while self.hold or self.off:
                 await delay(10 * self.bit)
-            if rng.random() < .15:                              # a start that is some bits late. By chance nearly all of them come in the first bits
-                late, patience = rng.randrange(3, 11), 1000
-                while not (self.ref.state == "idle" and self.ref.quiet == late) and patience:
-                    patience -= 1
-                    await delay(.5 * self.bit)
+            # A start that is some bits late, right after the last frame. By chance nearly all of them come in the first bits
+            while late and not (self.ref.state == "idle" and self.ref.quiet >= late) and not self.hold and not self.off:
+                await delay(.5 * self.bit)
             m = self.message(True)
             before, self.given = self.sent, m
             self.want(m)
