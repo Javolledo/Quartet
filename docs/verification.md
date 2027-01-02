@@ -160,9 +160,9 @@ the notes. It found settings that the drivers accepted and that made the program
 C++ model: none that was proved was ever late, and with one clock less than the tool asks for, the tool refuses all of them. 31 broken copies of the tool are all caught.
 
 **Old events.** An event stays raised until the thread looks at it. Random sessions found that our I2C device, stopped in the middle of a transfer and started again, took an old START for a new one and blocked the bus. That can be seen in the program without knowing the
-protocol, so [`quartet.flags`](../sw/FLAGS.md) now looks for it in any program. It finds that fault, and the same pattern in a second program that we had not suspected. [Is it right?](../verif/flags) 32,000 random programs ran on the C++ model with and without old events.
+protocol, so [`quartet.flags`](../sw/FLAGS.md) now looks for it in any program. It found that fault, and the same pattern in a second program that we had not suspected. Both are corrected. [Is it right?](../verif/flags) 32,000 random programs ran on the C++ model with and without old events.
 The 18,489 in which the tool finds nothing behave the same, clock by clock. Of those in which it finds something, two thirds really change. A first version missed the programs that read the flags from a register: another model found that with this check. 21 broken copies of the
-tool are all caught. It points at 39 of the 89 example programs. Many of those wait for an order of the host, which has to count if it came before the start. We have not judged all of them.
+tool are all caught. It points at 37 of the 89 example programs. Many of those wait for an order of the host, which has to count if it came before the start. We have not judged all of them.
 
 **An assumption that hid mistakes.** At first a transfer of the host took 7 clocks on the model. On the wire it takes 360 at 8 MHz. Every test passed. With the true time seven of them failed: two promised more Ethernet
 frames per second than the host can fetch, and the others needed a host that answers at once. The model now takes the same time as the pins, and one test measures it.

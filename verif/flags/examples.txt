@@ -1,7 +1,7 @@
 # Old event flags in examples/**/*.s (checked with python -m quartet.flags).
 # waits = total `waite` and `teste` instructions in the assembled program.
 # Pins for lin/* and ps2/* come from verif/timing/examples.txt.
-# Summary: 91 files (89 standalone, 2 parts), 39 files with findings.
+# Summary: 91 files (89 standalone, 2 parts), 37 files with findings.
 
 file                                   waits  findings (line: flags)
 --------------------------------------------------------------------------------
@@ -37,14 +37,14 @@ dcf77/receive.s                            0  -
 dcf77/send.s                               0  -
 em4305/reader.s                            0  -
 em4305/tag.s                               0  -
-eth10/eth10.s                              7  -
+eth10/eth10.s                              8  -
 external_clock/i2s_receive.s               6  8: MAIL0
 external_clock/spi_ends.s                  3  14: MAIL0
 external_clock/spi_listen.s                6  10: MAIL0
 external_clock/spi_stream.s                3  13: LU.EV0
 i2c/controller.s                           1  59: MAIL0
 i2c/target.s                               0  -
-i2c/target_unit.s                         12  33: LU.EV0, LU.EV1
+i2c/target_unit.s                         13  -
 i2s/i2s.s                                  3  - [unknown jr at line 154]
 i2s/i2s_controller.s                       3  -
 ir_rc5/ir_rc5.s                            2  -
@@ -57,7 +57,7 @@ lin/commander.s                            0  -
 lin/responder.s                            0  -
 linux_board/dht11.s                        6  -
 linux_board/ds18b20.s                      7  37: LU.RXF, LU.EV0
-linux_board/i2c_bus.s                     12  50: LU.EV0, LU.EV1
+linux_board/i2c_bus.s                     13  -
 linux_board/nec_tx.s                       5  -
 linux_board/rtc_ds1307.s                   1  44: MAIL0
 mdio/phy.s                                10  -
@@ -90,7 +90,7 @@ standby/uart_tx_v2.s                       0  -
 swd/swd.s                                  4  43: MAIL0
 uart/uart.s                                1  27: LU.RXF
 uart_messages/uart_messages.s              1  90: LU.RXF
-usb/usb.s                                  5  100: LU.RXF, LU.EV0 [unknown jr at line 322]
+usb/usb.s                                  5  101: LU.RXF, LU.EV0; 128: LU.EV1 [unknown jr at lines 197, 324]
 usb_full/answer.s                          8  42: MAIL0, MAIL1 [unknown jr at line 48]
 usb_full/control.s                         2  75: MAIL0, MAIL1 [unknown jr at line 201]
 usb_full/receive.s                        15  -

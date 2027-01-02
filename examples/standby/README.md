@@ -28,7 +28,7 @@ understudy. Nothing of its code is here.
 A bit of the UART is 520 clocks in the model (115,385 baud) and 128 on the RTL (469 kbaud), where every clock of 520
 would take hours.
 
-**I2C** is [examples/i2c/target.s](../i2c/target.s) unchanged on threads 0 and 1, each with its own page (178 program
+**I2C** is [examples/i2c/target.s](../i2c/target.s) unchanged on threads 0 and 1, each with its own page (217 program
 words and 132 data words twice, no line unit), at 400 kbit/s. SDA is not identical, because `target.s` moves it without
 a booked time: after a halt an edge can be one clock (16.7 ns) later, and there are pulses shorter than a clock, while
 SCL is low, where SDA passes from one end of the bus to the other. It was identical in 386 read and 4,020 write halting

@@ -1328,6 +1328,95 @@ async def target_stop_with_high_byte(dut, mode):
 
 
 @cocotb.test()
+async def target_unit_stale_start(dut):
+    """A START while the line-unit thread is stopped must not wake it after restart in the middle of a transfer."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, "fast_plus", rise_ns=0, check=False, registers=bytes(range(16)))
+        await bench.load()
+        master = bench.master
+        master.clocks = 0
+        await chip.stop(0)
+        await master._start()
+        await master._clock(0)
+        await chip.start(0)
+        await delay(2_000)
+        for k in range(8):
+            await master._clock((SENSOR << 1) >> (7 - k) & 1)
+        await master._stop()
+        assert bench.sda.read() == 1, "SDA stays low after STOP"
+        r = await bench.transfer(SENSOR, [2], read=2)
+        assert r.acks == [True] * 3 and bytes(r.data) == bytes([2, 3]), r
+
+
+@cocotb.test()
+async def target_scl_glitches(dut):
+    """Short low pulses on SCL during START, repeated START (636 ns hold), and an acknowledge pause must be ignored."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, "fast", rise_ns=0, check=False, registers=bytes([0xAA, 0x55, 0x12, 0x34]))
+        await bench.load()
+        master = bench.master
+        pulse = chip.wire(TSCL, 3)
+
+        async def low_pulse(after_ns, width_ns=35):
+            await delay(after_ns)
+            pulse.drive(0)
+            await delay(width_ns)
+            pulse.release()
+
+        # Free-bus START with a low pulse on SCL
+        for after in range(110, 210, 20):
+            master.clocks = 0
+            bench.sda.drive(0)
+            task = chip.spawn(low_pulse(after, 45))
+            await delay(636)
+            bench.scl.drive(0)
+            await task
+            ok = await master._send(SENSOR << 1, device.I2cResult())
+            await master._stop()
+            assert ok, f"START dropped by SCL pulse at +{after} ns"
+            await delay(2_000)
+
+        # Repeated START (636 ns hold) with a low pulse on SCL
+        for after in range(240, 520, 40):
+            master.clocks = 0
+            await master._start()
+            assert await master._send(SENSOR << 1, device.I2cResult())
+            assert await master._send(0, device.I2cResult())
+            await delay(1_432)
+            bench.scl.release()
+            await delay(700)
+            bench.sda.drive(0)
+            task = chip.spawn(low_pulse(after, 45))
+            await delay(636)
+            bench.scl.drive(0)
+            await task
+            assert await master._send(SENSOR << 1 | 1, device.I2cResult()), f"repeated START dropped at +{after} ns"
+            assert await master._receive(False) == 0xAA
+            await master._stop()
+            await delay(2_000)
+
+        # Multiple low pulses on SCL during an acknowledge high time (spanning every thread phase)
+        master.clocks = 0
+        await master._start()
+        assert await master._send(SENSOR << 1, device.I2cResult())
+        for k in range(8):
+            await master._clock((2 >> (7 - k)) & 1)
+        await delay(1_432)
+        bench.scl.release()
+        await delay(2_000)
+        for step in range(4):
+            pulse.drive(0)
+            await delay(45)
+            pulse.release()
+            await delay(1_017 + 17 * step)
+        assert bench.sda.read() == 0, "target released ACK early after SCL pulses"
+        bench.scl.drive(0)
+        assert await master._send(0x9F, device.I2cResult())
+        await master._stop()
+        assert await bench.host("read", 2, 1) == b"\x9f"
+
+
+@cocotb.test()
 @cocotb.parametrize(count=[0, 1, 2])
 async def target_spike_after_start(dut, count):
     """One short low on SCL in the hold time of a START. The address still has eight bits."""
@@ -1356,34 +1445,6 @@ async def target_spike_after_start(dut, count):
 
 
 @cocotb.test()
-async def target_short_answer(dut):
-    """The controller releases its acknowledge at the fall, even after an odd register."""
-    content = bytes([0xA5, 1, 0x3C, 0x96])
-    async with Chip(dut, TROUTES, ppm=-100) as chip:
-        bench = TargetBench(chip, "fast", rise_ns=0, check=False, registers=content)
-        await bench.load()
-        times = device.I2cErrorInjection(low=1e6 / 492 - 601, high=601, hold=0, hd_sta=601, su_sta=601)
-        for i in range(5):
-            await delay(17 * i + 1)
-            result = await bench.transfer(SENSOR, [0], read=4, inject=times)
-            assert bytes(result.data) == content, result
-
-
-@cocotb.test()
-async def target_restart_with_high_byte(dut):
-    """Only the high byte was written. Store it and catch the first clock of the new address."""
-    async with Chip(dut, TROUTES) as chip:
-        bench = TargetBench(chip, "fast", rise_ns=0, registers=bytes([0, 0x96]))
-        await bench.load()
-        for setup in range(601, 880, 22):
-            times = device.I2cErrorInjection(low=1301, high=1199, hold=0, su_sta=setup, hd_sta=601)
-            result = await bench.transfer(SENSOR, [0, 0xAB], read=1, inject=times)
-            assert result.acks == [True] * 4 and result.data == [0x96], (setup, result)
-        assert await bench.host("read", 0, 2) == bytes([0xAB, 0x96])
-        chip.report.clean()
-
-
-@cocotb.test()
 @cocotb.parametrize(sending=[True, False])
 async def target_unit_resume(dut, sending):
     """RUN stops only the thread. On return it drops the old byte and any START seen while it was stopped."""
@@ -1409,6 +1470,34 @@ async def target_unit_resume(dut, sending):
             assert not await master._send(SENSOR << 1 | 1, device.I2cResult())
         await master._stop()
         assert (await bench.transfer(SENSOR, read=1)).data == [0]
+
+
+@cocotb.test()
+async def target_short_answer(dut):
+    """The controller releases its acknowledge at the fall, even after an odd register."""
+    content = bytes([0xA5, 1, 0x3C, 0x96])
+    async with Chip(dut, TROUTES, ppm=-100) as chip:
+        bench = TargetBench(chip, "fast", rise_ns=0, check=False, registers=content)
+        await bench.load()
+        times = device.I2cErrorInjection(low=1e6 / 492 - 601, high=601, hold=0, hd_sta=601, su_sta=601)
+        for i in range(5):
+            await delay(17 * i + 1)
+            result = await bench.transfer(SENSOR, [0], read=4, inject=times)
+            assert bytes(result.data) == content, result
+
+
+@cocotb.test()
+async def target_restart_with_high_byte(dut):
+    """Only the high byte was written. Store it and catch the first clock of the new address."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, "fast", rise_ns=0, registers=bytes([0, 0x96]))
+        await bench.load()
+        for setup in range(601, 880, 22):
+            times = device.I2cErrorInjection(low=1301, high=1199, hold=0, su_sta=setup, hd_sta=601)
+            result = await bench.transfer(SENSOR, [0, 0xAB], read=1, inject=times)
+            assert result.acks == [True] * 4 and result.data == [0x96], (setup, result)
+        assert await bench.host("read", 0, 2) == bytes([0xAB, 0x96])
+        chip.report.clean()
 
 
 @cocotb.test()

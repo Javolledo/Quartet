@@ -485,9 +485,9 @@ def test_target_unit_and_its_old_copy():
     path = ROOT / "examples/i2c/target_unit.s"
     assert flags.analyse_file(path).good()
 
-    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-    old = [text for text in lines if not text.startswith("        teste LU.EV0 | LU.EV1")]
-    assert len(old) == len(lines) - 1
+    old = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    sleep = next(i for i, text in enumerate(old) if text.startswith("sleep:"))
+    assert old.pop(sleep - 1).startswith("        teste LU.EV0 | LU.EV1")
     res = flags.analyse("".join(old), "target_unit_old.s")
     assert len(res.findings) == 1
     finding = res.findings[0]

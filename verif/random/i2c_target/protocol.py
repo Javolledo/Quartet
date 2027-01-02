@@ -236,7 +236,7 @@ class Bus:
         self.scl.drive(0)
         return seen, rose
 
-    async def condition(self, which, after=None):
+    async def condition(self, which, after=None, on_edge=None):
         """A repeated START or a STOP, from SCL low. after: the level of SDA that its clock shows first, for one that
         comes in the middle of a byte. Returns when it was made."""
         t = self.t
@@ -250,6 +250,8 @@ class Bus:
             assert self.blind or await self.level(), "SDA is low where the controller wants to make a START"
             self.sda.drive(0)
             made = get_sim_time("ns")
+            if on_edge:
+                on_edge(made)
             await self.wait(t["hd_sta"])
             self.scl.drive(0)
             return made
@@ -675,7 +677,8 @@ async def session(dut, s):
                 if part["read"] and part["last"] == "ack" and not cut:
                     when = await stop_in_acknowledge()
                 else:
-                    when = await bus.condition(which, after=None if not cut else 1 if which == "start" else 0)
+                    when = await bus.condition(which, after=None if not cut else 1 if which == "start" else 0,
+                                               on_edge=flush if judged else None)
                 if judged:
                     flush(when)
                 if cut:

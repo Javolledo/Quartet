@@ -7,7 +7,8 @@
 ; stretches.
 ;
 ; Spikes of 50 ns (UM10204), three clocks at 60 MHz: every edge and every bit gets a second look at the pin at least
-; four clocks after the first, and two looks that differ on a bit get a third.
+; four clocks after the first. An edge that the second look does not see is waited for again, and two looks that differ on a
+; bit get a third.
 ;
 ; The registers are words, the even one in the high byte. A word is read once, when its high byte is due, and written
 ; once, when its low byte is in: two bytes of one value never come from two different writes.
@@ -51,19 +52,23 @@ address:
 
         ldi r1, 0
         st r1, [HELD]
-        waitp SCL, 1
-        waitp SCL, 1
-        waitp SCL, 0
-        waitp SCL, 0
+up1:    waitp SCL, 1
+        tstp SCL, 1
+        bz up1
+dn1:    waitp SCL, 0
+        tstp SCL, 0
+        bz dn1
         hi SDA                      ; the acknowledge ends here, not after the set-up of the next byte
         call byte
         mov r0, isr                 ; the register number
         lo SDA
         call word                   ; for a write that begins at an odd register
-        waitp SCL, 1
-        waitp SCL, 1
-        waitp SCL, 0
-        waitp SCL, 0
+up2:    waitp SCL, 1
+        tstp SCL, 1
+        bz up2
+dn2:    waitp SCL, 0
+        tstp SCL, 0
+        bz dn2
         hi SDA
 ; The byte is stored under the acknowledge, which has to end with the ninth clock: held longer, it hides the STOP that
 ; may come next. So only what cannot wait is done here, 13 instructions at most; the count follows.
@@ -89,9 +94,11 @@ merge:  or r3, isr
         ldi r1, 0
         st r1, [HELD]
 stored: waitp SCL, 1
-        waitp SCL, 1
-        waitp SCL, 0
-        waitp SCL, 0
+        tstp SCL, 1
+        bz stored
+dn3:    waitp SCL, 0
+        tstp SCL, 0
+        bz dn3
         hi SDA                      ; the acknowledge ends here
         addi r0, 1
         andi r0, 0xFF
@@ -100,18 +107,26 @@ stored: waitp SCL, 1
         st r1, [COUNT]
         jmp store
 
-; The address was acknowledged and SCL is low.
+; The address was acknowledged and SCL is low. An odd register leaves little time: the clock of the acknowledge is met first,
+; and osr gets its bits while SCL is high.
 sending:
         call word                   ; also for an odd first register
         ld r1, [r2]
         st r1, [SNAP]
+up4:    waitp SCL, 1
+        tstp SCL, 1
+        bz up4
         ldi r3, 0xFF                ; goes under a byte: the ninth bit that goes out is released
         tsti r0, 1
         bz first
         swap r1, r1
 first:  or r1, r3
         mov osr, r1
-        ldi r4, 9                   ; our acknowledge, and the eight bits
+        ldi r4, 8
+dn4:    waitp SCL, 0
+        tstp SCL, 0
+        bz dn4
+        out SDA, msb                ; the first bit goes out where our acknowledge ends
 transmit:
         call rest
 ; The next byte is fetched before the controller answers, into r1: osr gets it only if the byte was acknowledged. The
@@ -147,7 +162,8 @@ word:   shr r2, r0
 
 ; The clock of the controller's answer: rest, but the byte in r1 goes to osr only if the answer is an acknowledge.
 answer: waitp SCL, 1
-        waitp SCL, 1
+        tstp SCL, 1
+        bz answer
         in SDA, msb
         in SDA, msb                 ; sample twice before the controller can release SDA at the fall
         andi isr, 3
@@ -169,7 +185,8 @@ byte:   ldi osr, 0xFF
 ; r4 bits: drives SDA from osr after each fall of SCL, the last one too, and reads it into isr.
 bits:   out SDA, msb
 rest:   waitp SCL, 1
-        waitp SCL, 1
+        tstp SCL, 1
+        bz rest
         in SDA, msb
         tsti isr, 1
         bz looks_low
@@ -203,8 +220,9 @@ restart:
         ldi isr, 0
         not osr, isr
         ldi r4, 7                   ; SDA is released already. Go straight to the first address bit.
-        waitp SCL, 0
-        waitp SCL, 0
+first0: waitp SCL, 0
+        tstp SCL, 0
+        bz first0
         call rest
         jmp address
 same_high:

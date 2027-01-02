@@ -331,3 +331,126 @@ async def high_byte_kept_over_a_stop(dut):
         if changed:
             wrong.append(f"{version}, after {text}: registers that nobody wrote changed, {changed}")
     assert not wrong, f"the registers 0 to 11 held {before.hex()}. " + "; ".join(wrong)
+
+
+@cocotb.test()
+async def stale_start_over_a_stop(dut):
+    """The host stops the line-unit thread and starts it again while a transfer runs:
+    - A START came while the thread stood still, leaving EV0 raised: on restart `sleep:` wakes mid-transfer, takes the
+      next eight clocks for our address and holds SDA low when the controller makes its STOP.
+    - The thread restarts during a read while a queued byte sits in the transmitter: LISTEN kept TXEN=1 with RXEN=0, so
+      rx_last never fired on the controller's NACK and the queued byte held SDA low at the STOP.
+
+    Cause (program): target_unit.s kept TXEN=1 in LISTEN and entered `sleep:` without throwing away old EV0, EV1, RXF."""
+    async with Chip(dut, {"uio2": 0, "uio4": 1}) as chip:
+        bus = await bench(dut, chip, "line unit", "fast_plus", bytes([0x00, 0x00, 0x00, 0x00] + list(range(4, 16))))
+        limits = target.device.MODES["fast_plus"]
+        bus.t = dict(low=limits.low + 300, high=limits.high + 300, hold=100, hd_sta=limits.hd_sta + 300,
+                     su_sta=limits.su_sta + 300, su_sto=limits.su_sto + 300, buf=limits.buf + 300)
+        # Case 1: stale EV0 from a START while stopped
+        await chip.stop(0, 0)
+        await bus.start()
+        await bus.bit(0)
+        await chip.start(0, 0)
+        await delay(2_000)
+        for k in range(8):
+            await bus.bit((ADDRESS << 1) >> (7 - k) & 1)
+        await bus.condition("stop")
+        assert await write(bus, [4, 0x5A]), "the transfer after a stale START was not acknowledged"
+        await bus.condition("stop")
+        # Case 2: restart during a read while the next byte (0x00) is queued in TXD
+        await bus.start()
+        for k in range(8):
+            await bus.bit((ADDRESS << 1 | 1) >> (7 - k) & 1)
+        assert not (await bus.bit(1))[0], "the read address was not acknowledged"
+        for k in range(8):
+            await bus.bit(1)
+        await chip.stop(0, 0)
+        await delay(2_000)
+        await chip.start(0, 0)
+        await delay(2_000)
+        await bus.bit(1)                    # NACK of the byte in flight
+        await bus.condition("stop")
+        assert await write(bus, [5, 0xA5]), "the transfer after a restart in a read was not acknowledged"
+        await bus.condition("stop")
+        await delay(3_000)
+
+
+@cocotb.test()
+async def glitch_on_scl(dut):
+    """Low pulses shorter than 50 ns on SCL must not drop a START or end an acknowledge early (UM10204 table 10):
+    - On a free bus, a 45 ns low pulse on SCL 140 to 210 ns after SDA falls drops the START (seeds 82071, 82102).
+    - During a repeated START with 636 ns of hold, a 35 ns low pulse on SCL makes the target miss it (seed 82188).
+    - Two separate 35 ns low pulses on SCL during an acknowledge high time trip `waitp SCL, 0; waitp SCL, 0` and
+      shift the bit count by one (seed 84175).
+
+    Cause (program): target.s decided START/STOP with a single look at SCL and waited for edges with paired `waitp`s."""
+    async with Chip(dut, {"uio2": 0, "uio4": 1}) as chip:
+        bus = await bench(dut, chip, "thread", "fast", bytes([0xAA, 0x55, 0x12, 0x34]))
+        bus.t = dict(FAST, low=1432, high=602, hd_sta=636, su_sta=767)
+        pulse_scl = chip.wire("uio4", 3)
+
+        async def low_pulse(after_ns, width_ns=40):
+            await delay(after_ns)
+            pulse_scl.drive(0)
+            await delay(width_ns)
+            pulse_scl.release()
+
+        # Case 1: low pulse on SCL during START on a free bus (seeds 82071, 82102)
+        for after in range(100, 260, 20):
+            task = chip.spawn(low_pulse(after, 40))
+            ok = await write(bus, [0])
+            await task
+            await bus.condition("stop")
+            assert ok, f"START on a free bus dropped by a 40 ns SCL pulse at +{after} ns"
+            await delay(2_000)
+
+        # Case 2: low pulse on SCL during a repeated START with 636 ns hold (seed 82188)
+        for after in range(80, 560, 35):
+            assert await write(bus, [0]), "initial write failed"
+            await bus.wait(bus.t["hold"])
+            bus.sda.open_drain(1)
+            await bus.wait(bus.t["low"] - bus.t["hold"])
+            await bus.up()
+            await bus.wait(bus.t["su_sta"])
+            bus.sda.drive(0)
+            task = chip.spawn(low_pulse(after, 35))
+            await bus.wait(bus.t["hd_sta"])
+            bus.scl.drive(0)
+            await task
+            for k in range(8):
+                await bus.bit((ADDRESS << 1 | 1) >> (7 - k) & 1)
+            ack = not (await bus.bit(1))[0]
+            got = 0
+            for _ in range(8):
+                got = got << 1 | (await bus.bit(1))[0]
+            await bus.bit(1)
+            await bus.condition("stop")
+            assert ack and got == 0xAA, f"repeated START missed with 35 ns SCL pulse at +{after} ns (ack={ack}, got=0x{got:02X})"
+            await delay(2_000)
+
+        # Case 3: two separate low pulses on SCL during a long acknowledge high time (seed 84175)
+        bus.pauses = {17: (20_000, "high")}
+        bus.t = dict(FAST, low=1432, high=1000, hd_sta=700, su_sta=700)
+        # Wait until the 18th rising edge of SCL (acknowledge of register number) to inject pulses
+        async def pulse_in_ack():
+            scl = chip.wire("uio4")
+            for _ in range(18):
+                await scl.rising()
+            await delay(3_000)
+            for step in range(4):
+                pulse_scl.drive(0)
+                await delay(45)
+                pulse_scl.release()
+                await delay(2_017 + 17 * step)
+        task = chip.spawn(pulse_in_ack())
+        ok = await write(bus, [2, 0x9F])
+        await task
+        bus.pauses = {}
+        await bus.condition("stop")
+        assert ok, "two SCL pulses in an acknowledge pause shifted the write"
+        assert await write(bus, [2])
+        assert await read(bus, 1) == b"\x9f"
+        await bus.condition("stop")
+        await delay(2_000)
+
