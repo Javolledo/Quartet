@@ -188,6 +188,7 @@ class Rig:
         self.out, self.last_out = [], -1e9      # frames that the chip has to send: (bytes with CRC, what the coverage wants)
         self.damaged = [0, 0]                   # how many the chip has to count: at least, at most
         self.before, self.linked = "nothing", False     # linked: None when both are right
+        self.up = -1e9                          # when the link came
         self.sign = self.noise = -1e9           # the last thing that keeps the link for sure, and the last one that may keep it
         self.row = 0                            # link pulses in a row
         self.failed, self.failure = Event(), None
@@ -248,11 +249,14 @@ class Rig:
         if not item.fault:
             self.waiting.append([item.frame, sure])
             self.cover(ROOM, what="buffer free" if sure else "maybe")
+        elif item.fault == "half a bit" and item.place == "preamble":
+            self.waiting.append([item.frame, False])            # a receiver may find its clock again before the start pattern, and all the rest is good
         await line.send(item)
         before, self.before = self.before, "bad" if item.fault else "good"
         begun = item.place not in ("preamble", "start pattern")     # the start pattern was there, so the chip knows that a frame began
         if not item.fault:
             if sure:
+                self.up = self.up if self.linked else ns()
                 self.linked, self.sign = True, ns()
                 self.cover(LINK, what="by a frame")
             elif not self.linked:
@@ -299,7 +303,7 @@ class Rig:
                 if right:
                     self.sign = ns()                    # it keeps the link
             elif self.row >= 10:
-                self.linked, self.sign = True, ns()
+                self.linked, self.sign, self.up = True, ns(), ns()
                 self.cover(LINK, what="by pulses")
             elif self.row >= 2:
                 self.linked = None                      # the link comes back after 2 to 10 of them: 14.2.1.7
@@ -316,13 +320,14 @@ class Rig:
                 self.fail("the chip says that there is a link")
             if self.noise < 0:
                 self.cover(LINK, what="no link at the start")
-        elif self.linked and ns() - self.sign < 50e6:
+        elif self.linked and ns() - self.sign < 50e6 and begun - self.up > SETTLE:
             if not link:
                 self.fail("the chip says that there is no link")
             self.cover(LINK, what="kept")
 
     # ---- chip to host
     def came(self, frame):
+        self.s.note(f"{ns():.0f} the host takes {len(frame) + 4} bytes {frame[:8].hex()}, waiting: {[(len(f), must) for f, must in self.waiting]}")
         while self.waiting:
             right, must = self.waiting.pop(0)
             if right[:-4] == frame:
@@ -395,6 +400,9 @@ def make(rng, c):
     item = Item(frame, [], rng.choice((56, 56, 56, rng.randrange(51, 56), rng.randrange(40, 51), rng.randrange(16, 40), rng.randrange(57, 161))),
                 rng.choice((*gaps, 96, 96, 96, rng.uniform(97, 200), rng.uniform(200, c["pause"]))), rng.choice((0, 0, rng.randrange(8))), fault)
     item.info = dict(content=content, address=address, length=length)
+    # ETH-1: the receiver is ready so many bits after the end of a frame, and the start pattern has to come later. Measured in verif/random/limits/eth10.
+    # Without this limit every session with short preambles loses frames, and the standard has no shortest preamble (4.2.9).
+    item.gap = max(item.gap, (147 if c["sends"] else 82) - item.preamble)
     lead = [(item.preamble - 1 - i) % 2 for i in range(item.preamble)]
     data = bits_of(frame)
     start, n = item.preamble + 8, len(data)

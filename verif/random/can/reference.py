@@ -22,7 +22,8 @@ OPEN = {"CAN-3": "the same one or two bits more of delimiter from 800 kbit/s on 
         "CAN-5": "a node that goes to bus-off drives one dominant bit first",
         "CAN-6": "over 500 kbit/s, when a sender does not see its own dominant bit, 5 of the 6 bits of its flag come one or two bits late",
         "CAN-7": "from 800 kbit/s on, an error right after a dominant bit behind a flag: 4 or 5 equal bits end the passive flag",
-        "CAN-9": "when the delimiter is late, a frame that waits is sent into the identifier of another node"}
+        "CAN-9": "when the delimiter is late, a frame that waits is sent into the identifier of another node",
+        "CAN-10": "over 600 kbit/s, error passive and alone: an error in the delimiter after its flag is not counted, as if it was the acknowledge"}
 
 
 @dataclass(frozen=True)
@@ -196,7 +197,7 @@ class Reference:
         self.before, self.age = None, 0     # the counters, and for how many bits they have been the same
         self.allowed, self.fast = allowed, fast     # names of OPEN, and the rate if it is 800 kbit/s or more
         self.script, self.asked, self.tolerated = (), [], ()
-        self.lost_at, self.alone, self.late_blame, self.longer, self.grace, self.again, self.tardy, self.forgotten, self.was_free = None, False, False, 0, 0, False, False, False, 0
+        self.lost_at, self.alone, self.late_blame, self.longer, self.grace, self.again, self.tardy, self.was_free = None, False, False, 0, 0, False, False, 0
 
     # Two ways are right at times: what the standard says, and a fault that is open or a difference that depends on clocks. Then the one who calls follows both, until one is wrong.
     def maybe(self, name):
@@ -238,7 +239,7 @@ class Reference:
         if self.state != "unsure":
             skip += ("doubt", "was_free")
         if self.state not in ("flag", "passive_flag", "after"):         # what only the flags need
-            skip += ("kind", "exempt", "was", "first", "extra", "flag_bits", "late_blame", "lost_at", "again", "forgotten", "longer")
+            skip += ("kind", "exempt", "was", "first", "extra", "flag_bits", "late_blame", "lost_at", "again", "longer")
         a, b = ({k: v for k, v in vars(r).items() if k not in skip} for r in (self, other))
         a["rec"], b["rec"] = min(self.rec, 128), min(other.rec, 128)    # over 127 the next good frame makes it 127, whatever it is: rule 8
         return a == b and (self.state != "frame" or vars(self.parser) == vars(other.parser))
@@ -398,11 +399,10 @@ class Reference:
             self.rec += amount
 
     def error(self, kind, exempt=False, level=0, arbitration=False):
-        if kind == "stuff" and not self.sender and self.lost_at is not None and self.at - self.lost_at <= 20 and self.maybe("CAN-1"):
-            self.sender = exempt = True
+        if self.state == "delimiter" and self.alone and self.sender and self.maybe("CAN-10"):
+            kind = "ack"                            # the chip still thinks of the acknowledge
         self.kind, self.exempt = kind, exempt
         self.was = self.mode
-        self.forgotten = False
         self.again = self.state == "delimiter" and self.count <= 2 and self.extra > 0
         self.first = not self.sender                # rule 2 is for a receiver after an error flag
         self.count, self.extra, self.flag_bits, self.longer, self.alone = 0, 0, [], 0, False
@@ -411,14 +411,11 @@ class Reference:
             self.state, self.out = "flag", 0
         else:
             self.state, self.out = "passive_flag", 1
-            self.forgotten = self.sender and kind == "bit" and level and arbitration and self.maybe("CAN-8")
-        if self.sender and kind == "bit" and level and not self.forgotten and self.maybe("CAN-6"):
+        if self.sender and kind == "bit" and level and self.maybe("CAN-6"):
             self.state, self.out, self.was_free = "unsure", None, 0
             self.doubt = True                               # error passive one more bit of the frame goes out
         if not self.sender:
             self.blame(1)
-        elif self.forgotten:
-            pass
         elif not exempt and not (kind == "ack" and self.was == "passive"):
             self.blame(8)
         self.late_blame = self.sender and kind == "ack" and self.was == "passive"
@@ -437,11 +434,6 @@ class Reference:
         self.tardy = False
         if self.mode == "passive" and "passive overload" in self.known:
             self.out = None                         # any level
-        if self.alone and self.maybe("CAN-2"):
-            self.alone, self.tec = False, self.tec + 8
-            if self.mode == "bus-off":
-                self.off()
-                self.out, self.grace = None, 4      # the flag is cut somewhere
 
     def _flag(self, rx, tx):
         self.count += 1
@@ -480,13 +472,6 @@ class Reference:
     def _passive_flag(self, rx, tx):
         b = self.flag_bits
         b.append(rx)
-        if self.forgotten:
-            self.forgotten = False
-            if rx:                                  # only a dominant bit here makes the chip forget it
-                self.blame(8)
-                self.off()
-                if self.state == "off":
-                    return
         if not rx and self.late_blame:
             self.late_blame = False
             self.blame(8)
@@ -533,7 +518,6 @@ class Reference:
             if self.count == 8:
                 self.tell("overload", why="delimiter", role=self.role, mode=self.mode)
                 return self.overload()
-            self.alone = False
             self.tell("error", kind="form", name="delimiter", role=self.role, mode=self.mode, stuff=False, exempt=False, bit=self.count, eof=0,
                       level=0)
             return self.error("form")

@@ -215,6 +215,8 @@ class Monitor:
                 return due
             return ns() + .75 * bit if late < .26 * bit else due
         if -.26 * bit < phase < .26 * bit or phase > .74 * bit:     # an early one belongs to the next bit
+            if abs(phase - .75 * bit) < UNSURE * bit and was_rx and any(r.state == "passive_flag" and r.flag_bits[-5:] == [1] * 5 for r in self.refs):
+                self.step([1], tx, self.refs)               # in the sample point itself. The chip knows by the time that the level lasted for this bit too
             return ns() + .75 * bit
         return due
 
@@ -455,7 +457,7 @@ class Rig:
         await self.chip.__aexit__(*error)
 
     def reference(self, tec=0, rec=0):
-        rate, above = self.c["rate"], {"CAN-6": 500_000, "CAN-7": 700_000, "CAN-9": 600_000}
+        rate, above = self.c["rate"], {"CAN-6": 500_000, "CAN-7": 700_000, "CAN-9": 600_000, "CAN-10": 600_000}
         return Reference(KNOWN, tec, rec, allowed=[name for name in OPEN if rate > above.get(name, 0)], fast=rate if rate >= 800_000 else 0)
 
     @property

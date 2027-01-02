@@ -112,6 +112,27 @@ async def overload_when_alone(dut, length):
         assert status[:3] == ("passive", 128, 0), status
 
 
+@cocotb.test()
+@cocotb.parametrize(bit=(2, 4, 7), rate=(500_000, 666_667, 800_000, 1_000_000))
+async def error_in_the_delimiter_when_alone(dut, bit, rate):
+    """An error passive node sends a frame and nobody gives the acknowledge. That costs nothing (12.2, rule 3, exception 1). Then one bit of the
+    delimiter after its flag is dominant. That is a form error of a sender, not an acknowledge error: 8 more (rule 3)."""
+    async with Rig(dut, rate) as rig:
+        await rig.counters(130, 0)
+        await rig.play(device.encode(FRAME)[0] + [1] * 30)           # a good frame, after which the program looks at the counters
+        fall = cocotb.start_soon(falling(rig.wire))
+        await rig.host("start", 0x123, b"a")
+        await fall
+        cancel = cocotb.start_soon(rig.host("cancel"))
+        end = len(device.encode(FRAME)[0]) - 8          # the acknowledge delimiter, where the flag begins
+        await delay((end + 6 + bit - 1 + .02) * rig.bit)
+        await rig.play([0])
+        await cancel
+        await delay(60 * rig.bit)
+        status = await rig.host("status")
+        assert (status.transmit_errors, status.errors) == (138, 2), status
+
+
 def tx(rig):
     """What the chip sends on the shared wire."""
     return int(not int(rig.wire.used.value) >> 4)
