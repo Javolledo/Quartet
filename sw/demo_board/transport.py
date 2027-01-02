@@ -1,18 +1,19 @@
 """The demo board (RP2350B, MicroPython): the host port of the chip, and its pins from the microcontroller.
 
     import transport
-    link, pins = transport.start()      # selects the project, starts the 60 MHz clock and resets the chip
+    link, pins = transport.start()      # holds the chip in reset, starts its 60 MHz clock, selects it and reads its ID
 
 transfer(data) is what quartet.link.Link takes. Sources of the numbers below:
 https://github.com/TinyTapeout/tt-demo-pcb#rp2-pinout and https://github.com/TinyTapeout/tt-micropython-firmware
 """
 import time
 
-from machine import PWM, SPI, Pin, SoftSPI, freq
+from machine import PWM, SPI, UART, Pin, SoftSPI, freq
 
 from quartet.link import Link
 
 PROJECT = "tt_um_javolledo_quartet"
+ID = 0x5112                         # register 0 of cluster 7
 CHIP_HZ = 60000000
 # The clock of the chip is a PWM output: half the system clock is exact, with a duty cycle of 50 %. From the 150 MHz
 # that MicroPython starts with, a request for 60 MHz gives 50 MHz without a word.
@@ -42,12 +43,22 @@ def transfer(data):
     return answer
 
 
-def select_project(name=PROJECT):
-    """Through the SDK that the board comes with, which knows the address of the project on this shuttle."""
+def find_project(name=PROJECT):
+    """(board, design) of the SDK that the board comes with, which knows the address of the project on this shuttle. The
+    first time it reads the name of the shuttle from the chip, and moves the reset for that: so this comes first."""
     from ttboard.demoboard import DemoBoard
     board = DemoBoard.get()
-    getattr(board.shuttle, name).enable()
-    board.clock_project_stop()      # its clock and its choice of system clock are replaced below
+    return board, getattr(board.shuttle, name)
+
+
+def select_project(board, design):
+    """Without what the SDK does after it selects: stop the clock, and give a reset of its own and release it."""
+    before = board.apply_configs
+    board.apply_configs = False
+    try:
+        design.enable()
+    finally:
+        board.apply_configs = before
 
 
 def clock(hz=CHIP_HZ):
@@ -58,17 +69,43 @@ def clock(hz=CHIP_HZ):
         raise RuntimeError("the clock is %d Hz instead of %d" % (_clock.freq(), hz))
 
 
-def reset():
-    pin = Pin(GPIO["rst_n"], Pin.OUT, value=0)
-    time.sleep_ms(1)
+def hold():
+    """Takes the reset low. It returns the pin, for release()."""
+    return Pin(GPIO["rst_n"], Pin.OUT, value=0)
+
+
+def release(pin):
     pin.value(1)
     Pin(GPIO["rst_n"], Pin.IN, Pin.PULL_UP)     # the button of the board can pull it again
+    time.sleep_us(1)                            # the chip comes out of reset with its second clock
+
+
+def reset():
+    """All is lost, the content of the memories too: load the chip again."""
+    pin = hold()
+    time.sleep_ms(1)
+    release(pin)
+
+
+def check_id():
+    answer = transfer(bytes((0x70, 0, 0, 0, 0, 0)))
+    found = answer[4] << 8 | answer[5]
+    if found != ID:
+        raise RuntimeError("the chip answers 0x%04X instead of 0x%04X: is it the project of this board? Connect "
+                           "nothing to its pins. Then try soft=True, baudrate=1000000" % (found, ID))
+
+
+def uart(baudrate=115200):
+    """machine.UART on the pins that the boards of Tiny Tapeout use for it: uo4 sends to the microcontroller, ui3
+    receives. Open it when the program of the chip already holds uo4 high: before, it is a break."""
+    return UART(1, baudrate=baudrate, tx=Pin(GPIO["ui3"]), rx=Pin(GPIO["uo4"]))
 
 
 def port(baudrate=SPI_HZ, soft=False):
     """SPI on the pins of the host port. They are those of the SPI block 0; soft uses plain pins instead."""
     global _spi, _select
     _select = Pin(GPIO["ui0"], Pin.OUT, value=1)
+    Pin(GPIO["ui1"], Pin.OUT, value=0)
     wires = {"sck": Pin(GPIO["ui1"]), "mosi": Pin(GPIO["ui2"]), "miso": Pin(GPIO["uo3"])}
     if soft:
         _spi = SoftSPI(baudrate=baudrate, polarity=0, phase=0, **wires)
@@ -77,9 +114,15 @@ def port(baudrate=SPI_HZ, soft=False):
 
 
 def start(project=PROJECT, baudrate=SPI_HZ, soft=False, hz=CHIP_HZ):
-    """(link, pins). project=None keeps what is selected."""
+    """(link, pins). project=None keeps what is selected.
+
+    The order matters: the chip only releases its uio pins when it has a reset. So the reset is low before the chip is
+    selected, and until it has power and a clock."""
     if project:
-        select_project(project)
+        board, design = find_project(project)
+    reset_pin = hold()
+    if project:
+        board.clock_project_stop()      # its clock and its choice of system clock are replaced here
     clock(hz)
     for name in ["ui%d" % n for n in range(3, 8)]:
         Pin(GPIO[name], Pin.OUT, value=0)
@@ -87,7 +130,11 @@ def start(project=PROJECT, baudrate=SPI_HZ, soft=False, hz=CHIP_HZ):
         Pin(GPIO["uio%d" % n], Pin.IN)
         Pin(GPIO["uo%d" % n], Pin.IN)
     port(baudrate, soft)
-    reset()
+    if project:
+        select_project(board, design)
+    time.sleep_ms(1)                # power, and far more than the four clocks that a reset needs
+    release(reset_pin)
+    check_id()
     return Link(transfer), Pins()
 
 
