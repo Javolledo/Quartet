@@ -40,7 +40,7 @@ done:   ld    r7, [FLAGS]
 free:   ldi   r0, 0
         st    r0, [CTRL1]
 
-main:   waite MAIL0        ; it can come without a transfer
+main:   waite MAIL0        ;! old MAIL0: start clears CTRL1, so early wake loops back to main
         ld    r0, [CTRL1]
         cmpi  r0, 0
         bz    main
