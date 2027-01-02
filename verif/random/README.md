@@ -27,7 +27,8 @@ QUARTET_PLANT=ring QUARTET_RANDOM=100:40 .venv/bin/python -B verif/bench/run.py 
 - **`QUARTET_PLANT=name`** runs the sessions with an error planted in the program, in the eFPGA or in the device model.
   The run is then good only if a session fails.
 - **`QUARTET_BLIND=1`** is for CAN on the model. The session does not look into the memory of the chip, as on the RTL and on a board, so it
-  has more references open. A session that fails only on the RTL can then fail on the model too, in less time: 1 minute and not 8 for seed 9003 of CAN.
+  has more references open. A session that fails only on the RTL can then fail on the model too, in less time: 1 minute and not 8 for seed 9003 of CAN. With
+  less to see it is also wrong sometimes: 7 of the first 323 sessions failed, and all of them pass without it. So repeat a failure without it before you believe it.
 - **The grid** in `grid/can` does not leave it to the seed. It makes each bit of a CAN frame wrong, one after the other, with each event of a
   list after it, and the judge is the reference of the sessions. 48,020 cases for each rate.
 - **Open faults.** A fault that the sessions found has its smallest case in `<protocol>/faults/protocol.py`, a test

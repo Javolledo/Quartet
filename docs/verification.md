@@ -159,6 +159,12 @@ says why. Without the notes 24 are proved. [A second check](../verif/timing/rang
 the notes. It found settings that the drivers accepted and that made the program late, and notes that were not true. Is the tool right? 1,450 random programs ran on the
 C++ model: none that was proved was ever late, and with one clock less than the tool asks for, the tool refuses all of them. 31 broken copies of the tool are all caught.
 
+**Cases that nobody chose.** All these tests were written one by one, by somebody who knew the program. So UART, SPI, I2C, USB at low speed, 10BASE-T, JTAG, SWD, PS/2 and CAN also have [random sessions](../verif/random). A seed gives the settings, the
+data, the pauses, the errors of the other side, the error of both clocks and the phase between them. Before the sessions, a plan for each protocol lists what its standard asks, with the cases that have to come up, and a case that never comes up needs a written reason.
+They found more than thirty faults in programs and drivers that had passed everything above, and none in the chip. Sixteen were in CAN, most of them in its error counters, which nobody sees on the wire. A correction counts only after sessions with seeds that
+its author has not seen: the last ones of CAN were 1,000 on the model and 26 on the RTL. A rare case is still a matter of luck there, so CAN has [a grid](../verif/random/grid/can) too. It makes each bit of a frame wrong, one after the other, with each of 35 events after it: 96,040 cases at two rates.
+A fault that one session of 800 had met shows there 30 times at 500 kbit/s. What is left is in [the list of limits](../examples/can) of the example, nearly all of it above 600 kbit/s.
+
 **Old events.** An event stays raised until the thread looks at it. Random sessions found that our I2C device, stopped in the middle of a transfer and started again, took an old START for a new one and blocked the bus. That can be seen in the program without knowing the
 protocol, so [`quartet.flags`](../sw/FLAGS.md) now looks for it in any program. It found that fault, and the same pattern in a second program that we had not suspected. Both are corrected. [Is it right?](../verif/flags) 32,000 random programs ran on the C++ model with and without old events.
 The 18,489 in which the tool finds nothing behave the same, clock by clock. Of those in which it finds something, two thirds really change. A first version missed the programs that read the flags from a register: another model found that with this check. 21 broken copies of the
@@ -201,6 +207,8 @@ So that no model confirms its own mistakes, the work crosses from one to another
 | Isolation proof | Claude Opus 5.6 | 22 broken copies, and every assumption shown to be needed |
 | Structure, recovery and netlist proofs | Claude Opus 5.6 | 17, 17 and 200 broken copies |
 | Programs of `examples/` | An author who did not write the device | sigrok, and the review of another model |
+| Random sessions | Claude Mythos 5.2 and Opus 5.6 | Planted errors |
+| Corrections of what they found | Claude Opus 5.6, GPT-6.3 Astra and Gemini 4 Neon | Seeds that the author had not seen, run by another session |
 | Layout | Claude Opus 5.6 and Sonnet 5.6 | Precheck of Tiny Tapeout, LVS, netlist simulation, and Claude Mythos 5.2, who timed three paths by hand from the extracted wires |
 
 **Two newcomers.** Are the documents enough for somebody who was not here? Twice a new session of a model that knew nothing of the chip got the repository, the name of a protocol and no help. A session of another model then looked for what the tests had missed.
