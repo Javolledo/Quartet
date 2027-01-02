@@ -125,7 +125,7 @@ eop:    ld    r7, [T_TURN]
         andi  r0, 0xFF          ; the PID
         waitp DM, 1, to
         bz    reset
-        teste LU.RXF | LU.EV0 | LU.EV1, get
+        teste LU.RXF | LU.EV0 | LU.EV1, get ;! old LU.EV0 LU.EV1: reset enters eop with r1=0, so bz alive skips any r7 read
         mov   r2, r4
         ldi   r4, 0
         andi  r1, 31            ; bytes
