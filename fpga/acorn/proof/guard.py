@@ -16,7 +16,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 GUARD = HERE.parent / "flash_guard.sv"
 RULES = ("only 9F, 05 and 03", "data stable around a clock", "CS apart from a clock", "closed for ever",
-         "released only with CS high", "spare clocks spent", "CS high for 4 clocks", "released until the program asks")
+         "released only with CS high", "spare clocks spent", "CS high for 4 clocks", "released until the program asks",
+         "released until the FPGA has started")
 CLOCKS = {30: "16.667", 60: "8.333"}            # MHz of the chip: half a clock in ns
 # What is spoiled, the text, what replaces it, the rule that has to notice, and whether the simulation has to notice too.
 # None: no rule can, because there a reset lasts whole clocks.
@@ -37,6 +38,7 @@ BROKEN = [
     ("CS low for less than a clock is forgotten", "{high_q[0], cs_n_next};", "{high_q[0], cs_n_q};", None, True),
     ("no first value for the release", "released_q = 1'b1;", "released_q = 1'b0;", 7, False),
     ("no first value for CS", "cs_n_q = 1'b1, sck_q", "cs_n_q = 1'b0, sck_q", 7, False),
+    ("does not wait for EOS", "if (on_i && eos_i) begin", "if (on_i) begin", 8, True),
 ]
 
 
@@ -112,7 +114,7 @@ def spoiled(case):
 
 
 def write_copies(folder):
-    """good.sv and 01.sv to 15.sv, in the order of BROKEN."""
+    """good.sv and 01.sv to 16.sv, in the order of BROKEN."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "good.sv").write_text(GUARD.read_text())
     for number, case in enumerate(BROKEN, 1):

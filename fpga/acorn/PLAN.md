@@ -26,7 +26,8 @@ The output of each run is in [`results/`](results), also of those that fail.
 | 3 | `c855a22` | **T0 to T8b passed, 10 of 10**, with every negative control noticed |
 | 4 | `c855a22` | The same on another board of the same kind: **10 of 10** |
 | 5 | `688bc3f` | The flash of the card, with its own bitstream: **T0 to T2 and T9 to T12 passed, 7 of 7**, with every negative control noticed. The flash is the same before and after |
-| 6 | | At 60 MHz: [planned](#the-run-at-60-mhz), not run yet |
+| 6 | `bcb866d` | The same RTL at **60 MHz**, all tests after one load, on another board than run 5: **13 of 14, so the run has not passed.** T8a failed: one of 11 reads of the thermometer gave an old value. The flash is the same before and after. [Result](#result-run-6) |
+| 7 | `c881a05` | Run 6 again on the same board, with more for the thermometer in T8a: **13 of 14, so the run has not passed.** T8a failed: 3 of 11 orders Convert T were not carried out, and the recording of the wire could not tell why. The flash is the same before and after. [Result](#result-run-7) |
 
 Between runs 2 and 3 each test was tried alone on the loaded card ([`trials.txt`](results/trials.txt)). The chip passed. What
 was corrected, all of it outside the chip:
@@ -216,7 +217,7 @@ gives a wrong value; no I2C or 1-Wire error in the kernel log.
 ### T8: one protocol replaced while Linux uses the others
 
 - T8a: the swap of T7 (DHT11 to infrared receiver and back, `gpio-ir`), 10 times, while three loops read memory, temperature
-  and thermometer. Seed 8001. **Pass:** no read of the other drivers fails or is wrong; after each swap the new driver
+  and thermometer. Seed 8001. From run 7 on with [more for the thermometer](#run-7-planned). **Pass:** no read of the other drivers fails or is wrong; after each swap the new driver
   gets the value that the host set. **Negative control:** with wire H5 released no infrared code arrives.
 - T8b: `examples/uart` on `J2`, `K2` with a stream in both directions (`pl011`), while the I2C sensor on `H5`, `J5` is
   replaced 20 times between addresses 0x2B and 0x2C. One program does both, because only one can hold JTAG. The rate is
@@ -450,7 +451,7 @@ and PACK to 0 and KEYCLEARB to 1); the routes to the pads, which the timing repo
 Written on 2 January 2027, before it. The same RTL, the same tests and the same seeds as runs 3, 4 and 5, all in one run and after one load,
 with the bitstream of Vivado that [`60MHZ.md`](60MHZ.md) describes: `quartet-acorn-vivado-d20-base.bit`, SHA-256
 `1ea74a464bb140de956c2439738b19a2d9aa977fe1dfd095dd87a468c575d76f`. It was built from commit 1f790a8. Everything that goes into it (`src/`, the
-`.sv` and `.xdc` files of this folder and `vivado.tcl`) is the same in the commit of the run. A second reader has read the proof of its guard, and [its three conditions](60MHZ.md#the-second-reader) are rules here:
+`.sv` and `.xdc` files of this folder and `vivado.tcl`) is the same in the commit of the run. (After the run `vivado.tcl` got one more check, of the balls.) A second reader has read the proof of its guard, and [its three conditions](60MHZ.md#the-second-reader) are rules here:
 this file and no other, the balls looked at, and no load nor Reset while the chip has the flash.
 
 **Pass:** T0 to T8b and T9 to T12, 14 of 14, each with the conditions above and its negative control noticed, the end as planned, and the 32 MiB
@@ -528,13 +529,161 @@ python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump qu
 
 From the times of runs 3 and 5 it takes about 12 minutes, and 20 with the dumps and the Reset. The limits of the tests add up to 80 minutes.
 
+### Result: run 6
+
+Once, on one board, on 2 January 2027: [`run6.txt`](results/run6.txt), [the two dumps](results/run6-dumps.txt). The commit is the one of the public repository.
+**13 of 14 tests passed. The run has not passed.** The flash, 32 MiB, is the same before and after:
+`884fafb1fc22f0062a791c32fc900b4d587885343eb8cdfde23dd4b68c1f3c3e`. Every negative control was noticed, the guard had released the flash at the end, and the
+Pi was as before.
+
+| Test | Result |
+|---|---|
+| T0 | 59,999,792 Hz over 10 s of the Pi. TCK 249 to 290 kHz |
+| T1 | 12 of 12. `CAP` was measured: 36 edges, with 61 to 66 % of a turn around each |
+| T2, T3, T4 | passed. T3 up to 921,600 baud, both ways at once |
+| T5 | passed, with the new program of `examples/spi_flash` |
+| T6, T7 | passed: 100 of 100 reads of each driver, and 20 of 20 of the DHT11 |
+| **T8a** | **failed.** Infrared and DHT11 right after 10 of 10 swaps, 102 reads of the memory and 206 of the temperature right. Of 11 reads of the thermometer one gave 23.25 degrees instead of 21.75 |
+| T8b | passed: 20 of 20 replacements, not one byte of 27,912 lost or wrong |
+| T9 | the identity in 20 of 20 at each of the seven rates, up to **30 MHz** |
+| T10 | 84 of 84 reads equal the other tool |
+| T11 | 2,051,024 bytes at 30 and at 15 MHz: both times the SHA-256 that the makers of the card publish. 20.7 kB/s at both |
+| T12 | `35` closes the guard, and nothing but a load opens it |
+
+**T8a, what is certain.** 23.25 degrees is the value with which the program of the thermometer starts. The host had set 21.75 before Linux found the device. The
+program copies the value of the host into what Linux reads only when it gets the order Convert T, and nothing else writes it. So the wrong read was the first
+one, no Convert T had been carried out before it, and the data came over the wire whole, with a right CRC.
+
+**The likely cause, not proved:** the order Convert T of the first read was spoiled on the wire. `w1-gpio` makes each bit in software, and an interrupt makes a bit longer. That was
+measured at 30 MHz (above, "Nothing, explained": 4 of 216 searches failed with the cores busy), and in T8a three loops and the overlays keep the Pi busy. A thermometer that
+misses that order keeps its old value, and a real DS18B20 does the same. Linux does not notice it. **The other possibility is that the chip missed a good order.** This log cannot tell the two apart: it
+does not have `CNT_CONV`, the number of orders that the program has carried out. T6 and T7 at 60 MHz say little about it, as the value is the same in all their reads, and a lost order
+shows only in the first one.
+
+**What would tell them apart,** in another run: the host sets a new value before each read, and the log has `CNT_CONV` and `CNT_READ` of the program. And a recording of the wire for a read in
+which they differ. That was [run 7](#result-run-7), which could not tell them apart either, and [a simulation of this order](#the-first-convert-t-simulated) came first.
+
+**When the data of the flash comes back.** At 30 MHz on the wire the sample 16.7 ns after the edge is right too, and the one at the edge is not. So on this card, for one block, the way
+back is shorter than 16.7 ns, where the sum of the worst cases says 27.4.
+
+**One difference with the commands above:** `run.py` had `--ignore-who`. Without it, it takes the window of the tmux that the site itself opens for a person, and does not start. `look.py`, which
+knows that window, had found nobody one second before. Since then `run.py` knows it too.
+
+### The first Convert T, simulated
+
+After run 6, with no board: [`sim/onewire`](sim/onewire/protocol.py), the C++ model at 60 MHz. Linux has the times of `w1_io.c` of its kernel and sends Match ROM and the 8 bytes of the ROM, as
+`w1_therm` does. The wire is judged by [`pi/w1_log.py`](pi/w1_log.py), which knows only the data sheet of the DS18B20.
+
+**The chip missed no good order.** Of 144 good orders, each in a start of its own, it carried out 144. They come as the first order after a load, or after the search and the questions of the driver. In the four turns
+of the threads, in four parts of a clock, and with the clock of the chip 100 ppm faster or slower, which takes each order through about ten turns. Meanwhile the DHT11 and the infrared
+program are replaced again and again, and the I2C thread is read. At 30 MHz it is the same, 144 of 144, and on the RTL one start at 60 MHz. If the chip
+lost one order in 50 or more, 144 without a loss would be a chance of 5 %: in run 6 it was one in 11. The planted error, a line unit that looks at the wire 3 µs after the edge and not 30, is noticed.
+
+**One longer bit gives exactly what the log of run 6 shows:** the old temperature, with a right CRC and a presence. Linux does not notice it in any of these cases.
+
+| What an interrupt makes longer | By | The chip |
+|---|---|---|
+| the low of a 1, 6 µs | up to 23 µs | carries the order out |
+| | 25 to 2,000 µs | does not: **old temperature, CRC YES** |
+| the low of a 0, 60 µs | up to 320 µs | carries the order out |
+| | 328 to 1,000 µs | does not: **old temperature, CRC YES**. The chip takes 384 µs of low for a reset |
+| the high after a bit | up to 3,000 µs | carries the order out |
+| the low of the reset | up to 3,000 µs | carries the order out |
+| the high of the reset | up to 90 µs | carries the order out |
+| | 110 and 200 µs | would carry it out, but Linux misses the presence and begins again |
+
+It is so for each of the 80 bits, one after the other, with 30 µs more in a 1 and 330 in a 0. Only the last bit is too late for it. The data sheet asks for at most 15 µs in a 1, so a real DS18B20 may
+lose the order even sooner. **The weak point is the 1:** the order has 32 of them, and while one is low an interrupt of some 25 µs is enough. The kernel keeps interrupts off while it reads a bit and not
+while it writes one, so a spoiled order does not come with a wrong CRC.
+
+**What this does not say:** how long the interrupts of the Pi are. We have never measured it: what we have is how many searches failed (above, "Nothing, explained"). So the cause of run 6 is
+likely, and still not proved.
+
+### Run 7, planned
+
+**Written on 2 January 2027, before the run.** The same bitstream, the same 14 tests, rules and commands as [run 6](#the-run-at-60-mhz). Only T8a changes:
+
+- The host sets a new temperature before each read of the thermometer, one that the chip has not had before. In run 6 only the first read could show a lost order.
+- The log has for each read: its two times, the value set and the value read, and `CNT_RESET`, `CNT_CONV` and `CNT_READ` of the program before and after it.
+- [`pi/w1_record.py`](pi/w1_record.py) records the wire: a process that reads the levels of the GPIOs from `/dev/gpiomem0`, the only thing that it opens, and only for reading. No driver, overlay or pin
+  changes, and it needs no more rights than `run.py` has. Each edge has the time of the last look before it and of the first one after it. A moment of more than 5 µs without a look is in the recording as blind.
+
+**Pass,** for the thermometer: each read has the temperature set before it, **or** `CNT_CONV` did not grow in that read and the recording shows an order that was not a good Convert T. **A good order on the
+wire with `CNT_CONV` the same is a failure of the chip.** Nothing is excused if:
+
+- the recording cannot tell, because of a blind moment, or there is none;
+- the recording is not right about the other reads: it has to show a good order in at least three reads with the right temperature, and in more of them than it shows a spoiled one;
+- `CNT_CONV` grew and the temperature is the old one.
+
+The other conditions of T8a are as before, and no other test changes. A lost order that is excused is in the log and in the result.
+
+**A good Convert T,** for the judge of the recording: 80 bits after a reset, the right ones, each 1 low for at most 15 µs and each 0 for 55 to 120. The data sheet says 60; the 5 are for the clock of Linux.
+
+**What may go wrong with it:** the recorder has never run on a Pi 5, only on Linux in a container. How often it looks there is a guess, 1 to 2 µs. It takes one of the four cores, so the Pi is busier than in run 6.
+If it is blind too often and an order is lost, the run fails and does not tell the cause.
+
+### Result: run 7
+
+**13 of 14, so the run has not passed.** 2 January 2027, 04:47:39 to 04:59:20 UTC, the card of run 6, the scripts of public commit `c881a05`. **T8a failed: in 3 of 11 reads of the thermometer the order
+Convert T was not carried out, and Linux got the temperature of the read before, with a right CRC. The recording could not tell whether Linux had spoiled these three, so none is excused.**
+Log: [`run7.txt`](results/run7.txt), and the flash before and after: [`run7-dumps.txt`](results/run7-dumps.txt), both times `884fafb1…3c3e`. Every negative control was noticed, the guard had released the flash
+at the end, and the Pi was as before.
+
+The other 13 passed as in run 6: 59,999,130 Hz and a TCK of 274 to 303 kHz; 100 of 100 reads of each driver in T6 and T7, and 19 of 20 of the DHT11; the infrared and the DHT11 of T8a right after 10 of 10
+swaps, with 97 reads of the memory and 195 of the temperature; in T8b not one byte of 13,084 lost; the flash read at up to 30 MHz.
+
+**What the recording gave:**
+
+- 6,418 edges in the 9.1 s of the 11 reads, and **733 moments of more than 5 µs without a look**, about 80 in each second.
+- One look took about 3 µs, and not the 1 to 2 that we had guessed. This comes from the uncertainty of the lows in the log, 6 to 7 µs for the two edges together. The time of a look itself is not in the log, which is our omission, and
+  nor are the edges: only what the judge said of them.
+- **It did not recognise one good order, not even in the 8 reads with the right temperature.** For seven of them it says "unknown": a 1 that Linux wants low for 6 µs was seen low for between 8 to 11 and 15 to 17 µs, and the
+  judge accepts 15 at most. In the eighth a 0 was low for 139 to 146 µs, more than the data sheet allows, and the chip took it. So "0 missed" in the log says nothing: a good order that the chip had missed would not have been seen either.
+
+**What the counters of the program give.** `CNT_RESET` counts each low of more than 384 µs. A read that nobody disturbs has two, one before each order:
+
+| Reads | Resets in each | `CNT_CONV` | Temperature |
+|---|---|---|---|
+| 6 | 2 | +1 | right |
+| 2 | 4 | +1 | right |
+| 3 | 3, 5 and 6 | the same | **the old one** |
+
+So in all three there were more resets than Linux sends for one good read, and the recording has pieces of 24 to 49 bits between them, where an order has 80. In the first of the three it has 49 bits, with a low of 252 to 258 µs, then a
+reset, then 24 bits.
+
+**What we infer, and it is not proved:** Linux held the wire low for more than 384 µs in the middle of the order, and that is a reset for the chip. [The simulation](#the-first-convert-t-simulated) gives this result for such a
+low. No read with the resets of a good one lost its order. But the pass condition asks for a recording that shows it, and this one does not. The chip is not cleared by this run.
+
+**More orders were lost than in run 6,** 3 of 11 and not 1 of 11, though in run 6 only the first read could show it. The recorder kept one core of the Pi busy with a higher priority, and that may have made it worse: a guess.
+
+**Counted afterwards, by another reader of the same log. It does not change the result.** `w1_therm` sends one reset before each order. It sends Convert T (80 bits) again only if there was no presence, and the
+read of the scratchpad (80 bits, and 72 of the answer) until its CRC is right. The judge leaves out a complete read of 152 bits. After each low that is long enough for a reset it also leaves out the lows of the first 500 µs, as they could be the
+presence: in the middle of an order that is room for 6 or 7 bits. So where an order was cut, its bits are the first piece, 1 for the long low, those 6 or 7, and the second piece:
+
+| Read | Convert T | A read that Linux had to repeat | Resets in the recording, with the complete read | Resets that the chip counted |
+|---|---|---|---|---|
+| 3, **lost** | 49 + 1 + 6 + 24 = **80** | | 3 | 3 |
+| 4, right | 80, not cut | 47 + 1 + 6 + 98 = **152** | 4 | 4 |
+| 5, **lost** | 31 + 1 + 6 + 41 = 79, and up to 4 hidden | 49 + 1 + 6 + 96 = **152** | 5 | 6 |
+| 7, right | 80, not cut | 47 + 1 + 6 + 98 = **152** | 4 | 4 |
+| 8, **lost** | 47 + 1 + 6 + 26 = **80** | 39 + 1 + 6 + 106 = **152** | 5 | 5 |
+| the other six | 80, not cut | | 2 | 2 |
+
+With 6 the lengths come out right in six of the seven cuts, and the seventh is one bit short with some hidden. So in each of the three lost orders Linux held one bit low for about 480 µs or more, and then went on with the next one. In no order that
+the chip carried out does the recording show such a cut. The Pi and the chip, each on its own side of the wire, agree on the number of resets in 10 of the 11 reads. **So the three orders were lost by Linux, as far as this log can say it.** A
+recording that also recognises a good order is still missing, and with it the proof that the chip never misses one on this board.
+
+There is no run 8 planned.
+
+**One difference with the commands above:** after the Reset the site checks its board by itself. The second dump waited until that had ended and `look.py` found nobody.
+
 ### Checked without the board
 
 All of it with the scripts and the RTL of this commit, at 30 and at 60 MHz:
 
 - `sim/run.py`, `top.sv` behind a TAP: the 13 tests pass at both clocks.
 - **With a real OpenOCD 0.12** on that simulation, at both clocks: `test_openocd`, now also with the four scans in one line of Tcl, and `test_cli`.
-- `pi/dry.py`: T0 to T12 on the fake Pi, and 42 planted faults, each noticed. New: somebody who loads another design after T1. Nothing is written into it, and the run fails. And
+- `pi/dry.py`: T0 to T12 on the fake Pi, and 42 planted faults, 47 after run 6, each noticed. New: somebody who loads another design after T1. Nothing is written into it, and the run fails. And
   a JTAG too slow for `CAP`: T1 is not measured, the others run, and the run is not a pass.
 - The flash, in every way out: an error, each of the signals, the time limit and a dead OpenOCD at about ten moments of each of T9 to T12. The chip has
   released it at the end, or the log says `NO RESET`. Two new faults: a guard that does not let go fails the end, and a card that a killed run has left with the
@@ -543,11 +692,18 @@ All of it with the scripts and the RTL of this commit, at 30 and at 60 MHz:
   login starts) is nobody. In a container, and with lists in [`../arty/pi/test_host.py`](../arty/pi/test_host.py): beside them a person at a terminal, a shell in that tmux and a
   program that reads the flash are seen. Before, `look.py` took the site for a visitor.
 - An error and a Ctrl-C after every fifth change of the Pi: it is left as before.
+- **New for run 7.** T8a tells the two causes apart: with one good order that the chip does not carry out it fails, and says that the chip missed it; with one order that Linux spoils it passes, and says that
+  it was lost. It fails too if the recording was blind in that order, if there is none, if it shows every order spoiled, or if the chip counts an order and keeps the old temperature.
+  [`sim/onewire/recorder.py`](sim/onewire/recorder.py): of 2,000 drawn orders, with breaks of the recorder of up to 1 ms, no good one is taken for a spoiled one and no spoiled one for a good one. Without
+  the blind moments some are. [`pi/linux_check.py`](pi/linux_check.py), in a container: the recorder in its own process, against a loop that plays 16 orders. It
+  found that a 0 of 59.9 µs counted as spoiled, hence the 55 above.
+- **`run.py` knows the window of the site by itself,** with the rule of `look.py`: a window of tmux in `who` is nobody if no session is attached. With one attached, a tmux that does not answer, or a person at a
+  terminal, it does not start. So run 7 has no `--ignore-who`.
 - `sim/at30`: the programs of T7 with models of the drivers pass, and programs built for the other clock fail.
 - [`../arty/pi/test_ocd.py`](../arty/pi/test_ocd.py): an OpenOCD of somebody else on our port gets one harmless question and lives, with the class of the Acorn too.
 - [`../arty/sim/test_usb.py`](../arty/sim/test_usb.py): the table of `CAP` above.
 - The self-test on the model and with MicroPython (24,798 calls), and its stages `host` and `efpga` on the RTL.
-- `proof/guard.py`: the eight rules, and the spoiled copies rejected.
+- `proof/guard.py`: the eight rules of then, and the spoiled copies rejected.
 
-**Not checked before the run:** the chip at 60 MHz on any board; the time that OpenOCD needs between the scans of one line, and with it whether `CAP` can be measured;
+**Not checked before the run** (the result is above): the chip at 60 MHz on any board; the time that OpenOCD needs between the scans of one line, and with it whether `CAP` can be measured;
 the way back of the flash at 30 MHz.

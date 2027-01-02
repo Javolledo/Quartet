@@ -125,6 +125,35 @@ def slow_jtag(bad):
     check(bad, "selftest-late  T1 is not measured, the others run, and the run is not a pass", problems)
 
 
+def spoiled_order(bad):
+    """The two ways to an old temperature: with w1-missed T8a fails and says the chip, and with an order that Linux spoils it passes."""
+    for name, passes, want in ((fake.SPOILED, True, "'lost': 1, 'missed': 0, 'wrong': 0"), ("w1-missed", False, "'lost': 0, 'missed': 1, 'wrong': 0")):
+        result = Result(list(run.FIRST) + ["T8a"], faults=[name])
+        said = [str(e["value"]) for e in result.log.entries if e["test"] == "T8a" and "every read of the thermometer" in e["text"]]
+        problems = result.wrong() + ([] if result.ends.get("T8a") == passes else ["T8a %s" % result.ends] + result.failures[:3])
+        check(bad, "%-14s %s T8a, which says: %s" % (name, "passes" if passes else "fails", want), problems + ["it says %s" % said] * (want not in "".join(said)))
+
+
+def site_window(bad):
+    """Who counts as somebody in `who`: not the window of the tmux that the site opens, unless a session is attached."""
+    window, person = "pi pts/1 1970-01-07 04:35 (tmux(6172).%0)\n", "pi pts/2 2027-01-02 01:00 (192.0.2.4)\n"
+    folder = Path(tempfile.mkdtemp(dir=OUT))
+    (folder / "default").touch()
+    cases = {"the window of the site": (window, (0, "0\n0\n"), 0), "the window with somebody in it": (window, (0, "0\n1\n"), 1),
+             "the window and a person": (window + person, (0, "0\n"), 1), "a tmux that does not answer": (window, (1, "access not allowed\n"), 1),
+             "a tmux that has ended": (window, (1, "no server running on /tmp/tmux-1000/default\n"), 0), "nobody": ("", (0, ""), 0),
+             "the window and a person at the console": (window + "pi tty1 2027-01-02 01:00\n", (0, "0\n"), 1)}
+    for what, (who, tmux, want) in cases.items():
+        pi = rpi.Pi.__new__(rpi.Pi)
+        pi.SOCKETS, pi.UPLOADS = str(folder / "*"), str(folder / "none")
+        pi.run = lambda argv, who=who, tmux=tmux: (0, who) if argv == ["who"] else tmux
+        real = open
+        with mock.patch.object(rpi.glob, "glob", lambda pattern: [str(folder / "default")] if pattern == pi.SOCKETS else []), \
+                mock.patch.object(rpi, "open", lambda path, *a: io.StringIO("1 (x) S 1 0") if str(path).startswith("/proc") else real(path, *a), create=True):
+            found = pi.others(False, set())
+        check(bad, "others(): %s" % what, [] if len(found) == want else ["found %s" % found])
+
+
 def die(pi, for_good=False):
     pi.dead, pi.no_more = True, for_good
     raise RuntimeError("openocd closed the connection")
@@ -288,6 +317,9 @@ def main():
     if args.only in (None, "faults"):
         faults(bad, args.tests)
         slow_jtag(bad)
+        if not args.tests or "T8a" in args.tests:
+            spoiled_order(bad)
+            site_window(bad)
         if not args.tests or set(args.tests) & set(run.FLASH):
             without_t9(bad)
             other_cards(bad)
