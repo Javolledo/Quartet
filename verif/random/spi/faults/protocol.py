@@ -73,3 +73,50 @@ async def start_hides_a_cut_select(dut):
         await delay(2_000)
         assert told or len(falls) == 1, (
             f"the device was selected {len(falls)} times and got {target.transactions}, and the host was told nothing")
+
+
+class StopsBetweenBuffers:
+    """The link of the host with a second program on it: it stops the thread and starts it again just before the driver
+    gives the thread its second buffer of words."""
+
+    def __init__(self, link, page):
+        self.link, self.page, self.headers = link, page, 0
+
+    def write(self, cluster, address, data):
+        if address == self.page:
+            self.headers += 1
+            if self.headers == 2:
+                self.link.write(cluster, RUN, [0])
+                self.link.write(cluster, RUN, [1])
+        return self.link.write(cluster, address, data)
+
+    def __getattr__(self, name):
+        return getattr(self.link, name)
+
+
+@cocotb.test()
+async def start_hides_a_cut_call(dut):
+    """One call with more words than a buffer of the thread holds, 248: the driver gives them in parts and CS stays low.
+    Between two parts the host stops the thread and starts it. CS goes high, the rest of the words is a new select for
+    the device, and the host must be told."""
+    async with Chip(dut, {name: number for number, name in enumerate(PINS.values())}) as chip:
+        chip.pull(PINS["cs"])
+        chip.pull(PINS["miso"])
+        pins = [chip.wire(name, 0) for name in PINS.values()]
+        target = device.Target(pins, Timebase(), device.Format(mode=0, width=8))
+        chip.spawn(target.run())
+        board = Board()
+        lib.add(board, pins=PINS)
+        await chip.load(board)
+
+        def host(link):
+            spi = lib.Spi(StopsBetweenBuffers(link, isa.data_address(0, 0)))
+            try:
+                spi.transfer([number & 0xFF for number in range(300)])
+            except lib.SpiError as error:
+                return str(error)
+        told = await chip.host(host)
+        await delay(2_000)
+        assert told or len(target.transactions) == 1, (
+            f"the device got the 300 words in {len(target.transactions)} selects, of "
+            f"{[len(words) for words in target.transactions]} words, and the host was told nothing")

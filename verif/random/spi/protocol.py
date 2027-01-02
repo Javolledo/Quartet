@@ -100,8 +100,9 @@ def planted(name):
 
 # Faults that the sessions found and that nobody has corrected yet, each with its smallest case in faults/protocol.py.
 # While a name is here the sessions let it pass, so that they can look for the next one. Take it out to try again.
-#   "cut": the thread starts again between two calls of one select, just after the driver has looked for that. CS has
-#          gone high, the second call makes a new select, and the host is told nothing
+#   "cut": the thread starts again between two calls of one select, just after the driver has looked for that, or
+#          between two buffers of one call, where the driver does not look. CS has gone high, the rest makes a new
+#          select, and the host is told nothing
 OPEN_FAULTS = ("cut",)
 
 
@@ -377,8 +378,9 @@ async def words_session(s, chip, place):
             mode_before, div_before = fmt["mode"], calls[-1]["div"]
             fmt = {**fmt, "div": spi._div, "mid": spi._mid}
             continue
-        if "cut" in OPEN_FAULTS and stop is not None and len(calls) > 1 and len(bus.selects) == before + 2:
-            s.note("open fault 'cut': the select was cut between two calls and the host was told nothing")
+        parts = sum(-(-len(call["halves"]) // lib.MAX_WORDS) for call in calls)     # buffers that the driver gives
+        if "cut" in OPEN_FAULTS and stop is not None and parts > 1 and len(bus.selects) == before + 2:
+            s.note("open fault 'cut': the select was cut between two calls or buffers and the host was told nothing")
             chip.report.violations.clear()
             bus.target.answers = []
             mode_before, div_before = fmt["mode"], calls[-1]["div"]
