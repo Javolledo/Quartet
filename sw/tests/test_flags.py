@@ -480,22 +480,20 @@ def test_works_on_assembled_words():
     assert flags.analyse_words(a.words, a.lines).good()
 
 
-def test_target_unit_and_fixed_copy():
+def test_target_unit_and_its_old_copy():
+    """This program had the fault: a START from the time when its thread was stopped. Without the line that corrects it, it is found."""
     path = ROOT / "examples/i2c/target_unit.s"
-    source = path.read_text(encoding="utf-8")
-    sleep_line = next(i for i, text in enumerate(source.splitlines(), 1) if text.startswith("sleep:"))
+    assert flags.analyse_file(path).good()
 
-    res = flags.analyse_file(path)
-    assert not res.good()
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    old = [text for text in lines if not text.startswith("        teste LU.EV0 | LU.EV1")]
+    assert len(old) == len(lines) - 1
+    res = flags.analyse("".join(old), "target_unit_old.s")
     assert len(res.findings) == 1
     finding = res.findings[0]
-    assert finding.line == sleep_line
+    assert old[finding.line - 1].startswith("sleep:")
     assert finding.flags == ("LU.EV0", "LU.EV1")
     assert "throw it away first: `teste LU.EV0 | LU.EV1`" in res.report()
-
-    fixed = source.replace("        ldi r0, 0", "        teste LU.EV0 | LU.EV1\n        ldi r0, 0", 1)
-    res_fixed = flags.analyse(fixed, "target_unit_fixed.s")
-    assert res_fixed.good()
 
 
 def test_cli_exit_codes_and_options(tmp_path, capsys):
