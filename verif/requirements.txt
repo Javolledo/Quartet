@@ -1,3 +1,4 @@
 cocotb==2.1.0
+cocotb-coverage==2.0
 numpy
 pytest==8.4.2

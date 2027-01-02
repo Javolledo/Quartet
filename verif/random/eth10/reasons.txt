@@ -1,0 +1,63 @@
+# Bins that no session can reach. `report.py eth10` fails if one of them is hit after all.
+eth10.bad frame in.fault x size | CRC: * x 1 to 4 | this fault is put into a frame that is right in everything else. Short frames with a bad CRC have a name of their own
+eth10.bad frame in.fault x size | CRC: * x 5 to 13 | the same
+eth10.bad frame in.fault x size | CRC: * x 14 to 59 | the same
+eth10.bad frame in.fault x size | CRC: * x 60 to 63 | the same
+eth10.bad frame in.fault x size | CRC: * x 1519 | the same
+eth10.bad frame in.fault x size | CRC: * x over 1519 | the same
+eth10.bad frame in.fault x size | cut x 1 to 4 | the size is that of the frame before the cut
+eth10.bad frame in.fault x size | cut x 5 to 13 | the same
+eth10.bad frame in.fault x size | cut x 14 to 59 | the same
+eth10.bad frame in.fault x size | cut x 60 to 63 | the same
+eth10.bad frame in.fault x size | cut x 1519 | the same
+eth10.bad frame in.fault x size | cut x over 1519 | the same
+eth10.bad frame in.fault x size | half a bit x 1 to 4 | this fault is put into a frame that is right in everything else
+eth10.bad frame in.fault x size | half a bit x 5 to 13 | the same
+eth10.bad frame in.fault x size | half a bit x 14 to 59 | the same
+eth10.bad frame in.fault x size | half a bit x 60 to 63 | the same
+eth10.bad frame in.fault x size | half a bit x 1519 | the same
+eth10.bad frame in.fault x size | half a bit x over 1519 | the same
+eth10.bad frame in.fault x size | start pattern x 1 to 4 | the same
+eth10.bad frame in.fault x size | start pattern x 5 to 13 | the same
+eth10.bad frame in.fault x size | start pattern x 14 to 59 | the same
+eth10.bad frame in.fault x size | start pattern x 60 to 63 | the same
+eth10.bad frame in.fault x size | start pattern x 1519 | the same
+eth10.bad frame in.fault x size | start pattern x over 1519 | the same
+eth10.bad frame in.fault x size | short* x 64 | short is under 64 bytes
+eth10.bad frame in.fault x size | short* x 65 to 127 | short is under 64 bytes
+eth10.bad frame in.fault x size | short* x 128 to 255 | short is under 64 bytes
+eth10.bad frame in.fault x size | short* x 256 to 1516 | short is under 64 bytes
+eth10.bad frame in.fault x size | short* x 1517 | short is under 64 bytes
+eth10.bad frame in.fault x size | short* x 1518 | short is under 64 bytes
+eth10.bad frame in.fault x size | short* x 1519 | short is under 64 bytes
+eth10.bad frame in.fault x size | short* x over 1519 | short is under 64 bytes
+eth10.bad frame in.fault x size | long x 1 to 4 | long is over the longest frame that the user has asked for, which is 64 at least
+eth10.bad frame in.fault x size | long x 5 to 13 | the same
+eth10.bad frame in.fault x size | long x 14 to 59 | the same
+eth10.bad frame in.fault x size | long x 60 to 63 | the same
+eth10.bad frame in.fault x size | long x 64 | the same
+eth10.bad frame in.fault x dribble | cut x [1-7] | nothing comes after a cut
+eth10.bad frame in.fault x place | CRC: * x preamble | the fault is after the start pattern
+eth10.bad frame in.fault x place | CRC: * x start pattern | the same
+eth10.bad frame in.fault x place | short x preamble | no bit is wrong
+eth10.bad frame in.fault x place | short x start pattern | the same
+eth10.bad frame in.fault x place | short x address | the same
+eth10.bad frame in.fault x place | short x type | the same
+eth10.bad frame in.fault x place | short x CRC | the same
+eth10.bad frame in.fault x place | short, bad CRC x preamble | the fault is after the start pattern
+eth10.bad frame in.fault x place | short, bad CRC x start pattern | the same
+eth10.bad frame in.fault x place | long x preamble | no bit is wrong
+eth10.bad frame in.fault x place | long x start pattern | the same
+eth10.bad frame in.fault x place | long x address | the same
+eth10.bad frame in.fault x place | long x type | the same
+eth10.bad frame in.fault x place | long x CRC | the same
+eth10.bad frame in.fault x place | start pattern x preamble | by its name
+eth10.bad frame in.fault x place | start pattern x address | by its name
+eth10.bad frame in.fault x place | start pattern x type | by its name
+eth10.bad frame in.fault x place | start pattern x data | by its name
+eth10.bad frame in.fault x place | start pattern x CRC | by its name
+eth10.good frame in.gap x before | 4* x nothing | the line has been silent for long before the first frame
+eth10.good frame in.gap x before | 61 to 95 x nothing | the same
+eth10.good frame in.gap x before | 96 x nothing | the same
+eth10.good frame in.gap x before | 97 to 200 x nothing | the same
+eth10.frame out.after x pause | a part of it is the same x under 200 bits | the CRC at the end is another one too, so the driver writes the whole list again, and that takes longer
