@@ -140,6 +140,8 @@ mind: the program cannot listen next to another host.
 **11. Six captures of `spi/allmodes/*_trigger_clk_*_ok`: the chip counts one command more.** The capture begins inside a
 select (0 s). sigrok needs the fall of the select; the chip took the 7 clocks that remain as a command and counted it.
 No register changed. The program now counts from eight clocks on, and the six are equal.
+Since 2 January the sensor waits after a start until it has seen the select high, so the bench keeps the select high until
+the recording begins. Nine recordings begin inside a select.
 
 **25. What sigrok reads wrong or not at all.** `witness.py` goes around it. J1850: an exception at the end of frames of
 mode 1. SWIM: the reset by the programmer is called a synchronization. T55xx: a reset at 2.426500 s, where the field goes

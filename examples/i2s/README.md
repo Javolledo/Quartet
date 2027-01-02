@@ -47,9 +47,9 @@ For the controller role, call `i2s.add_controller(board, bits=24, slot=32, sck_h
 | Target | 6.144 MHz, slots of 32 or 16 | 155–157 | 22 | 23 |
 | Target | 4.608 MHz, slots of 31 | 195 | 29 | 70 |
 | Target | 3.072 MHz, slots of 24 to 30 | 156 and more | 97 | 38 |
-| Controller | 6.0 MHz, no fraction | 160 | 51 | 20 |
-| Controller | 5.46 to 5.714 MHz, with a fraction | 168 or 176 | 52 | 12 |
+| Controller | 6.0 MHz, no fraction | 160 | 32 | 20 |
+| Controller | 5.46 to 5.714 MHz, with a fraction | 168 or 176 | 24 | 12 |
 
-The first row is counted on all paths of the program (`quartet.timing`, full slots). The simulation never came nearer than 70 and 24. The others are the smallest of a sweep on the model. `test_every_turn` and `test_controller_top_rates` go to these places.
+The first row is counted on all paths of the program (`quartet.timing`, full slots). The simulation never came nearer than 70 and 24. The others are the smallest of a sweep on the model. The controller has the least time for `TXD` in the second word after a start (slots of 16; 24 is at 5.5 MHz). After the first words 51 and 52 are left. `test_every_turn` and `test_controller_top_rates` go to these places.
 
 **What stops it:** the target loop takes 33–38 instructions (132–152 clocks) per 16-bit word at 6.144 MHz (156.25 clocks/word), and 8 MHz host SPI bandwidth limits sustained duplex streaming at 6 MHz.

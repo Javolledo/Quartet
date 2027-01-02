@@ -23,12 +23,13 @@ SLOT = 4000 / 60                    # ns between two instructions of a thread
 
 # What the wires and the other side need from half a clock: 15.5 ns of an output pad, 6.5 of an input pad, 5 of set-up.
 AROUND = 15.5 + 6.5 + 5
-FASTEST, FASTEST_OTHER = 200, 230   # ns of a clock: in thread 0, in any other
+FASTEST, FASTEST_OTHER = 200, 232   # ns of a clock: in thread 0, in any other. There an odd register is on MISO after 88.3 at most
 SHORTEST_HIGH = 35                  # ns of select high
 SHORTEST_LEAD, SHORTEST_LAG = 5, 20 # ns from the select to SCK, and back
 SHORTEST_SCK, SHORTEST_LOW = 18, 80 # ns of SCK high, and of SCK low, which has to be long enough for MISO
-TURN = 60                           # the same, and from select to SCK, when the checker looks: MISO turns on and off in three clocks
+TURN, TURN_ON = 60, 70              # select high, and select to SCK, when the checker looks: MISO turns off and on in three clocks
 RELEASE = 3 * 1000 / 60 + 8         # ns from select high to a free MISO: three clocks and the delay of the output, 1.2 at the worst corner
+SETTLE = 500                        # from RUN 1 to a select that the thread sees: eight instructions
 GAP = 2_000                         # enough for a change of the host at any clock
 
 WHO_AM_I, CTRL_REG1, READ, NEXT = 0x0F, 0x20, 0x80, 0x40
@@ -49,7 +50,7 @@ class Bus:
         self.pins = [chip.wire(target_mod.DEFAULT_PINS[name], None if name == "miso" else 0) for name in ORDER]
         self.time, self.high, self.period = Timebase(ppm=ppm, jitter_ns=0.3), high, period
         self.fmt = Format(mode=mode, width=8)
-        self.controller = Controller(self.pins, self.time, self.fmt, period=period, lead=TURN if high == TURN else 50, lag=50, idle=high)
+        self.controller = Controller(self.pins, self.time, self.fmt, period=period, lead=TURN_ON if high == TURN else 50, lag=50, idle=high)
         self.registers = [0] * 64
         self.registers[WHO_AM_I], self.registers[CTRL_REG1] = 0x33, 0x07
 
@@ -166,7 +167,7 @@ async def _sweep(dut, points, rounds):
 
 @cocotb.test(skip=RTL)
 async def test_limits(dut):
-    """5 MHz in thread 0 and 4.35 MHz in the others, in both modes, at any phase and with +-100 ppm on each side.
+    """5 MHz in thread 0 and 4.31 MHz in the others, in both modes, at any phase and with +-100 ppm on each side.
 
     What stops it is the way from A1 to the first data bit, 1.5 clocks of SCK: the pins (2 clocks of the chip), up to 4
     until the thread sees the word, 4 instructions, the output, and then the pads. Other threads need one more instruction.
@@ -298,9 +299,9 @@ async def test_host_changes_in_slow_read(dut):
 async def test_short_times(dut):
     """The shortest times around each edge, at all the phases: from the select to SCK and back, and SCK high and low."""
     for mode, lead, lag, low, high in ((0, SHORTEST_LEAD, SHORTEST_LAG, 100, 100), (3, SHORTEST_LEAD, SHORTEST_LAG, 100, 100),
-                                       (0, TURN, 50, 200 - SHORTEST_SCK, SHORTEST_SCK),
-                                       (3, TURN, 50, 200 - SHORTEST_SCK, SHORTEST_SCK),
-                                       (3, TURN, 50, SHORTEST_LOW, 200 - SHORTEST_LOW)):
+                                       (0, TURN_ON, 50, 200 - SHORTEST_SCK, SHORTEST_SCK),
+                                       (3, TURN_ON, 50, 200 - SHORTEST_SCK, SHORTEST_SCK),
+                                       (3, TURN_ON, 50, SHORTEST_LOW, 200 - SHORTEST_LOW)):
         board, programs = build(mode)
         async with Chip(dut, PIN_MAP) as chip:
             await chip.load(board, programs)
@@ -308,7 +309,7 @@ async def test_short_times(dut):
             bus.controller.lead, bus.controller.lag, bus.controller.pulse = lead, lag, [low, high]
             used = chip.wire(target_mod.DEFAULT_PINS["miso"]).used
             timing = replace(LIS3DH, lead=5, lag=20, output=low - AROUND)
-            if lead == TURN:
+            if lead == TURN_ON:
                 bus.controller.idle = bus.high = TURN
                 chip.spawn(Checker(bus.pins, chip.report, bus.fmt, timing, so_driven=used).run())
             await delay(GAP)
@@ -318,6 +319,62 @@ async def test_short_times(dut):
                 await bus.read(NEXT | 0x10 + k % 2, 2)
             await bus.finish(target_mod.SpiSensor(None))
             chip.report.clean()
+
+
+@cocotb.test()
+async def test_shortest_together(dut):
+    """Mode 0, all the shortest times at once: the next clock comes 78 ns after the last bit of a write, for the next
+    select or for another device. The host still reads the byte of the write in each register."""
+    for threads, period in (((0, 1), FASTEST), ((3, 2), FASTEST_OTHER)):
+        board, programs = build(0, threads)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, programs)
+            bus = Bus(chip, 0, period)
+            bus.controller.lead, bus.controller.lag = SHORTEST_LEAD, SHORTEST_LAG
+            bus.controller.pulse = [period - SHORTEST_SCK, SHORTEST_SCK]
+            await delay(GAP)
+            for address in range(0, 64, 5 if RTL else 1):
+                await bus.write(address, [bus.random.randrange(1, 256)])
+                if address % 3:
+                    await bus.read(address, 1)
+                else:
+                    for _ in range(8):
+                        await delay(SHORTEST_HIGH)
+                        bus.pins[1].drive(1)
+                        await delay(SHORTEST_HIGH)
+                        bus.pins[1].drive(0)
+            await bus.finish(target_mod.SpiSensor(None, threads=threads))
+
+
+@cocotb.test()
+async def test_restart(dut):
+    """RUN 0 in a read, and RUN 1 in the same read or after it. The next select gives the right byte, no register changes,
+    and the count begins again."""
+    for threads, mode in (((0, 1), 3), ((3, 2), 0)):
+        board, programs = build(mode, threads)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, programs)
+            bus = Bus(chip, mode, 1_000)
+            await delay(GAP)
+            await bus.write(NEXT | 0x10, [0x5A, 0xC3])
+            for start_in_it in (True, False):
+                for at in range(0, 16_000, 5_300 if RTL else 700):
+                    # To a program that takes them for a command, these bytes write register 3Ch
+                    read = chip.spawn(bus.transfer([READ | NEXT] + [0x3C, 0xE4] * (20 if start_in_it else 8)))
+                    await delay(at)
+                    await chip.stop(threads[0])
+                    if not start_in_it:
+                        await read
+                    await chip.start(threads[0])
+                    assert read.done() != start_in_it, at
+                    await (read if start_in_it else delay(SETTLE))
+                    await bus.read(0x10, 1)
+                    await bus.read(0x11, 1)
+                    await delay(GAP)
+                    count = await chip.host(lambda link: target_mod.SpiSensor(link, threads=threads).transactions())
+                    assert count == 2, (start_in_it, at, count)
+            await chip.write(0, ERR2, 0x3F)     # the line unit received words that nobody took
+            await bus.finish(target_mod.SpiSensor(None, threads=threads))
 
 
 @cocotb.test(skip=RTL)

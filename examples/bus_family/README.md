@@ -9,15 +9,15 @@ Own lines: code lines (no comments) that only this protocol has. Resources: thre
 | Protocol | Role | Rates judged | Judge (sigrok) | Own lines | Resources |
 |---|---|---|---|---|---|
 | NES gamepad | pad | 83 kHz, 1 MHz | spi + nes_gamepad | 11 | 1/1/7/53 |
-| | console | 83 kHz | spi + nes_gamepad | 5 | 1/1/6/211 |
+| | console | 83 kHz | spi + nes_gamepad | 5 | 1/1/6/214 |
 | SSI, 8-31 bits | encoder | 100 kHz, 1 MHz | spi, 26-bit words | 23, and 28 in `shift.s` | 1/1/7/53 |
-| | reader | 500 kHz | spi, 26-bit words | 15 | 1/1/6/211 |
+| | reader | 500 kHz | spi, 26-bit words | 15 | 1/1/6/214 |
 | AD7920 | converter | 2, 4 MHz | spi + ad79x0 | 10 | 1/1/7/53 |
-| | reader | 2 MHz | spi + ad79x0 | 13 | 1/1/6/211 |
+| | reader | 2 MHz | spi + ad79x0 | 13 | 1/1/6/214 |
 | MAX7219 | display | 1, 4 MHz | spi + max7219 | 21 | 1/1/4/53 |
-| | driver | 1 MHz | spi + max7219 | 8 | 1/1/6/211 |
+| | driver | 1 MHz | spi + max7219 | 8 | 1/1/6/214 |
 | SD card, SPI mode | card | 0.4, 2 MHz | spi + sdcard_spi | 321 (new program) | 1/1/7/253 |
-| | host | 2 MHz | spi + sdcard_spi | 99 | 1/1/6/211 |
+| | host | 2 MHz | spi + sdcard_spi | 99 | 1/1/6/214 |
 | EDID over DDC | monitor | 100, 400 kbit/s | i2c + edid | 30 | 1/0/0/189 |
 | | reader | 100 kbit/s | i2c + edid | 12 | 1/0/0/254 |
 | MCP23008 | expander | 100, 400 kbit/s | i2c + mcp230xx | 64 | 2/0/0/226 |

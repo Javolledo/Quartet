@@ -82,6 +82,15 @@ class Clock:
         self.lead = seen - at
         await self.chip.write(0, RUN, high)
 
+    async def find(self, low, high):
+        """Finds the edges of the clock when no wire shows them. The first origin is any moment: half a clock from an
+        edge, the middle of a clock is an edge, and the lead can be one clock wrong. So it is measured again from the
+        edge."""
+        self.origin = now()
+        await self.calibrate(low, high)
+        self.origin = self.changed
+        await self.calibrate(low, high)
+
 
 class Wire:
     """Every edge of a wire, as (ps, level)."""

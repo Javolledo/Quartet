@@ -158,7 +158,7 @@ sback:  ld    r2, [PTR_LO]
         ld    r3, [PTR_HI]
         jmp   sagain
 
-; turn: the guard time. Nobody drives the line. r6 = link.
+; turn: the guard time. Nobody drives the line, and a word of the programmer ends the answer: see upset. r6 = link.
 turn:   teste LU.EV0
         ld    r0, [GUARD_TXC]
         st    r0, LU.TXC
@@ -181,8 +181,8 @@ answer: par   r0, r1
         shl   r1, r1            ; start bit
         ldi   r0, FLIP
         xor   r1, r0
-put:    teste LU.EV0
-        bnz   collision
+put:    teste LU.EV0 | LU.RXF
+        bnz   upset
         ld    r0, LU.STAT
         tsti  r0, 2
         bz    room
@@ -194,7 +194,7 @@ room:   st    r1, LU.TXD
 
 ; byte: the next byte of the programmer, in r1. After an error it does not return.
 none:   teste LU.EV0
-        bnz   collision
+        bnz   upset
         teste MAIL0
         bnz   silent
 byte:   teste LU.RXF
@@ -213,15 +213,15 @@ byte:   teste LU.RXF
         st    r7, [HEAD]
         ret
 
-collision:
-        li    r0, LU_NO_TX
-        st    r0, LU.CTRL
-        li    r0, LU_ON
-        st    r0, LU.CTRL
-        jmp   error
+; Two BREAKs bring the device back, whatever it does: also an answer that waits for its guard time is forgotten.
+upset:  ld    r0, LU.STAT
+        tsti  r0, 8             ; no word: a collision
+        bz    error
+        ld    r1, LU.RXD
 bad:    cmpi  r1, 0
         bz    break
-error:  ld    r0, [ERRORS]
+error:  call  hush
+        ld    r0, [ERRORS]
         addi  r0, 1
         st    r0, [ERRORS]
 deaf:   teste MAIL0             ; until a BREAK
@@ -231,10 +231,17 @@ deaf:   teste MAIL0             ; until a BREAK
         ld    r1, LU.RXD
         cmpi  r1, 0
         bnz   deaf
-break:  ld    r0, [BREAKS]
+break:  call  hush
+        ld    r0, [BREAKS]
         addi  r0, 1
         st    r0, [BREAKS]
         jmp   next
+hush:   li    r0, LU_NO_TX      ; what the line unit still has to send
+        st    r0, LU.CTRL
+        li    r0, LU_ON
+        st    r0, LU.CTRL
+        teste LU.EV0
+        ret
 
 ; pointer: COUNT bytes of the programmer go to the pointer, the lowest first. The others stay. r6 = link.
 pointer:
@@ -300,13 +307,6 @@ ldptr1: andi  r1, 0xFF
         jr    r6
 
 ; Up to the end of the page.
-        .word 0
-        .word 0
-        .word 0
-        .word 0
-        .word 0
-        .word 0
-        .word 0
         .word 0
         .word 0
         .word 0
