@@ -34,6 +34,7 @@ import can
 from reference import KNOWN, OPEN, Message, Parser, Reference, raw_bits, wire_of
 
 ERR = isa.sys_address("ERR")
+WAITING = can.SLOTS - 2                 # so many frames can wait in the ring. The chip loses one that comes then
 UNSURE = .08                            # of a bit: an edge so near to the sample point can fall on both sides of it
 
 FIVE_ONES = "        st    r0, LU.TXD            ; five ones. With the CRC in their place they are zeros, because C_LISTEN clears it\n"
@@ -50,6 +51,9 @@ PLANTS = {"short_suspend": ("can.s", "        ld    r4, [BITS8]\n", "        ld 
           "late_flag": ("can.s", LATE_FLAG, LATE_FLAG.replace(FIVE_ONES, "", 1).replace(SETTLED, SETTLED + FIVE_ONES)),
           # CAN-3 at every rate: seven equal bits end a passive flag, so its delimiter is one bit late
           "late_delimiter": ("can.s", LOOKS, LOOKS.replace("0x3E", "0x7E"))}
+# And what the host gets from the ring, only while the session has several references, where a frame is the hardest to judge
+RING_PLANTS = "frame_lost", "frame_twice", "frame_invented"
+BLIND = bool(os.environ.get("QUARTET_BLIND")) or PLANT in RING_PLANTS      # the model as the hardware: with more references, but in seconds
 
 
 def ns():
@@ -159,7 +163,7 @@ class Monitor:
     async def run(self):
         rig = self.rig
         bit, last, due = rig.chip_bit, 1, None
-        if not rig.chip.hardware:
+        if not rig.blind:
             self.ring()
         while True:
             ref = self.ref
@@ -252,7 +256,7 @@ class Monitor:
     def step(self, seen, tx, besides=()):
         """One bit. besides: references that do not take it."""
         for ref in self.refs:
-            if ref.state == "unsure" and self.rig.chip.hardware:
+            if ref.state == "unsure" and self.rig.blind:
                 ref.guessed = True                              # nobody can look into the chip: see `counted`
             elif ref.state == "unsure":
                 self.near()
@@ -293,7 +297,7 @@ class Monitor:
             self.fail("too many ways to understand this")
         # The chip counts the frame before in the first bits of the next one, and later when it is passive. The model of the chip runs ahead
         # of the time until something changes, so it has to take small steps before somebody looks at its memory.
-        if self.ref.state == "frame" and not self.rig.chip.hardware:
+        if self.ref.state == "frame" and not self.rig.blind:
             if self.ref.at == 10:
                 self.near()
             elif self.ref.at == 20:
@@ -301,12 +305,12 @@ class Monitor:
                 self.ring()
             elif self.ref.at > 20:
                 self.rig.chip.transport.limit = 512
-        if len(self.refs) > 1 and self.ref.state == "idle" and not self.rig.chip.hardware:
+        if len(self.refs) > 1 and self.ref.state == "idle" and not self.rig.blind:
             self.near()
             if self.ref.quiet > 12:
                 self.ring()
         # After a flag the counters are ready before its delimiter ends. That tells the references apart when one flag follows the other.
-        if len(self.refs) > 1 and not self.rig.chip.hardware and self.ref.state in ("flag", "passive_flag", "after", "delimiter"):
+        if len(self.refs) > 1 and not self.rig.blind and self.ref.state in ("flag", "passive_flag", "after", "delimiter"):
             if self.near() and self.ref.state == "delimiter" and self.ref.count == 6:
                 now = self.has()
                 self.refs = [r for r in self.refs if r.state != "delimiter" or r.counters() == now] or self.refs
@@ -315,7 +319,7 @@ class Monitor:
         # A passive flag can go on through the frames of others. What the chip counts meanwhile tells where it really is. In a frame TEC and REC
         # can come later, but not the number of errors. Without that the ways that saw no error stay for as long as the frame is right.
         flags = "passive_flag", "after", "delimiter"
-        if any(r.state in flags and r.age > 6 for r in self.refs) and (len(self.refs) > 1 or self.bits % 8 == 0) and not self.rig.chip.hardware:
+        if any(r.state in flags and r.age > 6 for r in self.refs) and (len(self.refs) > 1 or self.bits % 8 == 0) and not self.rig.blind:
             if self.near():
                 now = self.has()
                 good = [r for r in self.refs if r.age <= 6 or (r.errors == now[2] if r.state == "frame" else r.state not in flags or r.counters() == now)]
@@ -324,7 +328,7 @@ class Monitor:
                 self.refs = good
             self.near()
         # The chip counts an error within 6 bits. So who had more of them 7 bits ago than the chip has now is wrong, whatever came after.
-        if len(self.refs) > 8 and not self.rig.chip.hardware and self.near():
+        if len(self.refs) > 8 and not self.rig.blind and self.near():
             errors = self.has()[2]
             self.refs = [r for r in self.refs if r.state == "unsure" or (errors - r.past[0]) & 0xFFFF < 0x8000] or self.refs
         self.tell()
@@ -343,7 +347,7 @@ class Monitor:
         tec, rec, errors = (self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS))
         return [tec, min(rec, 128), errors]
 
-    base, full = None, False
+    base = None
 
     def ring(self):
         """Was a frame received? The references that say so are told apart by the place of the next one in the ring of the chip. When the ring
@@ -354,18 +358,17 @@ class Monitor:
             moved = (head - self.base[0]) // can.SLOT_WORDS
             self.refs = [r for r in self.refs if r.state == "unsure" or (r.received - self.base[1] - moved) % can.SLOTS == 0] or self.refs
         if full:
-            self.base, self.full = None, True
+            self.base = None
         elif len(self.refs) == 1:
-            self.base, self.full = (head, self.ref.received), False
+            self.base = (head, self.ref.received)
 
     def empty(self):
         """The host has read all frames. So a reference that still has one is wrong, or the ring was full when it came. From here on they all
         count the frames from the same number again."""
         if len(self.refs) < 2 or any(e.kind == "received" and e.when[0] > ns() - 30 * self.rig.bit for r in self.refs for e in r.events):
             return                                              # the chip needs some bits until a frame is in the ring
-        left = lambda ref: any(e.kind == "received" and "taken" not in e.info for e in ref.events)
-        if not self.full:
-            self.refs = [r for r in self.refs if not left(r)] or self.refs
+        left = lambda ref: any(e.kind == "received" and "taken" not in e.info and not self.rig.was_full(e, self.rig.taken) for e in ref.events)
+        self.refs = [r for r in self.refs if not left(r)] or self.refs
         for ref in self.refs:
             ref.received = self.ref.received
         self.base = None
@@ -412,7 +415,7 @@ class Monitor:
         if len(self.refs) > 1:                                  # why they are two
             first, second = (vars(r) for r in self.refs[:2])
             self.rig.s.note("the first two differ in " + " ".join(f"{k}:{first[k]}/{second[k]}" for k in first if k not in ("events", "parser") and first[k] != second[k]))
-        if not self.rig.chip.hardware:
+        if not self.rig.blind:
             words = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS, can.GROUPS, can.REQUEST)]
             self.rig.s.note(f"the chip has TEC, REC, errors, groups, request {words}")
         if self.ref.parser:
@@ -472,6 +475,7 @@ class Rig:
         self.two = c["pins"] == "two"
         routes = {"ui3": 0, "uio5": 1, "uio6": 2} if self.two else {"uio0": 0}
         self.chip = Chip(dut, routes, ppm=c["chip_ppm"])
+        self.blind = self.chip.hardware or BLIND            # nobody looks into the chip, and the session has only the wires and the host
         self.board = Board()
         self.port = can.add(self.board, threads=(c["thread"],), rate=c["rate"], pins=("ui3", "uio5") if self.two else ("uio0",))
         self.board.interrupts(events=3 << 2 * c["thread"])
@@ -774,8 +778,31 @@ class Rig:
         async with self.one:
             return await self.take_one()
 
+    before = after = None
+
+    async def spoiled(self):
+        """`receive` with one of RING_PLANTS."""
+        if self.after:
+            got, self.after = self.after, None
+            return got
+        before, self.before = self.before, await self.host("receive")
+        got = self.before
+        if got is None or len(self.monitor.refs) < 2:
+            return got
+        if PLANT == "frame_lost":
+            return await self.host("receive") or got
+        if PLANT == "frame_twice" and before is None:
+            return got
+        self.after = got                                # one frame more than the chip gave, and then the right one
+        return before if PLANT == "frame_twice" else got._replace(identifier=got.identifier ^ 1)
+
+    def was_full(self, received, taken):
+        """Was there no room in the ring for that frame? All that the host has taken since were waiting then. It works on the hardware too,
+        where nobody can look at the ring."""
+        return sum(t > received.when[0] for t in taken) >= WAITING
+
     async def take_one(self):
-        got = await self.host("receive")
+        got = await self.host("receive") if PLANT not in RING_PLANTS else await self.spoiled()
         if got is None:
             self.monitor.empty()
             return False
@@ -786,15 +813,15 @@ class Rig:
             message, waiting = self.expected.pop(0)
             if message == got:
                 return True
-            if waiting < 13:
+            if waiting < WAITING:
                 self.monitor.fail(f"lost {message}, {waiting} waited. The next one is {got}")
             self.lost += 1
-        # While there are several references nothing is told yet. Those stay where it is the next frame that was received. If the ring was
-        # full meanwhile, the chip has lost some of them.
+        # While there are several references nothing is told yet. Those stay where it is the next frame that was received. Only frames that
+        # came when the ring was full can be missing before it.
         def next_ones(ref):
             new = [i for i, e in enumerate(ref.events) if e.kind == "received" and "taken" not in e.info]
             right = next((n for n, i in enumerate(new) if ref.events[i].info["message"].plain() == got), len(new))
-            return new[:right + 1] if right < (len(new) if self.monitor.full else 1) and new else []
+            return new[:right + 1] if right < len(new) and all(self.was_full(ref.events[i], self.taken[:-1]) for i in new[:right]) else []
         good = [(ref, new) for ref in self.monitor.refs if (new := next_ones(ref))]
         if len(self.monitor.refs) > 1 and good:
             for ref, new in good:
@@ -856,7 +883,7 @@ class Rig:
             self.monitor.fail(f"the driver says {status}, and it is {mine}")
         while await self.take():
             pass
-        if any(waiting < 13 for _, waiting in self.expected):
+        if any(waiting < WAITING for _, waiting in self.expected):
             self.monitor.fail(f"lost: {self.expected}")
         self.lost += len(self.expected)
         self.expected.clear()
@@ -876,6 +903,8 @@ LONG = {"id": 11, "id ext": 18, "rtr/srr": 2, "rtr ext": 2, "control": 6, "data"
 def plant():
     """One of PLANTS, which the sessions must find. The driver takes its program and its eFPGA from a copy."""
     if can.HERE == ROOT / "examples/can":
+        if PLANT in RING_PLANTS:
+            return
         name, old, new = PLANTS[PLANT]
         folder = Path(tempfile.mkdtemp())
         for file in ("can.s", "can.v"):
