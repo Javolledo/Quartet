@@ -88,11 +88,11 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0",), h
     # 21 clocks after the next sample point. In a longer bit it looks later, because an edge can move that point by `rest`. The deadline
     # after 8 more bits has to come behind a look at the last one, which is up to 16 clocks old: at 1 Mbit/s 8 to 16 clocks are right there.
     # BIT: in a passive flag the program looks every 20 clocks, and each look sets the deadline again. Measured at 1 Mbit/s with
-    # `break_after_a_passive_flag`, for nodes up to 6250 ppm away: bit - 3 to bit are right in every phase. With bit - 4 the deadline can
-    # come before the next sample point, and with bit + 1 the flag after the next error can begin one bit late.
+    # `break_after_a_passive_flag` and the grid of verif/random/grid, for nodes up to 6250 ppm away: bit + 1 to bit + 4 are right in every
+    # phase. With less the deadline can come before the next sample point, and with more the flag after the next error one bit late.
     # 12 - bit: for a receiver that deadline is due at once, and the next ones are 8 bits apart.
     constants = [OFF, _listen(13), SEND, TRAILER, _listen(5), _listen(8), _listen(9), _listen(15), _listen(16), ZEROS,
-                 bit - 2 + min(rest + 2, (bit - 60) // 2), 8 * bit, 12 - bit & 0xFFFF, 10 * bit + bit // 2 - 12, 11 * bit,
+                 bit + 2 + min(rest + 2, (bit - 60) // 2), 8 * bit, 12 - bit & 0xFFFF, 10 * bit + bit // 2 - 12, 11 * bit,
                  page + P_LIST, lists, lists + len(good + damaged), ONES, 7 * bit + 12, bit - 12 + min(rest + 2, bit - 60), ZEROS | 0x20]
     data = dict.fromkeys(range(256), 0)         # the whole page, because the host reads slots that were not filled up
     data.update({GROUPS: JOIN, HEAD: ring[0], TAIL: ring[-1]})

@@ -1,6 +1,6 @@
 // CAN 2.0 bit layer: bit timing with resynchronisation, stuffing in both directions, arbitration, and the first bit of an error flag,
 // which has to follow the error so closely that no program can do it.
-// Pin 0 = bus. Line 0 = bus, 1 recessive. Line 3 = five equal bits, so a stuff bit comes next.
+// Pin 0 = bus. Line 0 = bus, 1 recessive. Line 3 = five equal bits, so a stuff bit comes next, or after a flag the last bit: see `show`.
 //
 // A bit is one whole period of the receive timer, which ends in the sample point, and then MID + 1 clocks more.
 // So the shifter and the CRC move on in the sample point, and the next bit is ready if an early edge starts it.
@@ -46,8 +46,12 @@ module fabric (
          bus <= take == 0 ? bus : take == 1 ? 1'b0 : take == 2 ? 1'b1 : next;
       end
 
-   assign line = {five, 2'b00, bus};
-   assign rx_bit = now, rx_valid = rx_end & ~five, tx_stall = five;
+   // One LUT for two things that are never needed together: the next bit is a stuff bit, and, while nothing is sent and the unit searches for a
+   // start bit, the last bit was recessive. The program waits for that one after a flag.
+   wire show = five | (last & rx_hunt & ~tx_act);
+   assign line = {show, 2'b00, bus};
+   // In the search for a start bit nothing is stuffed. The search begins within a bit, and `five` can still be there in its sample point.
+   assign rx_bit = now, rx_valid = rx_end & (~five | rx_hunt), tx_stall = show;
    assign crc_bit = now, crc_valid = rx_valid;
    assign ev = {error, lost};
 endmodule

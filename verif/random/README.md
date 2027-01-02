@@ -26,6 +26,8 @@ QUARTET_PLANT=ring QUARTET_RANDOM=100:40 .venv/bin/python -B verif/bench/run.py 
   not in the repository, and `report.py` adds them up. It ends with 1 if a bin is empty and has no reason.
 - **`QUARTET_PLANT=name`** runs the sessions with an error planted in the program, in the eFPGA or in the device model.
   The run is then good only if a session fails.
+- **The grid** in `grid/can` does not leave it to the seed. It makes each bit of a CAN frame wrong, one after the other, with each event of a
+  list after it, and the judge is the reference of the sessions. About 24,000 cases for each rate.
 - **Open faults.** A fault that the sessions found has its smallest case in `<protocol>/faults/protocol.py`, a test
   that fails while the fault is there. Until it is corrected its name is in `OPEN_FAULTS` of the protocol, and the
   sessions stay away from it, so that they can look for the next one. `QUARTET_CLOSED=name` takes a name out for one

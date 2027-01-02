@@ -166,7 +166,7 @@ gap:    st    r3, LU.TXC            ; the tags while nothing is sent
         tsti  r3, PASSIVE
         bnz   later
         sync  r1                    ; after `join` that is not a time, but a short one
-        ld    r0, [REQUEST]
+again:  ld    r0, [REQUEST]
         waite LU.EV0, to
         bnz   others
 ; From the deadline to the shifter within the bit, so a frame that waits starts right after the intermission
@@ -283,8 +283,7 @@ later:  add   r1, r4
 calm:   waite LU.EV0, to
         bnz   others
         jal   r1, settle
-        ld    r0, [REQUEST]
-        jmp   look
+        jmp   again
 
 ; Next pair of a list: size and tags, data
 pump:   ld    isr, [r2]
@@ -370,9 +369,12 @@ known:  tsti  r2, PASSIVE           ; of this flag. An overload flag has it neve
 ; A passive flag ends after 6 equal bits. RXS has the last bits of the bus. Somebody else can be sending meanwhile, so each look sets the
 ; deadline again: the first one behind the next sample point counts, and the clock of who sends does not move it away
 silent: ld    r0, [BIT]
-        jmp   last6
+        ld    isr, LU.RXS           ; the first look is not in the loop: there is no time for a jump
+        addi  isr, 1
+        andi  isr, 0x3E
+        bz    six
 same:   sync  r0
-last6:  ld    isr, LU.RXS
+        ld    isr, LU.RXS
         addi  isr, 1                ; 6 zeros become 1, and 6 ones become 0
         andi  isr, 0x3E
         bnz   same
@@ -382,10 +384,8 @@ six:    ld    r2, [P_DELIMITER]
         call  eight                 ; that is the next line, and `up` returns there
 ; The next deadline is after the 8th bit that follows the flag, and then after every 8th one. For that receiver it is also due at once
 eight:  waitt r1
-wait:   ld    isr, LU.RXS
-        tsti  isr, 1
+        waitp LU.LINE3, 1, to       ; the last bit of the bus
         bnz   ending                ; from the sample point to the shifter within the bit
-        bndue wait
         ld    r1, [BITS8]
 
 ; Adds r4 to the counter, and goes back to who called `count` or to `eight`

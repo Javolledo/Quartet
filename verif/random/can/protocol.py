@@ -40,15 +40,16 @@ FIVE_ONES = "        st    r0, LU.TXD            ; five ones. With the CRC in th
 SETTLED = "flagged: jal  r1, settle            ; the frame before an overload flag. And a node that is in bus-off now sends nothing more\n"
 PROGRAM = (ROOT / "examples/can/can.s").read_text()
 LATE_FLAG = PROGRAM[PROGRAM.index(FIVE_ONES):PROGRAM.index(SETTLED)] + SETTLED
+LOOKS = PROGRAM[PROGRAM.index("        andi  isr, 0x3E\n        bz    six"):PROGRAM.index("        bnz   same\n")]
 
 # Errors planted in the program or in the eFPGA: what is there, what is put in its place
 PLANTS = {"short_suspend": ("can.s", "        ld    r4, [BITS8]\n", "        ld    r4, [BIT]\n"),
           "no_late_edge": ("can.v", "wire near  = tx_half | rx_hunt | rx_end;", "wire near  = rx_hunt | rx_end;"),
-          "first_bit": ("can.s", "        bndue wait\n        ld    r1, [BITS8]\n", "        jmp   wait\n        ld    r1, [BITS8]\n"),
+          "first_bit": ("can.s", "waitp LU.LINE3, 1, to ", "waitp LU.LINE3, 1     "),
           # CAN-6 and CAN-13 at every rate: the last 5 bits of a flag come late
           "late_flag": ("can.s", LATE_FLAG, LATE_FLAG.replace(FIVE_ONES, "", 1).replace(SETTLED, SETTLED + FIVE_ONES)),
           # CAN-3 at every rate: seven equal bits end a passive flag, so its delimiter is one bit late
-          "late_delimiter": ("can.s", "        andi  isr, 0x3E\n        bnz   same\n", "        andi  isr, 0x7E\n        bnz   same\n")}
+          "late_delimiter": ("can.s", LOOKS, LOOKS.replace("0x3E", "0x7E"))}
 
 
 def ns():
