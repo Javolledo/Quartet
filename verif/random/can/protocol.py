@@ -186,7 +186,7 @@ class Monitor:
             else:
                 self.step(sorted(seen, key=lambda value: value != rx), tx)
             last, due, ref = rx, after, self.ref
-            if all(r.state == "idle" for r in self.refs) and rig.rx.read() and rig.tx():
+            if all(r.state == "idle" for r in self.refs) and rig.rx.read() and rig.tx() and (len(self.refs) == 1 or ref.quiet > 20):
                 due = None
             # The next bit is known now. What somebody does to it starts at the beginning of that bit
             if rig.saboteur:
@@ -265,26 +265,53 @@ class Monitor:
             if self.ref.at == 10:
                 self.rig.chip.transport.limit = 4
             elif self.ref.at == 20:
-                self.counted(*(self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS)))
+                self.counted(*self.has())
+                self.ring()
             elif self.ref.at > 20:
                 self.rig.chip.transport.limit = 512
+        if len(self.refs) > 1 and self.ref.state == "idle" and not self.rig.chip.hardware:
+            self.rig.chip.transport.limit = 4
+            if self.ref.quiet > 12:
+                self.ring()
         # After a flag the counters are ready before its delimiter ends. That tells the references apart when one flag follows the other.
         if len(self.refs) > 1 and not self.rig.chip.hardware and self.ref.state in ("flag", "passive_flag", "after", "delimiter"):
             self.rig.chip.transport.limit = 4
             if self.ref.state == "delimiter" and self.ref.count == 6:
-                now = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS)]
+                now = self.has()
                 self.refs = [r for r in self.refs if r.state != "delimiter" or r.counters() == now] or self.refs
                 if all(r.state == "delimiter" for r in self.refs):
                     self.counted(*now)
-        # A passive flag can go on through the frames of others. What the chip counts meanwhile tells that it is somewhere else.
-        if any(len(r.flag_bits) % 16 == 15 for r in self.refs if r.state == "passive_flag") and not self.rig.chip.hardware:
+        # A passive flag can go on through the frames of others. What the chip counts meanwhile tells where it really is.
+        flags = "passive_flag", "after", "delimiter"
+        if any(r.state in flags and r.age > 6 for r in self.refs) and (len(self.refs) > 1 or self.bits % 8 == 0) and not self.rig.chip.hardware:
+            if self.rig.chip.transport.limit == 4:
+                now = self.has()
+                good = [r for r in self.refs if r.state not in flags or r.age <= 6 or r.counters() == now]
+                if not good:
+                    self.counted(*now)
+                self.refs = good
             self.rig.chip.transport.limit = 4
-            now = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS)]
-            good = [r for r in self.refs if r.state != "passive_flag" or len(r.flag_bits) % 16 != 15 or r.counters() == now]
-            if not good:
-                self.counted(*now)
-            self.refs = good
         self.tell()
+
+    def has(self):
+        """TEC, REC and errors of the chip. Over 127 REC says nothing, and the program may take it to 128 later."""
+        tec, rec, errors = (self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS))
+        return [tec, min(rec, 128), errors]
+
+    base, full = None, False
+
+    def ring(self):
+        """Was a frame received? The references that say so are told apart by the place of the next one in the ring of the chip. When the ring
+        was full that says nothing."""
+        head, tail = self.rig.peek(can.HEAD), self.rig.peek(can.TAIL)
+        full = (tail - head) // can.SLOT_WORDS % can.SLOTS < 2
+        if self.base and len(self.refs) > 1 and not full:
+            moved = (head - self.base[0]) // can.SLOT_WORDS
+            self.refs = [r for r in self.refs if r.state == "unsure" or (r.received - self.base[1] - moved) % can.SLOTS == 0] or self.refs
+        if full:
+            self.base, self.full = None, True
+        elif len(self.refs) == 1:
+            self.base, self.full = (head, self.ref.received), False
 
     def counted(self, *chip):
         """These are TEC, REC and the errors of the chip."""
@@ -316,6 +343,8 @@ class Monitor:
         if not self.rig.chip.hardware:
             words = [self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS, can.GROUPS)]
             self.rig.s.note(f"the chip has TEC, REC, errors, groups {words}")
+        if self.ref.parser:
+            self.rig.s.note("the last frame without its stuff bits: " + "".join(map(str, self.ref.parser.raw)))
         tail = " ".join(f"{p[0][:5]}{p[1]}:{rx}{tx}" for p, rx, tx in self.trace[-24:])
         self.rig.s.note(f"place:seen,driven  {tail}")
         raise AssertionError(f"at {ns():.0f} ns, bit {self.bits}: {text}")
@@ -331,7 +360,7 @@ class Saboteur:
         # quarter of a bit beside its place, which the chip ignores.
         c = rig.c
         clock = max(abs(ppm) for ppm in c["node_ppm"][:c["nodes"]]) + abs(c["chip_ppm"])
-        self.longest = max(8, round((.22 - c["jitter"] - c["delay"]) * 1e6 / clock) - 17) if clock else 40
+        self.longest = max(8, round((room(c) - c["jitter"] - c["delay"]) * 1e6 / clock) - 17) if clock else 40
 
     def order(self, place, skip, how, size, role=None):
         """After `skip` bits in that place of a frame or flag, `size` bits are disturbed."""
@@ -486,6 +515,8 @@ class Rig:
     def event(self, e):
         i, kind, (at, clocks), cover = e.info, e.kind, e.when, self.cover
         told = {k: v for k, v in i.items() if k not in ("message", "stuff")}
+        if "message" in i:
+            told["frame"] = f"{i['message'].identifier:x} {i['message'].data.hex()}"
         self.s.note(f"{at:.0f} {kind} {self.ref.tec} {self.ref.rec} " + " ".join(f"{k}={v}" for k, v in told.items()))
         shape = lambda m: "extended" if m.extended else "standard"
         count = lambda n: "0" if not n else "1 to 127" if n < 128 else "over 127"
@@ -669,16 +700,19 @@ class Rig:
             if waiting < 13:
                 self.monitor.fail(f"lost {message}, {waiting} waited. The next one is {got}")
             self.lost += 1
-        # While there are several references nothing is told yet. Those stay where it is the next frame that was received
-        def next_one(ref):
-            return next((e for e in ref.events if e.kind == "received" and "taken" not in e.info), None)
-        good = [ref for ref in self.monitor.refs if (e := next_one(ref)) and e.info["message"].plain() == got]
+        # While there are several references nothing is told yet. Those stay where it is the next frame that was received. If the ring was
+        # full meanwhile, the chip has lost some of them.
+        def next_ones(ref):
+            new = [i for i, e in enumerate(ref.events) if e.kind == "received" and "taken" not in e.info]
+            right = next((n for n, i in enumerate(new) if ref.events[i].info["message"].plain() == got), len(new))
+            return new[:right + 1] if right < (len(new) if self.monitor.full else 1) and new else []
+        good = [(ref, new) for ref in self.monitor.refs if (new := next_ones(ref))]
         if len(self.monitor.refs) > 1 and good:
-            for ref in good:
-                i = ref.events.index(next_one(ref))
-                e = ref.events[i]
-                ref.events[i] = type(e)(e.kind, {**e.info, "taken": True}, e.when)     # the references share their events
-            self.monitor.refs = good
+            for ref, new in good:
+                for i in new:
+                    e = ref.events[i]
+                    ref.events[i] = type(e)(e.kind, {**e.info, "taken": True}, e.when)     # the references share their events
+            self.monitor.refs = [ref for ref, _ in good]
             return True
         self.monitor.fail(f"the driver gives a frame that was not received: {got}")
 
@@ -777,11 +811,17 @@ def settings(s):
                 lonely=rng.random() < .1, frames=rng.randrange(4, 13), rounds=rng.randrange(1, 4))
 
 
+def room(c):
+    """The largest jump of the chip, a quarter of a bit, less the 5 clocks at most that an edge needs to get into it, in bits. An edge that
+    comes later than that after a lost arbitration is ignored, and from then on the chip samples at a wrong place."""
+    return min(.22, .25 - 5 * c["rate"] / 60e6)
+
+
 def within(c):
-    """The delay, the jitter and what a slow clock loses in 11 bits without an edge stay below the largest jump of the chip, a quarter of a
-    bit. Above it the chip may fail: the limits are measured in verif/random/limits/can."""
-    slow = max(abs(ppm) for ppm in c["node_ppm"][:c["nodes"]])
-    return dict(c, delay=max(0, min(c["delay"], .22 - c["jitter"] - 11e-6 * slow)))
+    """The delay, the jitter and what a slow clock loses in 11 bits without an edge stay below that. See verif/random/limits/can."""
+    slow = max(abs(ppm) for ppm in c["node_ppm"][:c["nodes"]]) + abs(c["chip_ppm"])
+    jitter = min(c["jitter"], room(c) - 11e-6 * slow)
+    return dict(c, jitter=jitter, delay=max(0, min(c["delay"], room(c) - jitter - 11e-6 * slow)))
 
 
 async def session(dut, s):

@@ -35,7 +35,7 @@ async def delay(dut, rate, ppm):
                 for _ in range(2 + 2 * (i % 2)):
                     try:
                         await node.attempt(theirs if i % 2 else None, timeout_ns=40 * bit)
-                    except (TimeoutError, sessions.FalseStart):
+                    except TimeoutError:
                         pass
                 await rig.chip.host(lambda link: sessions.can.Can(link, rig.port).cancel())
                 await sessions.delay(200 * bit)

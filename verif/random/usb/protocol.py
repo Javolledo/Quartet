@@ -289,7 +289,9 @@ class Rig:
         elif damage == "one bit more before the end":
             how["more"] = rng.choice((.2, .5, .8, .95))
         width = rng.choice((670, 670, 800, 1250, 1333, 1500, rng.uniform(670, 1500))) if c["ends"] else 1333
-        gap = rng.choice((0, 50, 100, 209, rng.uniform(1, 209))) if c["edges"] else 0
+        gap = min(rng.choice((0, 50, 100, 209, rng.uniform(1, 209))), widest(c)) if c["edges"] else 0
+        if "more" in how:
+            how["more"] = min(how["more"], .95 - gap / 2 / BIT)     # the end begins with an edge too
         if pause is None:
             pause = rng.choice((2, 2, 3, rng.uniform(2, 7), 7.4, rng.uniform(8, 17), 18, 40, rng.uniform(18, 200)))
         await wire.until(wire.end + pause * BIT)
@@ -652,6 +654,15 @@ async def alone(rig):
             await rig.say(ACK, pause=rng.choice((rig.near(), rig.near(), rng.uniform(8, 15), rng.uniform(16, 30))))
         elif pid in (SETUP, OUT) and rng.random() < .3:
             await rig.foreign("in place of the data")
+
+
+def widest(c):
+    """How long both lines can be low in an edge, in ns. Table 7-10 has 210 ns. The chip takes its bits from D- alone, so this moves its edges, and
+    beside the largest jitter and a clock at its limit there is less room for it. Measured in verif/random/limits/usb."""
+    clock = c["chip_ppm"] + (c["hz"] / round(c["hz"] / 1.5e6) / 1.5e6 - 1) * 1e6 - c["host_ppm"]
+    if abs(clock) < 5000:
+        return 209
+    return {"none": 209, "half": 180, "full": 150}[c["jitter"]]
 
 
 def settings(s):

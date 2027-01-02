@@ -194,7 +194,9 @@ class Reference:
         self.quiet = 99                     # bits since the last frame, without the intermission
         self.flag_bits = []
 
-        self.errors = 0
+        self.errors = self.received = 0
+        self.doubt = False
+        self.before, self.age = None, 0     # the counters, and for how many bits they have been the same
         self.allowed, self.fast = allowed, fast     # names of OPEN, and the rate if it is 800 kbit/s or more
         self.script, self.asked, self.tolerated = (), [], ()
         self.lost_at, self.alone, self.late_blame, self.longer, self.grace, self.again, self.tardy, self.forgotten, self.was_free = None, False, False, 0, 0, False, False, False, 0
@@ -233,11 +235,13 @@ class Reference:
 
     def same(self, other):
         """Will both say the same from here on?"""
-        skip = ("events", "script", "asked", "tolerated", "parser", "quiet")
+        skip = ("events", "script", "asked", "tolerated", "parser", "quiet", "before", "age")
         if self.state not in ("delimiter", "intermission"):
             skip += ("tardy",)
+        if self.state != "unsure":
+            skip += ("doubt", "was_free")
         if self.state not in ("flag", "passive_flag", "after"):         # what only the flags need
-            skip += ("kind", "exempt", "was", "first", "extra", "flag_bits", "late_blame", "lost_at")
+            skip += ("kind", "exempt", "was", "first", "extra", "flag_bits", "late_blame", "lost_at", "again", "forgotten", "longer")
         a, b = ({k: v for k, v in vars(r).items() if k not in skip} for r in (self, other))
         a["rec"], b["rec"] = min(self.rec, 128), min(other.rec, 128)    # over 127 the next good frame makes it 127, whatever it is: rule 8
         return a == b and (self.state != "frame" or vars(self.parser) == vars(other.parser))
@@ -265,6 +269,7 @@ class Reference:
         if self.out is not None and tx != self.out:
             wrong = f"drove {tx} and not {self.out} in {self.place()} {self.count}, {self.role}, {self.mode}"
         getattr(self, "_" + self.state)(rx, tx)
+        self.before, self.age = self.counters(), self.age + 1 if self.counters() == self.before else 0
         return wrong
 
     # ---- between frames
@@ -276,6 +281,7 @@ class Reference:
         if not self.maybe("CAN-9" if self.mode == "active" else "CAN-3"):
             return False
         self.state, self.count, self.was_free, self.out, self.tardy = "unsure", 0, 0, None if self.tardy else 0, False
+        self.doubt = True
         return True
 
     def _idle(self, rx, tx):
@@ -379,6 +385,7 @@ class Reference:
             self.tec = max(0, self.tec - 1)
             self.pending = None
         else:
+            self.received += 1
             self.tell("received", message=self.parser.message, counter=self.rec)
             self.rec = 127 if self.rec > 127 else max(0, self.rec - 1)
         self.state, self.count, self.out = "intermission", 0, 1
@@ -405,11 +412,12 @@ class Reference:
         self.tardy = False
         if self.was == "active":
             self.state, self.out = "flag", 0
-            if self.sender and kind == "bit" and level and self.maybe("CAN-6"):
-                self.state, self.out, self.was_free = "unsure", None, 0
         else:
             self.state, self.out = "passive_flag", 1
             self.forgotten = self.sender and kind == "bit" and level and arbitration and self.maybe("CAN-8")
+        if self.sender and kind == "bit" and level and not self.forgotten and self.maybe("CAN-6"):
+            self.state, self.out, self.was_free = "unsure", None, 0
+            self.doubt = True                               # error passive one more bit of the frame goes out
         if not self.sender:
             self.blame(1)
         elif self.forgotten:
@@ -458,14 +466,17 @@ class Reference:
                 self.longer = 0
 
     def _unsure(self, rx, tx):
-        """CAN-6. Nobody knows what the chip makes of its own flag: it can have a hole, be longer, or come twice. From 11 free bits on all is
-        clear again. Until then the one who calls gives us the counters of the chip."""
+        """CAN-6 and CAN-9. Nobody knows what the chip makes of its own flag: it can have a hole, be longer, or come twice. From 11 free bits
+        on all is clear again, or 18 when it is error passive: the 6 of a flag that nobody sees come first. Until then the one who calls gives
+        us the counters of the chip."""
         self.count, self.out = self.count + 1 if rx else 0, None
-        if self.was_free >= 10 and not rx:
+        free, self.was_free = self.was_free, self.count
+        if free >= 10 and not rx and not (self.mode == "passive" and free < 18 and tx and self.doubt and self.maybe("CAN-6")):
             self.was_free = 0
             return self.begin(rx, not tx)
-        self.was_free = self.count
-        if self.count == 11:
+        if free >= 10 and not rx:
+            self.doubt = False                              # only once, or this one would go on for ever
+        if self.count == (18 if self.mode == "passive" else 11):
             self.state, self.count, self.out, self.quiet, self.was_free = "intermission", 2, None, 0, 0
             self._intermission(rx, tx)
 
@@ -488,10 +499,11 @@ class Reference:
         ended = len(b) >= 6 and len(set(b[-6:])) == 1
         if len(b) == 6 and not ended and len(set(b[2:])) == 1:
             ended = self.maybe("passive flag")      # how many of the first two bits it misses depends on the rate
-        if self.again and not ended and len(b) >= 4 and len(set(b[-4:])) == 1:
+        need = 4 if self.again else 5                   # five also after other errors, at the highest rates
+        if (self.again or self.fast) and not ended and len(b) >= need and len(set(b[-need:])) == 1:
             ended = self.maybe("CAN-7")
         if ended:
-            self.tell("passive flag", others="silent" if all(b) else "dominant" if not any(b) else "mixed", size=min(len(b), 13), role=self.role)
+            self.tell("passive flag", others="silent" if all(b) else "dominant" if not any(b) else "mixed", size=max(6, min(len(b), 13)), role=self.role)
             self.state, self.count, self.out = "after", 0, 1
             self.alone, self.late_blame = self.late_blame, False
 
