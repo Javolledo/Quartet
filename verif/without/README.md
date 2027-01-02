@@ -19,7 +19,7 @@ Each cell: rate, **clocks of the chip for a bit that pass / that fail** (SPI: ns
 | UART, send | 7.5 Mbaud, 8 / 7, 53 | **60 Mbaud**, 1, 355 | not written | 8.6 Mbaud, 7 / 6, 41 |
 | SPI target, any clock up to | 2.58 MHz, 388 / 387, 473 | not written | the example | **5.1 MHz**, 197 / 196, 219 |
 | SPI target, known clock | 3.73 MHz, 268 / 267, 392 | | | |
-| I2S, receive, any clock up to | 4 MHz, 14.9 / 14.8, 175 | **20 MHz**, 2.95 / 2.92, 52 | **20 MHz**, 2.95 / 2.92, 53 | 6.3 MHz, 9.5 / 9.4, 129 |
+| I2S, receive, any clock up to | 4 MHz, 14.9 / 14.8, 175 | **20 MHz**, 2.95 / 2.92, 52 | **20 MHz**, 2.95 / 2.92, 53 | 6.5 MHz, 9.2 / 9.15, 132 |
 | I2S, receive, known clock | 7.6 MHz, 7.87 / 7.8, 125 | | | |
 | CAN, 1 Mbit/s | chip from 56 MHz, 56 / 52, 432 | 52 MHz, 52 / 48, 366 | the example | 60 MHz, 60 / 56, 256 |
 | 10BASE-T, receive | 3.33 Mbit/s, 18.01 / 18, 126. No CRC | 10 Mbit/s, 6 / 5.9, 428. No CRC | the example | 10 Mbit/s, 6, 191. **CRC** |

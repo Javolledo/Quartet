@@ -3,6 +3,10 @@
 ; WS phase on received words so any runt slot (1..70 SCK) realigns on the next whole frame,
 ; drops whole stereo frames on RX overflow, sends whole silence frames on TX underrun, and
 ; resets the line unit and ring alignment on startup (including RUN 0 -> 1 mid-frame).
+;
+; The time that is short: after LU.TXE the next word has to be in LU.TXD before the word that goes out now ends,
+; 156 clocks at 6.144 MHz. In the worst turn TXE comes just after `send` has looked, and a received word goes first.
+; So what can wait comes after `st LU.TXD`: the count, and the TXC of the next word.
 .pin WS, ui4
 
 .equ TX_HEAD, 0         ; host: 16-bit words put in TX ring (whole stereo frames)
@@ -28,7 +32,8 @@
         ldi   r0, 0
         st    r0, LU.CTRL       ; reset eFPGA and shifters (cleanly recovers from RUN 0 -> 1)
         st    r0, [RX_DROP]
-        ld    r1, LU.RXD        ; clear any stale RXF
+        ld    r1, LU.RXD        ; the word of before, if nobody read it
+        teste LU.TXE | LU.RXF   ; and the flags of before
         ld    r1, [CTRL_ON]
         st    r1, LU.CTRL
         ldi   r3, RX_SIZE
@@ -44,8 +49,9 @@ tx_aligned:
         ld    r6, [RX_TAIL]
         add   r6, r3
         ld    r7, [TXC_L]
+        st    r7, LU.TXC        ; the first word is a left one
         ldih  r0, 0xF0          ; r0 = 0xF000 (threshold for rlen < 15 in LU.STAT)
-        jmp   send
+        jmp   fill              ; the buffer is empty, and no TXE says it
 
 ; Refresh RX_TAIL only when both TX and RX have nothing to do; then check TX first.
 idle:   ld    r1, [RX_DROP]
@@ -54,10 +60,9 @@ idle:   ld    r1, [RX_DROP]
         ld    r6, [RX_TAIL]
         add   r6, r3
 
-send:   ld    r1, LU.STAT
-        tsti  r1, 2             ; transmit buffer full
-        bnz   rx
-        tsti  r0, 3
+send:   teste LU.TXE            ; the transmit buffer became free
+        bz    rx
+fill:   tsti  r0, 3
         bnz   silence
         ld    r1, [TX_HEAD]
         cmp   r1, r4
@@ -67,18 +72,15 @@ send:   ld    r1, LU.STAT
         addi  r1, TX_RING
         own   r1, r1
         ld    r2, [r1]
-        tsti  r4, WS_BIT
-        bnz   emit_r
+        st    r2, LU.TXD        ; with the TXC that was written after the word before
+        addi  r4, 1
+        st    r4, [TX_TAIL]
+        tsti  r4, WS_BIT        ; the channel of the next word
+        bnz   next_r
         st    r7, LU.TXC
-        st    r2, LU.TXD
-        addi  r4, 1
-        st    r4, [TX_TAIL]
         jmp   rx
-emit_r: ld    r1, [TXC_R]
+next_r: ld    r1, [TXC_R]
         st    r1, LU.TXC
-        st    r2, LU.TXD
-        addi  r4, 1
-        st    r4, [TX_TAIL]
 
 rx:     teste LU.RXF
         bz    idle
@@ -126,42 +128,49 @@ resync_w0:
         ld    r5, [RX_HEAD]
         jmp   keep
 
-under:  addi  r0, FRAME_WORDS - 1
-        ldi   r2, 0
-        st    r7, LU.TXC        ; word 0 of underrun frame is always left
-        st    r2, LU.TXD
+; The ring is empty: a whole frame of silence. r0 counts its words, the first one here.
+under:  addi  r0, FRAME_WORDS
         ld    r1, [TX_UNDER]
         addi  r1, 1
         st    r1, [TX_UNDER]
-        jmp   rx
-
 silence:
         ldi   r2, 0
+        st    r2, LU.TXD
         mov   r1, r0
-        andi  r1, 3
-        cmpi  r1, 3             ; 3 is left word 1 (32-bit); 2,1 are right
-        bz    sil_l
-        ld    r1, [TXC_R]
-        st    r1, LU.TXC
-        jmp   sil_d
-sil_l:  st    r7, LU.TXC
-sil_d:  st    r2, LU.TXD
         addi  r0, -1
+        tsti  r1, 2             ; 4, 3, 2, 1 words were left: after those of 3 and 2 comes one of the right
+        bnz   next_r
+        st    r7, LU.TXC
         jmp   rx
 
-; Short word from rx_cut (e.g. 24-bit or 31-bit slot): left-align bits, zero-pad LSBs.
+; A word with fewer than 16 bits (slots of 24 or 31 SCK): its bits go to the top, with zeros below.
+; A jump into a row of shifts: a loop takes 4 instructions for each bit.
 short_word:
         swap  r2, r2
-        andi  r2, 0xF0
-        cmpi  r2, 0x70          ; 8-bit short word (24-SCK slot): shift left by 8 in one swap
-        bnz   short_loop
-        swap  r1, r1
-        jmp   rx_odd
-short_loop:
+        ror4  r2, r2
+        andi  r2, 15            ; bits of the word, minus one
+        addi  r2, ((shifts + 128) & 255) - 128
+        own   r2, r2
+        jr    r2
+shifts:
         shl   r1, r1
-        addi  r2, 16
-        cmpi  r2, 0xF0
-        bnz   short_loop
+        shl   r1, r1
+        shl   r1, r1
+        shl   r1, r1
+        shl   r1, r1
+        shl   r1, r1
+        shl   r1, r1
+        jmp   by_eight          ; 8 bits: the slot of 24 SCK
+        shl   r1, r1
+        shl   r1, r1
+        shl   r1, r1
+        shl   r1, r1
+        shl   r1, r1
+        shl   r1, r1
+        shl   r1, r1
+        jmp   rx_odd
+by_eight:
+        swap  r1, r1
         jmp   rx_odd
 
 ; Drop a whole stereo frame when RX ring is full (r6 is kept fresh by idle).
