@@ -116,6 +116,7 @@ send:   addi r0, 1
         andi r0, 0xFF
         tsti r0, 1
         bz high_byte
+low_byte:
         ld r1, [SNAP]
         swap r1, r1
         jmp picked
@@ -189,7 +190,7 @@ from_high:                          ; a fall of SDA would be a START
         bnz from_high
         tstp SCL, 1                 ; the two were read apart: SDA counts only if SCL is still high
         bz fell_high
-        call flush
+        jal r4, flush
         jmp started
 fell_high:
         tstp SCL, 0                 ; high again: a spike
@@ -206,7 +207,7 @@ from_low:                           ; a rise of SDA would be a STOP
         bnz from_low
         tstp SCL, 1
         bz fell_low
-        call flush
+        jal r4, flush
         jmp stopped
 fell_low:
         tstp SCL, 0
@@ -217,14 +218,15 @@ fell_low:
 
 ; A START or STOP ends the write. Return straight to the right path: after a START we have only 600 ns of
 ; hold and 1300 ns of SCL low to store the high byte and see SCL low twice.
-flush:  ld r1, [HELD]
+flush:
+        ld r1, [HELD]
         cmpi r1, 0
         bz held_done
-        ld r4, [r2]
-        andi r4, 0xFF
-        or r4, r3
-        st r4, [r2]
+        ld r5, [r2]
+        andi r5, 0xFF
+        or r5, r3
+        st r5, [r2]
         ldi r1, 0
         st r1, [HELD]
 held_done:
-        ret
+        jr r4
