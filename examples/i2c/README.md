@@ -3,6 +3,7 @@
 UM10204 Standard, Fast and Fast-mode Plus. No Hs-mode or Ultra Fast-mode.
 
 Controller and 24C02 driver. The controller sends 7- and 10-bit addresses. For a general call, write to 7-bit address 0.
+`transfer` makes one repeated START at most, between its write and its read.
 The target is a 256-register sensor. It answers only its own 7-bit address.
 
 SDA, SCL: `uio0 uio1`; target `uio2 uio3`; pulled up. See `add`; multi-controller: set `free_us`.

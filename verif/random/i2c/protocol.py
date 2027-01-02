@@ -52,14 +52,8 @@ PLANTS = {
 # the last byte of a read like the others
 OTHER_PLANTS = ("swap", "last")
 # Faults that the sessions found and that nobody has corrected yet, each with its smallest case in faults/protocol.py.
-# While a name is here the sessions stay away from it, so that they can look for the next one.
-#   "restart": another controller starts with us, and both make a repeated START in the same place. The chip does
-#           not look at the wires while it waits to make its own, so it puts a START or a bit into the address that
-#           the other one is already sending. The sessions let two controllers meet only where ours has no repeated START
-#   "slower": another controller starts with us and its clock is faster than ours. The chip looks at SCL only at the
-#           end of its own high time, and misses clocks of the other one. The sessions let two controllers start
-#           together only when ours is set to three quarters of the highest rate of the mode or more
-OPEN_FAULTS = sessions.open_faults("restart", "slower")
+# While a name is here the sessions stay away from it, so that they can look for the next one. Take it out to try again.
+OPEN_FAULTS = sessions.open_faults()
 
 LENGTH = {"0": 0, "1": 1, "2": 2, "3 to 16": (3, 16), "more": (17, 222)}
 KIND = ["write", "read", "write then read", "address only"]
@@ -808,8 +802,6 @@ async def session(dut, s):
                 return first, second, case, "we" if data[at] < other[at] else "they"
             if case == "our refusal of a byte":
                 write = s.choice((b"", bytes([register])))
-                if "restart" in OPEN_FAULTS:
-                    write = b""
                 count = s.between(1, 3)
                 return ((place["address"], write, count, False), (place["address"], write, count + s.between(1, 2), False),
                         case, "they")
@@ -822,8 +814,6 @@ async def session(dut, s):
         async def duel():
             """The other controller starts with us: the first bit in which the two differ decides."""
             args, theirs_args, case, winner = draw_duel()
-            if "slower" in OPEN_FAULTS and speed < 0.75 * TOP[mode]:
-                return
             rival.together, rival.late_ns = True, s.rng.uniform(0, 70)
             start = now()
             task = chip.spawn(rival.transfer(*as_rival(theirs_args)))
@@ -865,8 +855,6 @@ async def session(dut, s):
 
         async def beaten():
             """The other controller wins several times in a row: our transfer comes after them, or the host is told."""
-            if "slower" in OPEN_FAULTS and speed < 0.75 * TOP[mode]:
-                return
             through = s.chance(0.6) and place["retries"] > 0
             count = s.between(1, place["retries"]) if through else place["retries"] + 1
             args, kind = draw_safe(3, ("write", "write then read", "read"))

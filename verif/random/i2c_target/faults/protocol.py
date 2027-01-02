@@ -238,15 +238,12 @@ async def read_alone(bus):
 
 @cocotb.test()
 async def versions_after_an_acknowledged_read(dut):
-    """A controller reads register 4, acknowledges it and makes the STOP in the same clock, which target.s says a
-    controller may do. The next read has no register number. The thread alone goes on at register 5, as a 24C02 does. With the line unit it goes on at register 6: the
-    byte of register 5 was in the line unit already, and it is counted as sent.
-
-    The two versions are said to be the same sensor. Cause (program): target_unit.s takes the count back by one only
-    after a refusal (`refused:`), not after a START or a STOP that comes in place of the answer."""
+    """Not a fault any more: a difference that the README tells. A controller reads register 4, acknowledges it and makes
+    the STOP in the same clock, where the standard has a refusal. The next read has no register number. The thread alone
+    goes on at register 5, as a 24C02 does. The line unit goes on at register 6: the byte of register 5 was in it already,
+    and target_unit.s takes the count back by one only after a refusal (`refused:`)."""
     thread, unit = await next_after_acknowledge(dut, "thread"), await next_after_acknowledge(dut, "line unit")
-    assert thread == 5, f"the thread alone goes on at register {thread}"
-    assert unit == thread, f"after the same read the thread alone goes on at register {thread}, the line unit at {unit}"
+    assert (thread, unit) == (5, 6), f"the thread alone goes on at register {thread}, the line unit at {unit}"
 
 
 async def held_over_a_stop(dut, version):

@@ -60,16 +60,8 @@ PLANTS = {
 }
 OTHER_PLANTS = ("bit",)     # the controller of the session sends bit 6 wrong in the data bytes that end in 0b101
 # Faults that the sessions found and that nobody has corrected yet, each with its smallest case in faults/protocol.py.
-# While a name is here the sessions stay away from it, so that they can look for the next one.
-#   answer  thread: at the rate of the README a controller that changes SDA with the fall of SCL has its acknowledge
-#           taken for a refusal after an odd register that ends in 1
-#   waits   thread: a START while a high byte waits for its low byte, with the shortest START hold and low time of
-#           Fast mode: the address that follows is not acknowledged
-#   eighth  line unit: a START in the eighth clock of our address, with short times: the address that follows is
-#           not acknowledged
-#   held    both: a stop of the thread while a high byte waits. A later read that ends with a START or a STOP in
-#           place of the answer writes a register that nobody wrote
-OPEN_FAULTS = sessions.open_faults("answer", "waits", "eighth", "held")
+# While a name is here the sessions stay away from it, so that they can look for the next one. Take it out to try again.
+OPEN_FAULTS = sessions.open_faults()
 
 NEAR = ["at the limit", "short", "long"]
 BYTES = {"0": 0, "1": 1, "2": 2, "3 to 16": (3, 16), "more": (17, 300)}
@@ -483,8 +475,6 @@ async def session(dut, s):
             latest = min(low - rise_ns - bus.least(limits.su_dat) - spare, limits.vd_dat - rise_ns - 1)
             changes = s.choice(("with the clock", "in the middle", "at the last moment"))
             hold = {"with the clock": 0, "in the middle": s.rng.uniform(1, latest - 1), "at the last moment": latest}[changes]
-            if "answer" in OPEN_FAULTS and version == "thread" and rate == "highest of the README" and hold < 150:
-                hold, changes = 150, "in the middle"
             if place["spikes"] and hold < spare:
                 # The same at the other end: a low pulse on SDA that ends just before SCL falls, and then the
                 # controller pulls SDA down with the fall, is a START to anyone (seed 498 of the first runs)
@@ -496,9 +486,6 @@ async def session(dut, s):
                 t[name], which = near(s, limit, bus.least)
                 if bin:
                     bins[bin] = which
-            if "waits" in OPEN_FAULTS and version == "thread" and t["hd_sta"] + low < 2150:
-                t["hd_sta"] = 2150 - low
-                bins["START hold"] = "short" if t["hd_sta"] - bus.least(limits.hd_sta) <= 0.3 * limits.hd_sta else "long"
             return t, bins
 
         def certain(register, count):
@@ -585,8 +572,6 @@ async def session(dut, s):
                 # Before the first bit of a byte written is where the standard has a START or a STOP: not a cut.
                 # Before the first bit of the address it is a transfer with nothing in it
                 bits = s.rng.randrange(0 if byte == 0 else 1, 8)
-            if "eighth" in OPEN_FAULTS and version == "line unit" and (byte, bits, by) == (0, 7, "start"):
-                bits = 6
             part["cut"], part["last"] = (byte, bits, by), "nack"
             del parts[index + 1:]
             if by == "start":
@@ -992,10 +977,6 @@ async def session(dut, s):
                 await chip.stop(place["thread"], place["cluster"])
                 state["held"] &= waits()                # the stop takes the host some time: true at both ends
                 await delay(length)
-                if "held" in OPEN_FAULTS:
-                    # What the program does not do when it begins: forget a high byte that waited. Traffic cannot
-                    # do it for it: with the line unit a START after the start can already write that byte
-                    await chip.write(place["cluster"], isa.data_address(place["thread"]) + lib.HELD, 0)
                 await chip.start(place["thread"], place["cluster"])
                 state["started"] = now()
             start = now()

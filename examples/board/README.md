@@ -17,7 +17,7 @@ In use: all threads, line units, data words and `uio` pins, and 15 of 19 pins. S
 | Protocol | Cluster | Group | Threads | Line units | Pins | Program words | Data words |
 |---|---|---|---|---|---|---|---|
 | USB serial port, 12 Mbit/s | 0 | 0 | 0, 1, 2 | 0, 1 | `uio0 uio1 uo5` | 538 | 768 |
-| I2C sensor, 400 kbit/s | 0 | 1 | 3 | none | `uio2 uio3` | 189 | 256 |
+| I2C sensor, 400 kbit/s | 0 | 1 | 3 | none | `uio2 uio3` | 178 | 256 |
 | CAN, 500 kbit/s | 1 | 0 | 0 | 0 | `ui4 uio7` | 256 | 256 |
 | PS/2 keyboard | 1 | 1 | 1 | none | `uio4 uio5` | 167 | 256 |
 | LIN commander, 19,200 baud | 1 | 3 | 3 | none | `uio6` | 94 | 128 |
