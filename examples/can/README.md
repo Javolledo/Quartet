@@ -19,6 +19,27 @@ frame = bus.receive(reads=1000)
 print(frame, bus.status())
 ```
 
-**Resources**: 1 thread, 1 line unit, 16 LUTs, 256 program words, 256 data words.
+**Resources**: 1 thread, 1 line unit, 16 LUTs, 255 program words, 256 data words.
 **Limits (60 MHz)**: 21,061 bit/s to 1 Mbit/s (60 clocks per bit, for the error flag). Other nodes at ±6250 ppm with the chip at ∓100 ppm.
 **Standard**: CAN 2.0 parts A and B. `can.s` lists the differences. No filters.
+
+**Delay of the bus**: the whole way from the transmit pin to the bus and back to the receive pin, in parts of a bit. Up to here nobody
+sees an error, when the chip loses and wins the arbitration and both sides give the acknowledge. Measured in steps of 5 %, with the
+chip 100 ppm the other way.
+
+| Clock of the other node | 1 Mbit/s | 500 kbit/s | 125 kbit/s |
+|---|---|---|---|
+| within ±2000 ppm | 60 %, 600 ns | 65 %, 1.3 µs | 70 %, 5.6 µs |
+| 6250 ppm fast | 55 % | 60 % | 60 % |
+| 6250 ppm slow | 15 % | 15 % | 20 % |
+
+The last row is short because an edge more than a quarter of a bit away from its place is ignored.
+
+**Where the time is short**: at 500 kbit/s and below none of this happens.
+
+| From | What the chip does |
+|---|---|
+| 667 kbit/s | Somebody asks for an overload frame in the second bit of the intermission, more than 0.7 of a bit late (0.6 at 800 kbit/s, 0.5 at 1 Mbit/s): the overload flag of the chip has one bit, not six. If that was the start of a good frame, it is lost. Only while the chip is error active |
+| 667 kbit/s | The chip does not see its own start bit: the other five bits of its error flag come one bit late, or two right after a good frame |
+| 1 Mbit/s | The chip is error passive: the first bit after its error flag can be taken for a recessive one, if its edge is more than 0.1 of a bit late |
+| 1 Mbit/s | The chip is error passive: in some phases between the clocks its error delimiter has one bit more when others hold the bus for 1 or 8 bits after its flag |
