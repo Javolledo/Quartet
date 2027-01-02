@@ -49,16 +49,17 @@ One fault is open, from 250 kbit/s on. When dominant bits after an error flag ta
 begins in bit 8 after that one or in the intermission, the chip is dominant for up to 1.6 µs more before it is silent. The bus is already
 dominant then. It is `silent_after_a_long_flag` in [the open faults](../../verif/random/faults).
 
-How often: 300 random sessions with new seeds and the final program, with disturbed bits in the frames and flags, clocks up to 6250 ppm away and
-late edges. 2 of them met a line of this table.
+How often: 900 random sessions with the final program, with disturbed bits in the frames and flags, clocks up to 6250 ppm away and late edges.
+All passed, and 16 of them met a line of this table.
 
 | Rate | Sessions | Met one |
 |---|---|---|
-| 1 Mbit/s | 88 | 2 |
-| 800 kbit/s | 55 | 0 |
-| 500 kbit/s | 49 | 0 |
-| 250 kbit/s | 71 | 0 |
-| 125 kbit/s | 37 | 0 |
+| 1 Mbit/s | 288 | 15 |
+| 800 kbit/s | 165 | 1 |
+| 500 kbit/s | 142 | 0 |
+| 250 kbit/s | 150 | 0 |
+| 125 kbit/s | 155 | 0 |
 
-In the 300 before, with the same program, it was 4 of 107 at 1 Mbit/s, 2 of 41 at 800 kbit/s and none of 152 at 500 kbit/s and below. No session
-has 667 kbit/s: what the table says of that rate comes from tests of their own. The third line has no entry in `OPEN`, so a session that meets it fails. None did.
+They are the seeds 4000 to 4299 and 7000 to 7599. Some of them failed before and showed what had to be corrected, in the program or in the
+sessions, so they are not all new to it. No session has 667 or 952 kbit/s: what the table says of those rates comes from tests of their own.
+The third line and the open fault have no entry in `OPEN`, so a session that meets one fails. None of these did.
