@@ -2,6 +2,15 @@
 
 For the demo board with the RP2350B and MicroPython. Set the input switches off and plug nothing into the PMOD connectors: the test drives and reads every pin.
 
+## Before you connect anything
+
+**Nothing may drive a pin of the chip, or listen to one, before the chip has its ID read.** The chip gets its power when it is selected, and only a reset releases its eight `uio` pins: before it, each of them can drive
+any level. So connect other devices, or enable their drivers, after `transport.start()` or `usb.link()` has returned, and take them off before the next one. An input that acts on a level, such as the enable of a motor, needs
+a resistor or a switch of its own. `start()` holds the reset low, sets the select high and the SPI clock low, starts the 60 MHz, selects the project, waits 1 ms, releases the reset and reads the ID `0x5112`. If it
+reads something else it ends with an error. Any reset, also the button of the board, loses the programs and the data: load them again. MISO (`uo3`) stays driven when the select rises, so it needs a wire of its own.
+
+## The self-test
+
 To run scripts on the computer instead, with nothing to copy: [over USB](#from-the-computer-over-usb).
 
 Copy, from this folder:
@@ -17,7 +26,7 @@ Then:
 
 ```python
 import transport, selftest
-link, pins = transport.start()      # selects the project, 60 MHz clock, reset
+link, pins = transport.start()      # reset low, 60 MHz clock, selects the project, reset high, reads the ID
 results = selftest.run(link, pins)
 ```
 
@@ -25,7 +34,7 @@ Read the first `FAIL`: later stages build on earlier ones. All errors are in `re
 
 | Stage | Shows | If it fails |
 |---|---|---|
-| host | ID, registers answer, number of clusters | `transport.start(soft=True, baudrate=1000000)`; is the project on this shuttle? |
+| host, or `start()` | ID, registers answer, number of clusters | `transport.start(soft=True, baudrate=1000000)`; is the project on this shuttle? |
 | registers | every readable register | |
 | memory, sum | stuck or swapped lines; write check sum | slower port, as above |
 | threads, paths | every instruction on four threads; shared paths | |
@@ -43,6 +52,35 @@ One stage: `selftest.run(link, pins, stages=("host", "lines"))`.
 Half speed: `transport.start(hz=30000000, baudrate=4000000)` and `selftest.run(link, pins, chip_hz=30000000)`. What passes only there is a timing problem.
 
 After editing `programs/`, run `python build.py`. In simulation: `verif/bench/run.py sw/demo_board/tests`. The measure of the eFPGA, about 9 minutes with 4 processes: `python -B tests/cover.py`.
+
+## A UART at the prompt
+
+`uo4` goes to the microcontroller and not to the USB port. `transport.uart()` is the UART of the microcontroller on `uo4` and, to send, `ui3`. To see the letter of the [manual](../README.md#example-a-uart-transmitter):
+
+```sh
+python -m quartet.asm uart_tx.s --json tx.json      # in sw/, on the computer
+mpremote cp tx.json : + cp quartet/board.py :quartet/
+```
+
+<!-- run: uart -->
+```python
+import json, time, transport
+from quartet import isa
+from quartet.board import Board
+
+link, pins = transport.start()
+board = Board()
+board.thread(0, json.load(open("tx.json")))
+board.pin("uo4", idle=1)
+board.plan().apply(link)
+port = transport.uart(115200)                   # after the load: before, uo4 is low, which a UART takes as a break
+link.write(0, isa.data_address(0, 1), ord("A"))
+link.write(0, isa.sys_address("MAIL"), 1)
+time.sleep_ms(1)
+print(port.read())                              # b'A'
+```
+
+Over USB, as below, the port is busy with the commands of the chip and nobody reads `uo4`.
 
 ## From the computer, over USB
 
@@ -82,8 +120,7 @@ It needs Python 3.11, and the model a C++17 compiler.
 
 - `usb.link()` takes the only board that it finds. `usb.link("/dev/ttyACM1")` or `QUARTET_PORT=...` names a port, and
   `QUARTET_PORT=model` runs any script that calls `usb.link()` on the model.
-- `link()` selects the project through the SDK of the board, sets 60 MHz, resets the chip and sends `transport.py` and
-  `server.py` to the memory of the microcontroller. Nothing is installed or written to its flash. The chip goes on
+- `link()` sends `transport.py` and `server.py` to the memory of the microcontroller, which [starts the chip](#before-you-connect-anything) through the SDK of the board. Nothing is installed or written to its flash. The chip goes on
   after the script ends.
 - On the model, as on a board with nothing plugged in, a uio pin that the chip drives reads its own level, a released
   one reads 1 and `ui3` to `ui7` read 0. Time in the chip passes only while the script talks to it.

@@ -195,10 +195,11 @@ async def responder_limits(dut, baud, peer_ppm, chip_ppm):
 
 @cocotb.test(skip=model_only)
 async def fastest(dut):
-    """Above the 20 kbit/s of the standard: raises the rate until a publish and a request fail."""
+    """Above the 20 kbit/s of the standard: raises the rate until a publish and a request fail. add() ends before that, where `start_edges`
+    sees the first edge out of its place."""
     best = 0
     limits, lib.SHORTEST_BIT = lib.SHORTEST_BIT, dict.fromkeys(lib.SHORTEST_BIT, 50)        # past what add() takes
-    for baud in (100_000, 200_000, 300_000, 400_000, 500_000, 750_000, 1_000_000):
+    for baud in (100_000, 200_000, 312_500, 400_000, 500_000, 750_000, 1_000_000):
         async with Chip(dut, {BUS: 0}) as chip:
             chip.pull(BUS)
             node = device.LinResponder(chip.wire(BUS, 0), baud, publishes={0x31: (DATA8, True)},
@@ -226,8 +227,39 @@ async def fastest(dut):
         rate = f", fastest tried that passes {best} baud" if role == "commander" else ""
         print(f"resources {role}: 1 thread, 0 line units, 0 LUTs, {words} program words, {data} data words{rate}",
               flush=True)
-    assert best == 400_000 == 60_000_000 // limits["commander"], best
-    assert "up to %d kbit/s as commander" % (best // 1000) in readme_text()
+    limit = 60_000_000 // limits["commander"]
+    assert limit == 312_500 <= best, best
+    assert "up to %d kbit/s as commander" % (limit // 1000) in readme_text()
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(baud=(20_000, 312_500, 400_000))
+async def start_edges(dut, baud):
+    """A byte that follows another one: its start edge in its place, within the 4 clocks of a turn. With 400,000, which add() refuses, it comes
+    late and the start bit is short."""
+    half, limits = 30e6 / baud, lib.SHORTEST_BIT
+    lib.SHORTEST_BIT = dict.fromkeys(limits, 50)
+    async with Chip(dut, {BUS: 0}) as chip:
+        bench, times = Bench(chip, baud=baud, check=False), []
+        chip.pull(BUS, rise_ns=100)
+
+        async def watch():
+            last = int(dut.enable.value) & 1
+            while True:
+                await ValueChange(dut.enable)
+                now = int(dut.enable.value) & 1
+                if now != last:
+                    times.append(get_sim_time("ns") * 0.06)
+                last = now
+        await bench.load()
+        lib.SHORTEST_BIT = limits
+        chip.spawn(watch())
+        await bench.host("publish", 0x32, bytes(range(0, 256, 36)))
+        await bench.silence()
+    gaps = [after - before for before, after in zip(times, times[1:])]
+    worst = max(abs(gap - half * round(gap / half)) for gap in gaps)
+    print("%d baud: %d edges, the worst one is %.1f clocks from its place" % (baud, len(times), worst), flush=True)
+    assert len(times) > 20 and (worst <= 4.1) == (baud <= 60_000_000 // limits["commander"]), worst
 
 
 def sizes(role):
@@ -786,11 +818,11 @@ async def diagnostic_checksum(dut):
 @cocotb.test(skip=model_only)
 async def refused(dut):
     """What add() does not take, and what its ValueError says."""
-    for wrong, says in ((dict(baud=0), "1000 to 400000"), (dict(baud=-19200), "1000 to 400000"),
-                        (dict(baud=999), "1000 to 400000"), (dict(baud=400_001), "1000 to 400000"),
-                        (dict(baud=13_000_000), "1000 to 400000"), (dict(role="responder", baud=0), "1000 to 200000"),
+    for wrong, says in ((dict(baud=0), "1000 to 312500"), (dict(baud=-19200), "1000 to 312500"),
+                        (dict(baud=999), "1000 to 312500"), (dict(baud=312_501), "1000 to 312500"),
+                        (dict(baud=13_000_000), "1000 to 312500"), (dict(role="responder", baud=0), "1000 to 200000"),
                         (dict(role="responder", baud=250_000), "1000 to 200000"),
-                        (dict(baud=397_000), "394737 and 400000"), (dict(role="master"), "commander or responder"),
+                        (dict(baud=310_900), "309278 and 312500"), (dict(role="master"), "commander or responder"),
                         (dict(threads=(0, 1)), "0 to 3"), (dict(threads=(4,)), "0 to 3"),
                         (dict(pins=("uo0",)), "uio0 to uio7"), (dict(pins=("uio0", "uio1")), "uio0 to uio7")):
         try:

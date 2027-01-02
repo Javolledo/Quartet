@@ -111,7 +111,7 @@ in about 4 ms. A register adds up everything that was written, so a load can be 
 Five pins belong to the host port. The other 19 are free: eight bidirectional, five inputs and six outputs. For each output the pin matrix chooses the group, the source (the threads or a line of a
 line unit), the inversion and the output enable: decided by the program, always on, by another line, or open drain. All inputs pass through two flip-flops.
 
-The first bidirectional pins are those of the Pmod connector, and two pins are those of the USB-UART bridge of the demo board, so a UART works without any wire.
+The first bidirectional pins are those of the Pmod connector, and two pins are those that the demo board connects to the UART of its microcontroller, so a UART works without any wire.
 
 ## 9. Area and speed
 

@@ -14,7 +14,7 @@ from quartet.asm import assemble_file
 
 HERE = Path(__file__).parent
 BIT_RATE = 1_500_000
-HZ_MIN = 48_000_000                 # measured: 6.8 bits, good with a fixed cable. From 54 MHz on, 5.9, and the limit is 6.5
+HZ_MIN = 51_000_000                 # measured: 7.5 bits, the limit of a fixed cable. From 58.5 MHz on, 6.5, the limit of any other
 RATE_ERROR = 0.015                  # USB 2.0, section 7.1.11
 ANY = 0xFFFF                        # value of a request that is not looked at
 SYNC = 0x80
@@ -57,14 +57,15 @@ def descriptors(vendor, product, release, name, report, interval, self_powered, 
 
 
 class _Page:
-    """Finds room in the page of the thread. More than one packet has to start at a multiple of four words."""
+    """Finds room in the page of the thread. More than one packet has to start at a multiple of four words. And an answer
+    that ends with a whole packet does not end with the page: the thread adds 4 to its address, and the carry would count as one more byte."""
 
     def __init__(self, data):
         self.data = data
 
-    def put(self, words, aligned):
+    def put(self, words, aligned, whole=False):
         for start in range(0, isa.PAGE_WORDS - len(words) + 1):
-            if aligned and start % 4 and start % 4 + len(words) > 4:
+            if aligned and start % 4 and start % 4 + len(words) > 4 or whole and start + len(words) == isa.PAGE_WORDS:
                 continue
             if not any(start + i in self.data for i in range(len(words))):
                 self.data.update((start + i, word) for i, word in enumerate(words))
@@ -128,12 +129,13 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui
     data.update((at["TABLE"] + i, 0) for i in range(4 * n_requests))
 
     page = _Page(data)
-    answers = {}
-    for key, raw in sorted(replies.items(), key=lambda item: -len(item[1])):
+    # First what may not end with the page
+    blocks = {**replies, 0: bytes(8), 1: bytes(8)}                          # 0 and 1: the two reports
+    for key, raw in sorted(blocks.items(), key=lambda item: (len(item[1]) % 8 > 0, -len(item[1]))):
         padded = raw + bytes(len(raw) % 2)
-        answers[key] = page.put(struct.unpack("<%dH" % (len(padded) // 2), padded), True) | len(raw) << 8
+        blocks[key] = page.put(struct.unpack("<%dH" % (len(padded) // 2), padded), True, len(raw) % 8 == 0) | len(raw) << 8
+    reports, answers = [blocks.pop(0), blocks.pop(1)], blocks
     data[at["AT_TOK_BITS"]] = thread << 8 | page.put([base ^ token(1 << i, 0) for i in range(7)], False)
-    reports = [page.put([0] * 4, True) | 8 << 8 for _ in range(2)]
     data[at["TAKEN"]] = data[at["SENT"]] = reports[0]
 
     one, two = 1 << 8, 2 << 8

@@ -390,6 +390,17 @@ async def sle_short(reader, busy):
     await reader.interrupt()
 
 
+@cocotb.test(skip=RTL)
+async def sle_rates(dut):
+    """The reader takes the rates at which its program is in time, and no other."""
+    for hz, good in ((915, False), (916, True), (845_000, True), (850_000, False)):
+        try:
+            fam.Sle4442Reader.add(Board(), hz=hz)
+            assert good, hz
+        except ValueError:
+            assert not good, hz
+
+
 @cocotb.test()
 async def sle_card(dut):
     """The chip is the card, CLK at 50 kHz. On the RTL, a short session at 200 kHz."""

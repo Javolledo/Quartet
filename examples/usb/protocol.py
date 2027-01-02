@@ -1,3 +1,4 @@
+import functools
 import os
 import struct
 
@@ -306,17 +307,39 @@ async def limits(dut):
 
 
 @cocotb.test(skip=HARDWARE)
-async def slow_chip(dut):
-    """The program takes the same clocks to decide with any clock, so the slowest chip is the limit. 7.1.18.1: 6.5 bits."""
-    for mhz, limit in ((66, 6.5), (54, 6.5), (48, 7.5)):
-        async with Bus(dut, hz=mhz * 1_000_000) as bus:
-            await bus.enumerate()
+@cocotb.parametrize(hz=(66_000_000, 60_000_000, 58_500_000, 51_000_000))
+async def slow_chip(dut, hz):
+    """The program takes the same clocks to decide with any clock, so the slowest chip is the limit. 7.1.18.1: 6.5 bits, or 7.5 with a fixed
+    cable. The time counts from the end of the packet, and the latest answer comes after the shortest end that a receiver takes: 670 ns
+    (table 7-9). The places of the end against the turns of the thread are 16 parts of a bit."""
+    limit = 6.5 if hz >= 58_500_000 else 7.5
+    async with Bus(dut, hz=hz, ppm=-14900, neighbours=True) as bus:
+        await bus.enumerate()
+        host = bus.host
+        host.send = functools.partial(host.send, eop=670)
+        for i in range(16):
+            await host.sleep_ms(1)
+            await delay(dev.BIT * i / 16)
+            assert await host.transaction(dev.IN, 1, host.toggle) is None
             await bus.deliver(KEY)
-            assert await bus.host.transaction(dev.IN, 1, bus.host.toggle) is None
-            await bus.good()
-            first, last = bus.turns()
-            print("chip at %d MHz: answers in %.2f to %.2f bits" % (mhz, first, last), flush=True)
-            assert 2 <= first and last <= limit
+        bus.forgive("EOP")
+        await bus.good()
+        first, last = bus.turns()
+        print("chip at %.1f MHz: answers in %.2f to %.2f bits" % (hz / 1e6, first, last), flush=True)
+        assert 2 <= first and last <= limit
+
+
+@cocotb.test(skip=HARDWARE)
+@cocotb.parametrize(letters=range(8))
+async def whole_packets(dut, letters):
+    """The USB host asks for more than the 8 bytes of a report: it gets them and then an empty packet (8.5.3.2), from both buffers. Names of
+    other lengths move them in the page, and the end of the page is a place where this failed."""
+    async with Bus(dut, name="x" * letters) as bus:
+        await bus.enumerate()
+        for report in (KEY, bytes(8), KEY):
+            await bus.deliver(report)
+            assert await bus.host.request((0x01A1, 0x0100, 0), 64) == report, [hex(block) for block in bus.device.reports]
+        await bus.good()
 
 
 async def edges(dut, neighbours, **settings):

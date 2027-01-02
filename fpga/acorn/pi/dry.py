@@ -3,6 +3,7 @@ sw/requirements.txt; from the archive of pack.py it needs Python 3.11 alone.
 
     .venv/bin/python -B fpga/acorn/pi/dry.py                 the clean run and every fault of fake.FAULTS
     .venv/bin/python -B fpga/acorn/pi/dry.py --sweep 1       also an error and a Ctrl-C after every change of the Pi
+    .venv/bin/python -B fpga/acorn/pi/dry.py --mhz 60        the same with a chip at 60 MHz. Without it, at 30
 
 The eFPGA words come from a table, as on the Pi, and the compiler is hidden while the tests run. Logs in a new folder
 of /tmp. What the fake cannot show: anything about the card, the Pi or the drivers themselves."""
@@ -24,6 +25,7 @@ import fake  # noqa: E402
 import words  # noqa: E402
 
 OUT = Path(tempfile.mkdtemp(prefix="quartet-dry-"))
+HZ = 30_000_000                                 # of the chip: --mhz
 ARGS = argparse.Namespace(bit=None, commit=None, ignore_who=False, dry=True)
 
 
@@ -31,7 +33,7 @@ class Result:
     """One run of run.py on a fresh fake Pi."""
 
     def __init__(self, names, faults=(), stop_at=None, stop_with=None, alone=False, small=False):
-        self.pi = fake.FakePi(faults=list(faults), stop_at=stop_at, stop_with=stop_with)
+        self.pi = fake.FakePi(faults=list(faults), stop_at=stop_at, stop_with=stop_with, hz=HZ)
         folder = Path(tempfile.mkdtemp(dir=OUT))
         self.log = run.common.Log(folder, quiet=True)
         rig = run.common.Rig(self.pi, self.log, small)
@@ -97,11 +99,24 @@ def faults(bad, tests):
         problems = result.wrong()
         if name in ("card-flash-wel", "card-flash-wip") and result.pi.chip.flash_orders != [0x05]:
             problems.append("the flash got more orders than one 05: %s" % result.pi.chip.flash_orders)
+        if result.pi.chip.trespasses or name == "visitor" and not any(f.startswith("END") for f in result.failures):
+            problems.append("%d scans into the design of somebody else" % result.pi.chip.trespasses)
+        if name in ("wrong-file", "held") and result.pi.chip.loaded:
+            problems.append("the bitstream was loaded")
         if result.ends != want:
             problems += ["results %s, expected %s" % (result.ends, want)] + result.failures[:4]
         check(bad, "%-14s fails %-3s: %s" % (name, test, text), problems)
         first = next((f for f in result.failures if f.startswith(test)), None)
         print("       %s" % (first and first[:150]))
+
+
+def slow_jtag(bad):
+    """CAP not measured: no test fails, the later ones run, and the run is still not a pass."""
+    result = Result(list(run.TESTS), faults=[fake.LATE])
+    lines = [e for e in result.log.entries if e["test"] == "T1" and e["kind"] in ("condition", "end") and e["ok"] == run.common.NOT_MEASURED]
+    problems = result.wrong() + result.failures + ["it counts as a pass"] * result.ok
+    problems += ["the results are %s" % result.ends] if len(lines) != 2 or len(result.ends) != len(run.TESTS) else []
+    check(bad, "selftest-late  T1 is not measured, the others run, and the run is not a pass", problems)
 
 
 def without_t9(bad):
@@ -152,7 +167,11 @@ def main():
     parser.add_argument("--sweep", type=int, metavar="STRIDE", help="inject after every STRIDE-th change")
     parser.add_argument("--only", choices=("clean", "faults", "sweep"))
     parser.add_argument("--tests", nargs="+", default=[], choices=list(run.TESTS), help="only the faults and the sweep of these tests")
+    parser.add_argument("--mhz", type=int, choices=(30, 60), default=30, help="clock of the chip, 30 without it")
     args = parser.parse_args()
+    global HZ
+    HZ = args.mhz * 1_000_000
+    print("the chip of the fake runs at %d MHz" % args.mhz)
     table = words.TABLE                             # there in the archive of pack.py
     if not table.is_file():
         table = OUT / "words.json"
@@ -165,6 +184,7 @@ def main():
         clean(bad)
     if args.only in (None, "faults"):
         faults(bad, args.tests)
+        slow_jtag(bad)
         if not args.tests or set(args.tests) & set(run.FLASH):
             without_t9(bad)
             other_cards(bad)

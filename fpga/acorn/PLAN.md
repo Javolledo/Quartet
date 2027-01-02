@@ -26,6 +26,7 @@ The output of each run is in [`results/`](results), also of those that fail.
 | 3 | `c855a22` | **T0 to T8b passed, 10 of 10**, with every negative control noticed |
 | 4 | `c855a22` | The same on another board of the same kind: **10 of 10** |
 | 5 | `688bc3f` | The flash of the card, with its own bitstream: **T0 to T2 and T9 to T12 passed, 7 of 7**, with every negative control noticed. The flash is the same before and after |
+| 6 | | At 60 MHz: [planned](#the-run-at-60-mhz), not run yet |
 
 Between runs 2 and 3 each test was tried alone on the loaded card ([`trials.txt`](results/trials.txt)). The chip passed. What
 was corrected, all of it outside the chip:
@@ -37,6 +38,17 @@ was corrected, all of it outside the chip:
 | The same | It waited 10 s for the thermometer, and Linux repeats a search that fails after 10 s. Now 25 |
 | Nothing, explained | Why that search fails, 3 times in more than 1,051: `w1-gpio` counts the time of each bit in software, and an interrupt makes a bit longer. With the four cores busy, 4 of 216 searches failed and the others needed 3 to 15 resets. With `modprobe wire disable_irqs=1`, none of 238, with 3 or 4 resets. The error flags of the chip stayed at 0 |
 | T8a, stricter | One loop read the three other drivers in turn, 15 reads in ten swaps. Now each one has its loop, and each swap waits until all three end a read that began before it |
+
+**Changed on 1 January 2027, after run 5 and before any load of a bitstream with another clock** ([`60MHZ.md`](60MHZ.md)). At 30 MHz
+every condition is the one it was:
+
+| Test | Before | Now | Why |
+|---|---|---|---|
+| T0 | the SHA-256 is in this file, and the clock is 30 MHz | both come from [`pi/bitstreams.py`](pi/bitstreams.py), one line for each bitstream. T0 loads nothing that is not there, and nothing that is held there | The clock belongs to the bitstream |
+| T1, negative control | told 60 MHz, `deadline` must fail | told twice the clock of the card | At 60 MHz the old one was no error |
+| T1, stage `efpga` | one edge with the time before it and after `CAP`, in six commands to OpenOCD | as many edges as leave a chance of 1/64 that a wrong `CAP` passes, 40 at most, each with four scans in one line of Tcl and the second time read before `CAP`. If 40 are not enough, T1 is **not measured** | The 16 bits of `CAP` come round every 1.09 ms at 60 MHz, and six commands take about 1.9 ms: see "The run at 60 MHz" |
+| T9, T10 | five rates, one moment of the sample | the rates that the clock of the card can give, and for each the first sample that comes at least 28 ns after the edge. The log says which | 33 ns at 30 MHz are 17 ns at 60 |
+| T11 | 15 and 7.5 MHz | 1/2 and 1/4 of the clock of the card | the same |
 
 ## What is loaded
 
@@ -87,6 +99,11 @@ documentation). The four wires have the weak pull-up of the FPGA.
 6. Random data is `random.Random(seed)`. The log of every run is kept, with the SHA-256 of the bitstream and the
    commit.
 
+**After a reset of the chip the programs and their data are loaded again**, as its specification asks. Here the memories are
+block RAM, and the registers of their addresses have an asynchronous reset: a reset in the middle of an access can spoil a word,
+with any tool (Vivado reports it, REQP-1840). No test counts on the content after a reset: only `rig.fresh()` resets the chip, and
+every test that runs a program loads it after that. The fake board spoils every word at each reset, so that a test that forgets it fails.
+
 ## Load
 
 Upload the `.bit` and, keeping the layout, `sw/quartet/`, `sw/demo_board/`, `examples/` and `fpga/acorn/acorn.py`. Then,
@@ -122,8 +139,9 @@ script for the Pi. All of them are in [`pi/`](pi): `run.py` runs T0 to T8b in or
 
 ### T0: load and host port
 
-**Pass:** the SHA-256 of the file on the Pi is the one above; the loader ends with `done 1`; `acorn.py id` prints 30000000 Hz, ID `0x5112`, SIZE `0x0102`; `TIMEH:TIMEL`
-read twice, 10 s apart by the Pi's clock, gives 30 MHz within 0.5 %; 1,024 words of seed 100 written to the data memory
+**Pass:** the SHA-256 of the file on the Pi is in [`pi/bitstreams.py`](pi/bitstreams.py), and not held; the loader ends with `done 1`; `acorn.py id` prints the clock
+that this table has for it (30000000 Hz for the one above), ID `0x5112`, SIZE `0x0102`; `TIMEH:TIMEL`
+read twice, 10 s apart by the Pi's clock, gives that clock within 0.5 %; 1,024 words of seed 100 written to the data memory
 of each cluster read back equal, and `HERR` stays 0. The time of that transfer is recorded (it gives the TCK that
 OpenOCD reaches; `top.sv` follows up to 1.5 MHz).
 **Negative control:** `acorn.py id` before the load must fail.
@@ -133,7 +151,7 @@ OpenOCD reaches; `top.sv` follows up to 1.5 MHz).
 `python3 fpga/acorn/acorn.py selftest`: `sw/demo_board/selftest.py` with the pins of the chip driven and read through
 JTAG. It does not touch the four wires.
 **Pass:** all 12 stages ok. No seed: its patterns are fixed.
-**Negative control:** stages `host` and `deadline` with `chip_hz=60_000_000` must fail in `deadline`.
+**Negative control:** stages `host` and `deadline`, told twice the clock of the card, must fail in `deadline`.
 
 ### T2: the four wires
 
@@ -314,7 +332,7 @@ The bench found a mistake in the first version of this change that the rules can
 
 ### Speeds
 
-The chip runs at 30 MHz and its line unit needs 2 clocks per bit: **15 MHz is the limit**. Order `03` goes up to 50 MHz. The rates are
+With this bitstream the chip runs at 30 MHz (at 60: [`60MHZ.md`](60MHZ.md)) and its line unit needs 2 clocks per bit: **15 MHz is the limit**. Order `03` goes up to 50 MHz. The rates are
 1, 3.75, 7.5, 10 and 15 MHz. At 15 MHz a bit lasts 67 ns and its data has 33 ns to come back:
 
 `2.1 (route to STARTUPE2) + 6.0 (DS181, TUSRCCLKO) + 8.0 (tV) + 6.8 (route from MISO) + about 2 (flip-flop, input pad) = 25 ns`
@@ -367,12 +385,12 @@ Order `05`, at 1 MHz. If WIP or WEL is 1, or nobody answers, T9 ends there as fa
 Six blocks of 4,096 bytes, at 0x000000, 0x400000 and four addresses of seed 9001 inside the two images, at each of the five rates,
 twice. The SHA-256 of each read is in the log.
 **Pass:** all 60 reads equal the same bytes of the other tool, which are not blank; the guard is open.
-**Planted error:** with the sample of `examples/spi`, one clock earlier, block 0 at 15 MHz must come wrong. With the sample one
-clock later than ours the result is recorded: with both there is a measure of how long the data takes.
+**Planted error:** with the sample of `examples/spi`, `late = 0`, block 0 at the fastest rate must come wrong. With the other
+late sample, 2 or 1, the result is recorded: with both there is a measure of how long the data takes.
 
 ### T11: the whole first image
 
-2,051,024 bytes at 15 MHz and again at 7.5 MHz. About 5 minutes, nearly all of it JTAG (a guess from run 3).
+2,051,024 bytes at half the clock of the card and again at a quarter: 15 and 7.5 MHz with a chip at 30. About 5 minutes, nearly all of it JTAG (a guess from run 3).
 **Pass:** both SHA-256 equal that of the same bytes of the other tool. Whether that one is the published hash is recorded.
 **Planted error:** with the first 64 KiB read from address 1 the SHA-256 must be another one.
 
@@ -424,3 +442,100 @@ else. After every fault of T9 the others do not start.
 
 **Not checked before the run:** whether STARTUPE2 of nextpnr-xilinx works in the real part (the bits are in Project X-Ray, and the netlist ties GTS, GSR
 and PACK to 0 and KEYCLEARB to 1); the routes to the pads, which the timing report leaves out; the real TCK.
+
+## The run at 60 MHz
+
+Written on 2 January 2027, before it. The same RTL, the same tests and the same seeds as runs 3, 4 and 5, all in one run and after one load,
+with the bitstream of Vivado that [`60MHZ.md`](60MHZ.md) describes: `quartet-acorn-vivado-d20-base.bit`, SHA-256
+`1ea74a464bb140de956c2439738b19a2d9aa977fe1dfd095dd87a468c575d76f`. It was built from commit 1f790a8. Everything that goes into it (`src/`, the
+`.sv` and `.xdc` files of this folder and `vivado.tcl`) is the same in the commit of the run. T0 loads it only when `held` is empty in
+[`pi/bitstreams.py`](pi/bitstreams.py), which needs the second reader of the proof of the guard.
+
+**Pass:** T0 to T8b and T9 to T12, 14 of 14, each with the conditions above and its negative control noticed, the end as planned, and the 32 MiB
+of the flash the same before and after.
+
+### What changes with the clock
+
+| Test | At 30 MHz | At 60 MHz |
+|---|---|---|
+| T0 | 30,000,000 Hz, and the time within 0.5 % | 60,000,000 Hz, and the time within 0.5 %: 59.7 to 60.3 MHz over 10 s. ID `0x5112` and SIZE `0x0102` are the same |
+| T1 | 12 of 12 | 12 of 12, and `CAP` by the rule below |
+| T1, negative control | told 60 MHz, `deadline` fails | told 120 MHz, `deadline` fails |
+| T2 | | the same |
+| T3, T4, T5, T6, T7, T8a, T8b | programs built for 30 MHz | the same programs built for 60. Baud rates, seeds, counts and conditions are the same |
+| T9, T10 | 1, 3.75, 7.5, 10 and 15 MHz | 1, 3.75, 7.5, 10, 15, 20 and **30 MHz**. At 30 the sample comes 33.3 ns after the edge (`late = 2`), and the data takes 27.4 ns by our sum. So T10 has 84 reads, not 60 |
+| T11 | 15 and 7.5 MHz | 30 and 15 MHz |
+| T12 | | the same. Between two orders CS is high for 67 ns, and the flash asks for 10 after a read |
+
+**`CAP`.** The measured TCK of this Pi is 322 to 364 kHz (T0 and T8b of runs 1 to 5), not the 1.5 MHz of the simulation. So the six commands
+around the edge of runs 2 to 5 would take 1.7 turns of `CAP` at 60 MHz, and T1 would have failed without a fault of the chip. Now there are
+four scans in one line of Tcl. On the C++ model of the chip, with 0.01 ms for each scan besides its bits, which is a guess:
+
+| TCK | Span | Edges | `CAP` |
+|---|---|---|---|
+| 364 kHz | 44,876 clocks, 68 % of a turn | 11 | measured |
+| 322 kHz | 50,508, 77 % | 16 | measured |
+| 300 kHz | 54,092, 82 % | 22 | measured |
+| 270 kHz | 59,724, 91 % | 40 | not measured |
+
+For equal spans "not measured" begins above 59,000 clocks, 90 % of a turn. An edge with a whole turn does not count, and one wrong `CAP` is a fail. A `CAP` that
+is always wrong by less than the span is not seen here. **If T1 is not measured and nothing in it has failed, the later tests run, and the run is not a
+pass:** it is "13 of 14, and T1 not measured".
+
+**T1 to T8b stop nothing but themselves, as before:** after a fail of T0, T1 or T2 nothing else runs, and after one of T9 no other test of the flash.
+
+### Rules of this run
+
+The rules above, and those of the run on the Arty ([its plan](../arty/PLAN.md)):
+
+1. **A board without files of others, and nobody on it.** The first look only reads: `look.py --acorn` with a `--since` of an hour ago, and the list of
+   the home folder. If somebody is there, or the home folder has files of others, we leave it. No shared session, no key of ours, and nothing private on the screen or in a
+   file name.
+2. **Look again right before the load,** with the time of the first look, or of the start of the Pi if it had to be reset. If anything has changed, nothing is loaded.
+3. **One run.** No condition changes on the way, and there is no second try.
+4. **Nothing is written into the flash.** No command here has an option to write, the guard lets only reads through, and two dumps by another tool are compared.
+5. **The end always comes,** also after a fail, a time limit, a signal or a lost connection (`setsid`): the wires released, the chip reset, the overlays
+   removed, the pins of the Pi as before.
+6. **An end that is ours only.** Before the first write of each test, and at the end, our registers have to answer `AC07`. If they do not, nothing is written, and
+   the run has failed. Our OpenOCD has a free port and a secret word, so nothing goes to one of somebody else.
+7. **Reset only if nobody has come.** It starts the Pi again, which empties the home folder and brings the image of the flash back into the FPGA. So: look again with
+   the time of the load, then Reset. If somebody is there, or there are files of others, no Reset: our files are deleted by their names, the chip stays with all its wires released until the next load,
+   and we say so in the result. Then there is no second dump either, and the flash counts as not compared.
+8. The log is copied to our computer during the run, and with the first SHA-256 once more before the Reset.
+
+What no script can close: somebody who loads between our question and our next write.
+
+### Commands
+
+```sh
+python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-before.bin && sha256sum quartet-before.bin
+sha256sum quartet-acorn-vivado-d20-base.bit
+cd quartet-acorn
+python3 fpga/arty/pi/look.py --acorn --since "DATE TIME"        # in UTC. Only if it ends with "nobody is here":
+sudo setsid python3 fpga/acorn/pi/run.py --bit ../quartet-acorn-vivado-d20-base.bit --flash ../quartet-before.bin --out ../quartet-log \
+   T0 T1 T2 T3 T4 T5 T6 T7 T8a T8b T9 T10 T11 T12 > ../quartet-run.out 2>&1 < /dev/null &
+# wait for the line "summary", copy the log, then
+python3 fpga/arty/pi/look.py --acorn --since "TIME OF THE LOAD"
+# only if nobody is there: Reset on the board page, the archive again, and
+python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-after.bin && sha256sum quartet-after.bin
+```
+
+From the times of runs 3 and 5 it takes about 12 minutes, and 20 with the dumps and the Reset. The limits of the tests add up to 80 minutes.
+
+### Checked without the board
+
+All of it with the scripts and the RTL of this commit, at 30 and at 60 MHz:
+
+- `sim/run.py`, `top.sv` behind a TAP: the 13 tests pass at both clocks.
+- **With a real OpenOCD 0.12** on that simulation, at both clocks: `test_openocd`, now also with the four scans in one line of Tcl, and `test_cli`.
+- `pi/dry.py`: T0 to T12 on the fake Pi, and 40 planted faults, each noticed. New: somebody who loads another design after T1. Nothing is written into it, and the run fails. And
+  a JTAG too slow for `CAP`: T1 is not measured, the others run, and the run is not a pass.
+- An error and a Ctrl-C after every fifth change of the Pi: it is left as before.
+- `sim/at30`: the programs of T7 with models of the drivers pass, and programs built for the other clock fail.
+- [`../arty/pi/test_ocd.py`](../arty/pi/test_ocd.py): an OpenOCD of somebody else on our port gets one harmless question and lives, with the class of the Acorn too.
+- [`../arty/sim/test_usb.py`](../arty/sim/test_usb.py): the table of `CAP` above.
+- The self-test on the model and with MicroPython (24,798 calls), and its stages `host` and `efpga` on the RTL.
+- `proof/guard.py`: the eight rules, and the spoiled copies rejected.
+
+**Not checked before the run:** the chip at 60 MHz on any board; the time that OpenOCD needs between the scans of one line, and with it whether `CAP` can be measured;
+whether `look.py` knows all the programs that always run on these Pis (one that it takes for a visitor stops us, and then a person decides); the way back of the flash at 30 MHz.

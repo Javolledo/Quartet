@@ -1,8 +1,9 @@
 """examples/linux_board at the clock of the Acorn, 30 MHz: what T6, T7 and T8a need. Seed 11.
 
     .venv/bin/python -B verif/bench/run.py fpga/acorn/sim/at30            # the C++ model
-    HZ=60000000 in front: the same at the clock of the chip. BUILT_HZ=60000000: the negative control, programs
-    built for 60 MHz on a chip at 30, which is what pi/check.py of the example does by itself. It has to fail.
+    HZ=60000000 in front: the same at 60 MHz. BUILT_HZ, another clock than HZ: the negative control. BUILT_HZ=60000000
+    alone is programs built for 60 MHz on a chip at 30, which is what pi/check.py of the example does by itself, and
+    HZ=60000000 BUILT_HZ=30000000 the opposite. Both have to fail.
 
 The other end of the wires are the models of the Linux drivers of examples/linux_board, with the delays of the
 overlays of PLAN.md (i2c_gpio_delay_us=10) and a slow rise, as with weak pull-ups only."""

@@ -73,7 +73,7 @@ edge:   waitp BUS, 0, to
         bnn edge
         jmp good                ; GOT says how far it came
 start:  sync r0
-        addi r3, -BYTE_HALVES   ; charged now, while there is time: at 400 kbit/s there is none after the byte
+        addi r3, -BYTE_HALVES   ; charged now, while there is time: at a high rate there is none after the byte
         bn good                 ; bn: this byte would end too late
         waitt r0                ; the middle of the start bit
         ldi isr, 0
