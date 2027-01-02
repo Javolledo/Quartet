@@ -32,6 +32,7 @@ DPIDR, IDR = 0x2BA01477, 0x24770011
 KNOWN = set(os.getenv("KNOWN", "").split())             # faults that wait for their correction: counted, and the session goes on
 known = Counter()
 
+HOWS = ("connect", "connect with switch", "reset and DPIDR")
 ACKS = {"OK": OK, "WAIT": WAIT, "FAULT": FAULT, "000": 0, "011": 3, "101": 5, "110": 6, "111": 7}
 RATES = {"2": 2, "3": 3, "4": 4, "5-16": (5, 16), "17-300": (17, 300)}
 EVENTS = ["none", "wait", "fault", "bad read parity", "bad write parity", "bit of the data", "garbled ack", "reserved ack", "request"]
@@ -57,7 +58,7 @@ UNPLUG = sessions.Group("swd.unplug", {"line": ["low", "high"], "when": ["idle",
 CUT = sessions.Group("swd.cut", {"what": ["call", "thread"], "read": [True, False], "told": [True, False]}, crosses=[("what", "read")])
 STOP = sessions.Group("swd.gap", {"length": {"none": (0, 99), "short": (100, 20_000), "long": (20_001, 2e6)}})
 SETTINGS = sessions.Group("swd.set", {
-    "thread": list(range(8)), "delay": {"short": (0, 3), "middle": (3.001, 12), "half a period": (12.001, 40)}, "rate": RATES,
+    "thread": list(range(8)), "delay": {"2 ns": (0, 2), "middle": (2.0001, 1e3), "half a period": (-1, -1)}, "rate": RATES,
     "pull": ["low", "fast", "slow"], "neighbours": [True, False], "reading": [True, False], "turn": sessions.TURN, "part": sessions.PART},
     crosses=[("rate", "delay"), ("neighbours", "reading"), ("turn", "part")])
 POSTED = sessions.Group("swd.ap_reads", {"in_row": [1, 2, (3, 50)], "then": ["RDBUFF", "other DP read", "DP write", "AP write"]},
@@ -146,7 +147,7 @@ class Talk:
         self.div = self.new_rate()
         self.mid = s.choice((None, 1, self.div - 1, s.rng.randint(1, self.div - 1)))
         # The checker lets a target answer in half a period. It holds its bit for 1 ns at least
-        half = self.slowest * 1000 / 60 / 2
+        self.half = half = self.slowest * 1000 / 60 / 2
         self.delay_ns = s.choice((2, s.rng.uniform(2, half - 1), half - 1))
         self.jitter = 0.3
         self.pull = s.choice(("low", "fast", "slow", "slow"))
@@ -220,12 +221,13 @@ class Talk:
         if self.s.chance(0.02):
             ns = self.s.choice((300_000, 1_500_000))
         await delay(ns)
-        self.s.cover(STOP, length=ns)
+        self.s.cover(STOP, length=int(ns))
 
-    async def connect(self, where, how=None):
+    async def connect(self, where, how=None, jtag=None):
         """A line reset and what follows. After it host and target have to agree."""
-        how = how or self.s.choice(("connect", "connect with switch", "reset and DPIDR"))
-        switch = how == "connect with switch" or how != "connect" and self.s.chance(0.3)
+        names = {True: ("connect with switch", "reset and DPIDR"), False: ("connect", "reset and DPIDR"), None: HOWS}[jtag]
+        how = how or self.s.choice(names)                                # jtag: the target needs the switch (or not), None: both work
+        switch = jtag if jtag is not None else how == "connect with switch" or how != "connect" and self.s.chance(0.3)
         self.s.note(f"{how}, after {where}")
         self.s.cover(RECOVER, **{"from": where}, how=how, overrun=bool(self.port.ctrl & 1))
         await delay(50)
@@ -349,8 +351,8 @@ class Talk:
         # What the target has done with it
         if ack == OK and event != "reserved ack":
             if read:
-                given = self.target.resend if ap or addr == 12 else None
-                port.has_read(ap, addr, given)
+                # Also after an ACK that arrived wrong: the target has given its data
+                port.has_read(ap, addr, sum(b << i for i, b in enumerate(levels[11 + turn:43 + turn])))
             else:
                 word = levels[11 + 2 * turn:44 + 2 * turn]              # also if the host has gone: the line gives something
                 arrived = sum(b << i for i, b in enumerate(word[:32])) ^ (1 << flip if event == "bit of the data" and flip < 32 else 0)
@@ -590,11 +592,13 @@ class Talk:
                 sessions.busy_neighbours(board, assemble, [t for t in range(4) if (c, t) != (self.cluster, self.thread)], c, (group + 1) % 4)
         s.note(f"cluster {self.cluster} thread {self.thread}, {self.swclk} {self.swdio}, div {self.div} mid {self.mid}, answer after "
                f"{self.delay_ns:.1f} ns, pull {self.pull}, neighbours {self.neighbours}, reading {self.reading}, phase {s.phase:.3f}")
-        s.cover(SETTINGS, thread=self.cluster * 4 + self.thread, delay=self.delay_ns, rate=self.div, pull=self.pull,
+        s.cover(SETTINGS, thread=self.cluster * 4 + self.thread, delay=-1 if self.delay_ns == self.half - 1 else self.delay_ns, rate=self.div, pull=self.pull,
                 neighbours=self.neighbours, reading=self.reading, turn=int(s.phase), part=s.phase % 1)
         options = {} if RTL else {"aperture_ps": s.choice((0, 100)), "seed": s.seed}
+        host_hz = s.choice((1e6, 8e6, 8e6, 9.9e6))
+        steps = steps // 4 if host_hz == 1e6 else steps                 # a slow SPI makes each transfer 3 ms with the other reads
         async with Chip(self.dut, {self.swclk: 0, self.swdio: 1}, clusters=self.clusters, ppm=s.choice((-100, 0, 100)),
-                        host_hz=s.choice((1e6, 8e6, 8e6, 9.9e6)), **options) as chip:
+                        host_hz=host_hz, **options) as chip:
             self.chip = chip
             chip.pull(self.swdio, int(self.pull != "low"), {"low": 0, "fast": 5, "slow": s.rng.uniform(500, 20_000)}[self.pull])
             chip.spawn(s.watch(chip))
@@ -621,7 +625,7 @@ class Talk:
                 assert await chip.host(lambda link: raises(swd.SwdError, self.linked(link).connect, switch=False))
             switch = jtag or s.chance(0.5)
             s.cover(START, target="JTAG" if jtag else "SWD", switch=switch, dirty=dirty)
-            await self.connect("start", "connect with switch" if switch else "connect")
+            await self.connect("start", s.choice((None, "connect with switch")) if switch else s.choice((None, "connect")), switch)
             kinds = {"transfer": 30, "read back": 5, "wait": 8, "fault": 4, "bad parity": 6, "bad ack": 7, "reconnect": 2, "unplugged": 1.5,
                      "cut call": 2, "thread stopped": 2}
             for _ in range(steps):
