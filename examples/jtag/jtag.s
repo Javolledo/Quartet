@@ -31,7 +31,7 @@ clean:  ld    r0, LU.STAT  ; let it send what it has: a clock pulse that is cut 
 done:   ldi   r0, 0
         st    r0, [COUNT]
 
-main:   waite MAIL0        ; it can come without a list
+main:   waite MAIL0        ;! old MAIL0: start clears COUNT, so early wake loops back to main
         ld    r4, [COUNT]
         cmpi  r4, 0
         bz    main
