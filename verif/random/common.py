@@ -213,4 +213,10 @@ async def host_reads(chip, s, cluster=0, pause_ns=(2_000, 200_000)):
     while True:
         await Timer(round(rng.uniform(*pause_ns) * 1000), "ps")
         count = rng.choice((1, 1, 2, 16))
-        await chip.read(cluster, rng.randrange(0x400 - count), count)
+        try:
+            await chip.read(cluster, rng.randrange(0x400 - count), count)
+        except AssertionError as error:
+            # On the RTL a word that nobody wrote is unknown, and the bench says so. These reads are only there to
+            # keep the port of the host busy: what they return is not compared
+            if "nobody wrote it" not in str(error):
+                raise
