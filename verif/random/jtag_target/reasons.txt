@@ -1,0 +1,20 @@
+jtag_target.scan.register x length | ir x zero | an instruction scan of the sessions always has the length of the chain: with another one nobody has chosen the code. The walks do it
+jtag_target.scan.register x length | ir x shorter | an instruction scan of the sessions always has the length of the chain: with another one nobody has chosen the code. The walks do it
+jtag_target.scan.register x length | ir x longer | an instruction scan of the sessions always has the length of the chain: with another one nobody has chosen the code. The walks do it
+jtag_target.scan.register x length | box x zero | the answers of a mailbox count only in a whole scan, and the sessions compare every word
+jtag_target.pause.column x after | ir x none | no scan of the instruction without a bit, outside of the walks
+jtag_target.reset.how x state | power-up x idle | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x select_dr | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x capture_dr | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x shift_dr | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x exit1_dr | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x pause_dr | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x exit2_dr | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x update_dr | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x select_ir | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x capture_ir | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x shift_ir | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x exit1_ir | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x pause_ir | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x exit2_ir | at power-up the TAP is in Test-Logic-Reset
+jtag_target.reset.how x state | power-up x update_ir | at power-up the TAP is in Test-Logic-Reset
