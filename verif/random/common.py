@@ -144,7 +144,7 @@ def save(protocol, passed, failed):
     folder = RUNS / protocol
     folder.mkdir(parents=True, exist_ok=True)
     chip = os.environ.get("CHIP", "model")
-    name = f"{chip}-{min(passed + failed)}-{len(passed) + len(failed)}.json"
+    name = f"{chip}-{seeds().start}-{len(seeds())}.json"
     (folder / name).write_text(json.dumps({"protocol": protocol, "chip": chip, "passed": passed, "failed": failed,
                                            "items": items}))
 
@@ -178,6 +178,8 @@ async def run(dut, protocol, session, limit_ms=200):
             for group, values in s.samples:
                 group.sample(values)
         print(f"{protocol} seed {seed} ok, {time.monotonic() - start:.1f} s, digest {s.digest.hexdigest()[:12]}", flush=True)
+        if not PLANT and len(passed) % 25 == 0:
+            save(protocol, passed, failed)          # a long run that somebody stops keeps what it has seen
     if PLANT:
         # A planted error has to be found. The run is good if a session failed.
         assert failed, f"{protocol}: the planted error '{PLANT}' was not found by the seeds {passed}"
