@@ -2,8 +2,8 @@
 
 The whole chip, two clusters, closes at **60 MHz** on the xc7a200tfbg484-3 with Vivado 2025.2 and its default strategy. The
 open tools reach 44.58 MHz. The flash guard is proved on Vivado's netlist, and a second reader has read that proof: it may be loaded, under
-[three conditions](#the-second-reader). **It has run twice on a card, on 2 January 2027: each time 13 of 14 tests passed, with the flash of the card read at 30 MHz.** In the other
-one the 1-Wire thermometer gave old values, 1 of 11 reads in [run 6](PLAN.md#result-run-6) and 3 of 11 in [run 7](PLAN.md#result-run-7). The cause is not proved.
+[three conditions](#the-second-reader). **It has run three times on a card, on 2 January 2027, each time with the flash of the card read at 30 MHz.** Two runs failed with 13 of 14 tests: the 1-Wire
+thermometer gave old values, 1 of 11 reads in [run 6](PLAN.md#result-run-6) and 3 of 11 in [run 7](PLAN.md#result-run-7), and the cause was not proved. [Run 8](PLAN.md#result-run-8) passed, 15 of 15: there 2 of 11 orders were lost, and the edges show that Linux spoiled both.
 
 ## The bitstream
 

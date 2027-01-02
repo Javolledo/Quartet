@@ -1,0 +1,31 @@
+The flash of the card, read by fpgas-acorn-flash before and after run 8. Times are UTC, 2 January 2027. The card of runs 6 and 7.
+
+10:32:17  nobody is on the board, and it has no files of anybody. Our two files go to it
+
+$ sha256sum quartet-acorn-vivado-d20-base.bit
+1ea74a464bb140de956c2439738b19a2d9aa977fe1dfd095dd87a468c575d76f  quartet-acorn-vivado-d20-base.bit
+$ python3 quartet-acorn/fpga/acorn/pi/card_id.py && sudo fpgas-acorn-flash dump quartet-before.bin && sha256sum quartet-before.bin
+the card is 10ee:7021, 1e24:021f
+33554432 bytes in 53 s, sha256 884fafb1fc22f0062a791c32fc900b4d587885343eb8cdfde23dd4b68c1f3c3e
+RESULT: PASS
+884fafb1fc22f0062a791c32fc900b4d587885343eb8cdfde23dd4b68c1f3c3e  quartet-before.bin
+Sat  2 Jan 10:33:25 UTC 2027
+
+10:33:32  look.py again: nobody is here. Run 8 begins (run8.txt)
+10:45:14  and ends
+10:46:01  logs copied. look.py: nobody is here
+
+$ python3 fpga/acorn/acorn.py release
+the wires and the flash are released: a Reset or a load may come
+exit 0
+
+10:46:06  Reset
+10:46:49  the Pi starts. The site checks its board by itself (fpgas-verify.service), and we wait until it has ended
+10:47:59  look.py: nobody is here
+
+$ python3 card_id.py && sudo fpgas-acorn-flash dump quartet-after.bin && sha256sum quartet-after.bin
+the card is 10ee:7021, 1e24:021f
+33554432 bytes in 53 s, sha256 884fafb1fc22f0062a791c32fc900b4d587885343eb8cdfde23dd4b68c1f3c3e
+RESULT: PASS
+884fafb1fc22f0062a791c32fc900b4d587885343eb8cdfde23dd4b68c1f3c3e  quartet-after.bin
+10:48:56  our last file deleted

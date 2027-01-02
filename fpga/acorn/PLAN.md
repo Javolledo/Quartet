@@ -28,7 +28,7 @@ The output of each run is in [`results/`](results), also of those that fail.
 | 5 | `688bc3f` | The flash of the card, with its own bitstream: **T0 to T2 and T9 to T12 passed, 7 of 7**, with every negative control noticed. The flash is the same before and after |
 | 6 | `bcb866d` | The same RTL at **60 MHz**, all tests after one load, on another board than run 5: **13 of 14, so the run has not passed.** T8a failed: one of 11 reads of the thermometer gave an old value. The flash is the same before and after. [Result](#result-run-6) |
 | 7 | `c881a05` | Run 6 again on the same board, with more for the thermometer in T8a: **13 of 14, so the run has not passed.** T8a failed: 3 of 11 orders Convert T were not carried out, and the recording of the wire could not tell why. The flash is the same before and after. [Result](#result-run-7) |
-| 8 | not run yet | 60 MHz again, with the edges of the 1-Wire bus recorded by the chip itself in T8a, and a new test, T13: a clock from outside at up to 25 MHz. [Plan](#run-8-planned) |
+| 8 | `f0e2a26` | 60 MHz again on the same board, with the edges of the 1-Wire bus recorded by the chip in T8a, and a new test, T13: a clock from outside at up to 25 MHz. **15 of 15: the run has passed.** In T8a 2 of 11 reads are excused, as the recording shows the bit that Linux spoiled in each. The flash is the same before and after. [Result](#result-run-8) |
 
 Between runs 2 and 3 each test was tried alone on the loaded card ([`trials.txt`](results/trials.txt)). The chip passed. What
 was corrected, all of it outside the chip:
@@ -787,6 +787,40 @@ At 30 and at 60 MHz, if nothing else is said:
 - **Found by these checks and corrected before any run:** the recorder counted the first reset as a bit, or not, as `TIME` happened to be, and then kept one low less. And an interrupt between the opening of the PIO and the note that it has to be closed left it open.
 
 **Not checked before the run:** an order Convert T that Linux really spoils, as there was none in trial 3; the shape of the edges of the PIO on these wires; T3 to T7 and T8b with the programs as they are now.
+
+### Result: run 8
+
+**15 of 15, so the run has passed, and 2 of the 11 reads of the thermometer in T8a are excused:** Linux got the temperature from before, and the recording shows in each of the two a bit of Convert T that Linux held too long.
+Once, 2 January 2027, 10:33:32 to 10:45:14 UTC, the card of runs 6 and 7, the scripts of public commit `f0e2a26`. Log: [`run8.txt`](results/run8.txt), and the flash before and after: [`run8-dumps.txt`](results/run8-dumps.txt), both times `884fafb1…3c3e`.
+Every negative control was noticed, the guard had released the flash at the end, and the Pi was as before. It is the first run at 60 MHz in which all tests passed. **Runs 6 and 7 stay failed.**
+
+| Test | Result |
+|---|---|
+| T0, T1 | 59,997,622 Hz over 10 s of the Pi, TCK 299 to 303 kHz. 12 of 12 stages, and `CAP` was measured with 38 edges |
+| T2 to T5 | passed, UART up to 921,600 baud |
+| T6, T7 | 100 of 100 reads of each driver, and 20 of 20 of the DHT11 |
+| **T8a** | passed: 10 of 10 swaps, 106 reads of the memory and 215 of the temperature right. Thermometer: 9 reads right, 2 excused, 0 missed, 0 wrong. **22 of 22 recordings agree with the counters** |
+| T8b | 20 of 20 replacements, not one byte of 12,996 lost or wrong |
+| **T13** | passed: **not one of 230,880 words wrong**, SPI and I2S, at each rate up to 20 MHz, **and at 25, which was only measured** |
+| T9 to T12 | passed, the flash read at up to 30 MHz |
+
+**The two lost orders.** Both are in the log with all their edges:
+
+| Read | Bit of Convert T | Linux held it low | The data sheet allows | For our program a reset begins at |
+|---|---|---|---|---|
+| 3 | 43, a 0 | 715.9 µs | 120 | 384 |
+| 5 | 76, a 0 | 407.9 µs | 120 | 384 |
+
+In both the chip counted the second reset and no Convert T, as the edges say, and Linux saw a presence and a right CRC. In the nine others the order was whole on the wire and the chip carried it out. In trial 3, with the same scripts of T8a, none was lost.
+
+**What this says about runs 6 and 7:** the loss that they saw has here a cause that was measured. That theirs had the same one is likely, and it is not proved: run 6 had no recording, and that of run 7 was too coarse.
+
+**What it does not say:**
+
+- The recorder is in the chip under test. A fault of its clock or of its input pin would be in the recording too.
+- Nine whole orders, and eleven in trial 3, are few. That the chip never misses a good one rests on the simulation.
+- A real DS18B20 may lose an order with a shorter low than our program does.
+- In T13 the chip only listens. It does not answer the clock from outside. They are captures of up to 896 words, one direction, on one board at room temperature. 25 MHz worked in 40 captures of the run and 40 of trial 4, with 2.5 ns of margin by our count. It is no promise.
 
 ### Checked without the board
 
