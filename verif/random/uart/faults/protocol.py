@@ -1,6 +1,10 @@
-"""The smallest case of each fault that the random sessions of the UART found. A test here fails until the fault is gone.
+"""The smallest case of each fault that the random sessions of the UART found. A test here fails while its fault is there.
 
     COCOTB_TEST_FILTER=stop_loses_a_frame .venv/bin/python -B verif/bench/run.py verif/random/uart/faults
+
+The three below were faults of the program around a stop of the thread (`RUN`), and are corrected. The README now says:
+a stop in the middle of traffic can lose one frame in each direction, none comes twice, and the first byte received after
+it has `lost` set. Each test checks one of these sentences at every moment of the loop of the thread.
 """
 import sys
 from pathlib import Path
@@ -17,7 +21,8 @@ from quartet.board import Board                     # noqa: E402
 
 
 async def one_frame(dut, stop_after_ns):
-    """One frame comes, and the host stops the thread near its end for 30 us. What the host gets, and lost()."""
+    """One frame comes, and the host stops the thread near its end for 30 us. Then one more frame. What the host gets,
+    and lost()."""
     async with Chip(dut, {"uio0": 0, "ui3": 1}) as chip:
         chip.pull("uio0")
         chip.pull("ui3")
@@ -35,19 +40,31 @@ async def one_frame(dut, stop_after_ns):
         await chip.write(0, isa.sys_address("RUN"), 1)
         await sender
         await delay(50_000)
+        await peer.send_bytes([0x3C])
+        await delay(50_000)
         return await chip.host(lambda _: (port.receive(), port.lost()))
 
 
 @cocotb.test()
 async def stop_loses_a_frame(dut):
-    """`RUN` 0 and 1 while a frame arrives. The README says that a restart resumes: the frame comes, or lost() tells."""
-    silent = []
+    """`RUN` 0 and 1 while a frame arrives. The frame may be missing, and then the next one has `lost` set. In fact the
+    first frame after the start has it in any case. A stop between the flag of the frame and its read leaves the frame
+    in the line unit, where the next one pushes it out: then lost() says that the line unit lost one."""
+    first, second = lib.Received(0xA5, False, False, False), lib.Received(0x3C, False, False, False)
+    allowed = ([first, second._replace(lost=True)],         # the thread had stored the frame before the stop
+               [first._replace(lost=True), second],         # the frame waited in the line unit for the start
+               [second._replace(lost=True)])                # the stop caught the frame on its way into the ring
+    in_unit = 0
+    wrong, gone = [], 0
     for clocks in range(0, 480):                    # the write to RUN takes 4 us, and the frame ends after 9.5
         got, lost = await one_frame(dut, 2_000 + clocks * 1e9 / 60e6)
-        if not got and lost == (0, False):
-            silent.append(clocks)
-    assert not silent, (f"in {len(silent)} of 480 moments the frame is gone and lost() says (0, False): "
-                        f"stop {silent[0]} to {silent[-1]} clocks after 2 us into the frame")
+        gone += len(got) == 1
+        in_unit += lost[1]
+        if got not in allowed or lost[0] or (lost[1] and len(got) == 2):
+            wrong.append((clocks, got, lost))
+    assert not wrong, (f"in {len(wrong)} of 480 moments the host is not told what happened. "
+                       f"(clocks after 2 us into the frame, frames that the host got, lost()): {wrong[:2]}")
+    assert gone > in_unit > 0, "no stop caught the frame in both ways: this test does not reach the places that it is for"
 
 
 async def many_frames(dut, stop_after_ns):
@@ -76,14 +93,16 @@ async def many_frames(dut, stop_after_ns):
 
 @cocotb.test()
 async def stop_sends_a_frame_twice(dut):
-    """`RUN` 0 and 1 while frames leave. The README says that a restart resumes: each byte once."""
-    twice = []
+    """`RUN` 0 and 1 while frames leave. No byte comes twice, they stay in order, and at most one is missing."""
+    wrong, gone = [], 0
     for clocks in range(0, 216):                    # two frames of 108 clocks: every place of the loop of the thread
         seen = await many_frames(dut, 1_000 + clocks * 1e9 / 60e6)
-        if seen != list(range(40)):
-            twice.append((clocks, [b for a, b in zip(seen, seen[1:]) if a == b][:1], len(seen)))
-    assert not twice, (f"in {len(twice)} of 216 moments the wire did not carry the 40 bytes once each. "
-                       f"(clocks, byte seen twice, frames on the wire): {twice[:3]}")
+        gone += len(seen) == 39
+        if len(seen) < 39 or any(a >= b for a, b in zip(seen, seen[1:])) or not set(seen) <= set(range(40)):
+            wrong.append((clocks, [b for a, b in zip(seen, seen[1:]) if a >= b][:1], len(seen)))
+    assert not wrong, (f"in {len(wrong)} of 216 moments the wire did not carry the 40 bytes once each, less one. "
+                       f"(clocks, byte seen twice, frames on the wire): {wrong[:3]}")
+    assert gone, "no stop caught a byte: this test does not reach the place that it is for"
 
 
 async def after_overrun(dut, restart):

@@ -1,6 +1,3 @@
 # item | bin | reason
-uart.stopped.sending | True | open fault "stop": RUN 0 while a frame leaves can send it twice (faults/protocol.py, stop_sends_a_frame_twice). The sessions stop the thread only at rest until it is corrected
-uart.stopped.receiving | True | open fault "stop": RUN 0 while a frame arrives can lose it without a word (faults/protocol.py, stop_loses_a_frame)
-uart.stopped.frames | more | the same open fault: at rest the length of the stop does not count
-uart.stopped.sending x receiving | * x True | the same open fault
-uart.stopped.sending x receiving | True x * | the same open fault
+uart.ring.fill x host reads now | empty x True | cannot happen: a read of the host that finds the ring empty takes nothing, so the ring holds the same before and after it
+uart.glitch.width x rate | 1/4 to 1/2 bit x highest | not promised: a bit is 12 or 13 clocks, the chip looks at the start bit 6 clocks after its edge and sees the edge up to 3 clocks late, so a pulse of more than 0.19 bit can pass for a start bit. The README gives no limit for pulses (finding, PLAN.md row U10)
