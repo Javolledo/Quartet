@@ -1,3 +1,3 @@
 # item | bin | reason
-spi.stop.when x host | between two calls of a select x right data | cannot happen: the select goes high when the thread starts again (README), so the host is told, or it is the open fault "cut" of faults/protocol.py
+spi.stop.when x host | between two calls of a select x right data | cannot happen: the select goes high when the thread starts again (README), so the host is told in its next call
 spi.stop.when x host | at rest x told | cannot happen: the select of the host is over and its calls have returned, so there is nothing to tell. The next select must work, and it does: at rest x right data
