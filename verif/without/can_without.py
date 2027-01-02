@@ -170,17 +170,17 @@ def example_with_work(source, between=2, steps=3, bit=60):
     change("call  word                  ; 11 bits of identifier, RTR or SRR, IDE", "call  word13")
     change("call  resize                ; 16 bits of identifier", "call  resize16")
     change("call  resize                ; 2 bits of identifier, RTR, r1, r0, DLC", "call  resize9")
-    change("        waite LU.RXF | LU.EV1\n", "\n".join([*early("crc", 15, 14, "crc_end"), "crc_end: waite LU.RXF | LU.EV1", ""]))
-    alone = ["or osr, osr", "bn word"]                      # in the arbitration of our frame there is more to do
+    change("        waite LU.RXF | LU.EV1\n", "\n".join([*early("crc", 15, 15, "crc_end"), "crc_end: waite LU.RXF | LU.EV1", ""]))
+    alone = ["cmpi osr, K_SENDER", "bn {}"]                 # in the arbitration of our frame there is more to do
     change("        call  count                 ; adds 0.", "        call  near_count            ; adds 0.")
     change("bnz   join\n", "bnz near_join\n")
     change("bnz   overload\n", "bnz near_overload\n")
     change("settled: jr   r1\n", "\n".join([              # here, because a jump reaches 256 words
         "settled: jr r1", "near_count: jmp count", "near_overload: jmp overload", "near_join: jmp join",
         "word8:", *early("8", 8, 14, "word"),
-        "word13:", *alone, *early("13", 10, 20, "word"),
-        "resize16: st r0, LU.CTRL", *alone, *early("16", 16, 14, "word"),
-        "resize9: st r0, LU.CTRL", *alone, *early("9", 9, 14, "word"), ""]))
+        "word13:", alone[0], alone[1].format("word"), *early("13", 10, 20, "word"),
+        "resize16:", alone[0], alone[1].format("resize"), "st r0, LU.CTRL", *early("16", 16, 14, "word"),
+        "resize9:", alone[0], alone[1].format("resize"), "st r0, LU.CTRL", *early("9", 9, 14, "word"), ""]))
     change("        jal   r1, settle\n        ld    r0, [REQUEST]\n; From", "\n".join([    # nobody sends. A frame has 13 bits for us to come
         "jal r1, settle", *[line.format("r0") for line in STEP] * 8, "ld r0, [REQUEST]", "; From"]))
     return source

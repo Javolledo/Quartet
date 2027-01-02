@@ -808,7 +808,7 @@ FREE = {
         "thread": ((12,),), "wires": ((12,), in_loops("waite LU.TXE"), (24,), (27,)),
         "example": ((12,), in_source(uart.example_with_work), (4,), (5,))}),
     "can": (can_rate, can_lesson, can_talk, {
-        "thread": ((60, 24),), "wires": ((60, 32),), "example": ((60, None), in_source(can.example_with_work), (2, 3), (4, 1))}),
+        "thread": ((60, 24),), "wires": ((60, 32),), "example": ((60, None), in_source(can.example_with_work), (4, 1), (5, 3))}),
     "usb_low_speed": (usb_rate, usb_lesson, usb_talk, {
         "thread": ((40,), in_loops("waitp DM, 0"), (4,), (6,)), "wires": ((40,), in_loops("waitp DM, 0"), (3,), (4,)),
         "example": ((40,), in_usb, (30, 3), (30, 4))}),
