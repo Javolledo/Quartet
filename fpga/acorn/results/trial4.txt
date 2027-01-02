@@ -1,0 +1,100 @@
+10:21:53      -   header    commit  [3d2ad2084e07429036b1c75d5c10cc9c7abd1e3b]
+10:21:53      -   header    SHA-256 of the bitstream  [1ea74a464bb140de956c2439738b19a2d9aa977fe1dfd095dd87a468c575d76f]
+10:21:53      -   header    kernel  [6.12.119+rpt-rpi-v8]
+10:21:53      -   header    seeds  [100, 2001-2002, 3001-3005, 4001-4011, 5001-5002, 6001, 8001-8004, 9001, 13001-13002]
+10:21:53      -   header    started  [2027-01-02 10:21:53 +0000]
+10:21:53      -   header    dry run  [False]
+10:21:53      T0  start     T0: load the bitstream and try the host port. Negative control: `acorn.py id` before the load must fail.  [limit 300 s]
+10:21:54 PASS T0  control   acorn.py id before the load fails: noticed  [RuntimeError: USER2 answers 0x0000 instead of 0xAC07: is the bitstream loaded?]
+10:21:54 PASS T0  condition the SHA-256 of the file on the Pi is in pi/bitstreams.py  [1ea74a464bb140de956c2439738b19a2d9aa977fe1dfd095dd87a468c575d76f]
+10:21:54 PASS T0  condition nothing holds quartet-acorn-vivado-d20-base.bit
+10:23:26 PASS T0  condition the loader ends with done 1  [ir: 1 isc_done 1 isc_ena 0 init 1 done 1]
+10:23:26      T0  info      time of the load, s  [92.8]
+10:23:27 PASS T0  condition id: the clock is 60000000 Hz  [60000000]
+10:23:27 PASS T0  condition id: ID is 0x5112  [0x5112]
+10:23:27 PASS T0  condition id: SIZE is 0x0102  [0x102]
+10:23:37 PASS T0  condition TIME advances at 60 MHz within 0.5 %, over 10 s of the Pi  [60002747]
+10:23:37 PASS T0  condition cluster 0: 1,024 words of seed 100 read back equal  [0 wrong]
+10:23:37      T0  info      cluster 0: write 66 ms, read 45 ms, so TCK is about kHz  [296]
+10:23:37 PASS T0  condition cluster 1: 1,024 words of seed 100 read back equal  [0 wrong]
+10:23:37      T0  info      cluster 1: write 64 ms, read 45 ms, so TCK is about kHz  [299]
+10:23:37 PASS T0  condition cluster 0 keeps its first word after the write to 1 (not in PLAN.md)
+10:23:37 PASS T0  condition HERR stays 0  [0]
+10:23:37 PASS T0  condition its negative control ran
+10:23:37 PASS T0  end       passed  [104 s]
+10:23:37      T1  start     T1: the self-test of the chip, through the virtual pins. Negative control: told that the clock is  [limit 420 s]
+10:23:49      T1  info      PASS host      8 checks (2 clusters)
+10:23:49      T1  info      PASS registers 48 checks
+10:23:49      T1  info      PASS memory    8 checks
+10:23:49      T1  info      PASS sum       2 checks
+10:23:49      T1  info      PASS threads   388 checks
+10:23:49      T1  info      PASS paths     120 checks
+10:23:49      T1  info      PASS deadline  12 checks
+10:23:49      T1  info      PASS pins      326 checks
+10:23:49      T1  info      PASS mail      25 checks
+10:23:49      T1  info      PASS lines     248 checks
+10:23:49      T1  info           efpga     36 edges for CAP: the link took 40268 to 41611 clocks around one, 61 to 63 % of a turn of CAP; a wrong CAP would pass with a chance of 0.014
+10:23:49      T1  info      PASS efpga     3148 checks
+10:23:49      T1  info      PASS groups    44 checks
+10:23:49      T1  info      12 of 12 stages passed
+10:23:49 PASS T1  condition all 12 stages of the self-test pass  [12 of 12, exit 0]
+10:23:49      T1  info      PASS host      8 checks (2 clusters)
+10:23:49      T1  info      FAIL deadline  cluster 0: 20 periods of the wave take 20000 us instead of 10000: clock of the chip? (and 1 more)
+10:23:49      T1  info      1 of 2 stages passed
+10:23:49 PASS T1  control   chip_hz=120 MHz fails in deadline: noticed  [cluster 0: 20 periods of the wave take 20000 us instead of 10000: clock of the chip?]
+10:23:49 PASS T1  condition its negative control ran
+10:23:49 PASS T1  end       passed  [12 s]
+10:23:49      T2  start     T2: the four wires, driven by the chip, by the Pi, as open drain, and released.  [limit 150 s]
+10:23:50 PASS T2  condition J2 (a) the chip drives, the Pi reads, seed 2001  [0 of 64 bits wrong]
+10:23:50 PASS T2  control   J2 (a) with the wire not connected fails: noticed  [36 of 64 bits wrong]
+10:23:51 PASS T2  condition J2 (b) the Pi drives, the chip reads, seed 2002  [0 of 64 bits wrong]
+10:23:52 PASS T2  condition J2 (c) open drain pulls low and releases  [0 of 128 bits wrong]
+10:23:52 PASS T2  condition J2 (d) reads 0 connected to a pin at 0, and 1 once released  [[0, 1]]
+10:23:52      T2  info      J2 released, with the pull-down of the Pi against the pull-up of the FPGA  [1]
+10:23:52 PASS T2  condition K2 (a) the chip drives, the Pi reads, seed 2001  [0 of 64 bits wrong]
+10:23:53 PASS T2  control   K2 (a) with the wire not connected fails: noticed  [36 of 64 bits wrong]
+10:23:53 PASS T2  condition K2 (b) the Pi drives, the chip reads, seed 2002  [0 of 64 bits wrong]
+10:23:54 PASS T2  condition K2 (c) open drain pulls low and releases  [0 of 128 bits wrong]
+10:23:54 PASS T2  condition K2 (d) reads 0 connected to a pin at 0, and 1 once released  [[0, 1]]
+10:23:54      T2  info      K2 released, with the pull-down of the Pi against the pull-up of the FPGA  [1]
+10:23:55 PASS T2  condition J5 (a) the chip drives, the Pi reads, seed 2001  [0 of 64 bits wrong]
+10:23:55 PASS T2  control   J5 (a) with the wire not connected fails: noticed  [36 of 64 bits wrong]
+10:23:56 PASS T2  condition J5 (b) the Pi drives, the chip reads, seed 2002  [0 of 64 bits wrong]
+10:23:57 PASS T2  condition J5 (c) open drain pulls low and releases  [0 of 128 bits wrong]
+10:23:57 PASS T2  condition J5 (d) reads 0 connected to a pin at 0, and 1 once released  [[0, 1]]
+10:23:57      T2  info      J5 released, with the pull-down of the Pi against the pull-up of the FPGA  [1]
+10:23:57 PASS T2  condition H5 (a) the chip drives, the Pi reads, seed 2001  [0 of 64 bits wrong]
+10:23:58 PASS T2  control   H5 (a) with the wire not connected fails: noticed  [36 of 64 bits wrong]
+10:23:58 PASS T2  condition H5 (b) the Pi drives, the chip reads, seed 2002  [0 of 64 bits wrong]
+10:23:59 PASS T2  condition H5 (c) open drain pulls low and releases  [0 of 128 bits wrong]
+10:23:59 PASS T2  condition H5 (d) reads 0 connected to a pin at 0, and 1 once released  [[0, 1]]
+10:23:59      T2  info      H5 released, with the pull-down of the Pi against the pull-up of the FPGA  [1]
+10:23:59 PASS T2  condition its negative control ran
+10:23:59 PASS T2  end       passed  [10 s]
+10:23:59      T13 start     T13: the chip listens to a serial clock that the PIO of the Pi makes, at 1 to 25 MHz: SPI with a select, and I2S.  [limit 240 s]
+10:23:59      T13 info      the four GPIOs before T13  [{3: {'function': 'no', 'drive': None, 'pull': 'pu', 'name': 'none'}, 4: {'function': 'no', 'drive': None, 'pull': 'pu', 'name': 'none'}, 14: {'function': 'a4', 'drive': None, 'pull': 'pn', 'name': 'TXD0'}, 15: {'function': 'a4', 'drive': None, 'pull': 'pu', 'name': 'RXD0'}}]
+10:24:00 PASS T13 condition the PIO has the four wires, with the clock low and the select high  [['a7', 'a7', 'a7', 'a7'], levels {3: 1, 4: 0, 14: 0, 15: 0}]
+10:24:01 PASS T13 condition SPI listen at 1.0 MHz, it has to pass: 20 captures equal, word by word and in their CRC  [0 of 20560 words wrong; 3408 bits took 3226 us in the kernel, and without a pause they are 3408]
+10:24:01 PASS T13 condition SPI listen at 5.0 MHz, it has to pass: 20 captures equal, word by word and in their CRC  [0 of 20560 words wrong; 3280 bits took 653 us in the kernel, and without a pause they are 656]
+10:24:02 PASS T13 condition SPI listen at 10.0 MHz, it has to pass: 20 captures equal, word by word and in their CRC  [0 of 20560 words wrong; 3456 bits took 370 us in the kernel, and without a pause they are 346]
+10:24:03 PASS T13 condition SPI listen at 14.3 MHz, it has to pass: 20 captures equal, word by word and in their CRC  [0 of 20560 words wrong; 2816 bits took 226 us in the kernel, and without a pause they are 197]
+10:24:04 PASS T13 condition SPI listen at 20.0 MHz, it has to pass: 20 captures equal, word by word and in their CRC  [0 of 20560 words wrong; 2960 bits took 186 us in the kernel, and without a pause they are 148]
+10:24:04      T13 info      SPI listen at 25.0 MHz, only measured: 20 captures equal, word by word and in their CRC: yes  [0 of 20560 words wrong; 2944 bits took 153 us in the kernel, and without a pause they are 118]
+10:24:04 PASS T13 control   SPI listen: one bit changed on its way, in each transfer: noticed  [4 of 1028 words wrong]
+10:24:04 PASS T13 control   SPI listen: with the clock wire released nothing arrives: noticed  [1028 of 1028 words wrong]
+10:24:04 PASS T13 condition the PIO has the four wires, with the clock low and the select high  [['a7', 'a7', 'a7', 'a7'], levels {3: 1, 4: 0, 14: 0, 15: 0}]
+10:24:06 PASS T13 condition I2S receive at 1.0 MHz, it has to pass: 20 captures equal, word by word and in their CRC  [0 of 17920 words wrong; 14496 bits took 14392 us in the kernel, and without a pause they are 14496]
+10:24:07 PASS T13 condition I2S receive at 5.0 MHz, it has to pass: 20 captures equal, word by word and in their CRC  [0 of 17920 words wrong; 14496 bits took 2937 us in the kernel, and without a pause they are 2899]
+10:24:08 PASS T13 condition I2S receive at 10.0 MHz, it has to pass: 20 captures equal, word by word and in their CRC  [0 of 17920 words wrong; 14496 bits took 1511 us in the kernel, and without a pause they are 1450]
+10:24:09 PASS T13 condition I2S receive at 14.3 MHz, it has to pass: 20 captures equal, word by word and in their CRC  [0 of 17920 words wrong; 14496 bits took 1062 us in the kernel, and without a pause they are 1015]
+10:24:10 PASS T13 condition I2S receive at 20.0 MHz, it has to pass: 20 captures equal, word by word and in their CRC  [0 of 17920 words wrong; 14496 bits took 778 us in the kernel, and without a pause they are 725]
+10:24:11      T13 info      I2S receive at 25.0 MHz, only measured: 20 captures equal, word by word and in their CRC: yes  [0 of 17920 words wrong; 14496 bits took 641 us in the kernel, and without a pause they are 580]
+10:24:11 PASS T13 control   I2S receive: one bit changed on its way, in each transfer: noticed  [1 of 896 words wrong]
+10:24:11 PASS T13 control   I2S receive: with the clock wire released nothing arrives: noticed  [896 of 896 words wrong]
+10:24:11      T13 info      the four GPIOs at the end  [{3: {'function': 'no', 'drive': None, 'pull': 'pu', 'name': 'none'}, 4: {'function': 'no', 'drive': None, 'pull': 'pu', 'name': 'none'}, 14: {'function': 'a4', 'drive': None, 'pull': 'pn', 'name': 'TXD0'}, 15: {'function': 'a4', 'drive': None, 'pull': 'pu', 'name': 'RXD0'}}]
+10:24:11 PASS T13 condition function, direction and pull of the four GPIOs are as before T13
+10:24:11 PASS T13 condition its negative control ran
+10:24:11 PASS T13 end       passed  [12 s]
+10:24:12 PASS END condition the guard has released the flash: a Reset or a load may come
+10:24:12 PASS END condition the pins and the overlays of the Pi are as before
+10:24:12 PASS -   summary   4 of 4 tests passed  [T0=pass T1=pass T2=pass T13=pass]

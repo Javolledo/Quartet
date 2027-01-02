@@ -743,7 +743,7 @@ For each program and rate there are 20 captures of random data, seeds 13001 and 
 
 **Pass:** not one word wrong in the 20 captures of both programs at each rate up to 20 MHz, both negative controls noticed in both programs, and the four GPIOs as before. At 25 MHz the log has the number of wrong words, and that is the result.
 
-**Negative controls:** one bit changed on its way has to give a wrong word and another CRC. With the clock wire released nothing arrives.
+**Negative controls:** one bit changed on its way, in each transfer, has to give as many wrong words, and another CRC. With the clock wire released nothing arrives.
 
 **A rate that fails** is sent once more with data that change only once in 8 or 32 bits. If that fails too, the clock is not seen, and if it does not, the data come too late. This tells more about the error and does not change the result.
 
@@ -760,6 +760,18 @@ A trial is not a run and does not count for one. Each is here, also if it fails.
 |---|---|---|---|---|
 | 1 | 2 January 2027, 09:29:11 to 09:29:21 UTC | `pi/pio.py` alone: a state machine, no pin taken, no file written, no root. Nobody was there | 262,144 bits need 262,079 µs at 1 MHz and 10,616 at 25 MHz, where 262,144 and 10,486 are computed. So the clock of the PIO is 200 MHz, and the kernel fills the FIFO without a gap that can be seen in these times | nothing |
 | 2 | 2 January 2027, 10:01:31 to 10:01:37 UTC | The same again, as the way in which `pi/pio.py` opens the PIO had changed | The same times, within 5 µs | nothing |
+| 3 | 10:14:54 to 10:17:31 UTC, with our bitstream: [`trial3.txt`](results/trial3.txt) | T0, T1, T2, T8a and T13, then release and Reset. 4 of 5 passed | **T8a passed.** 11 of 11 reads right, and all 22 recordings say what the counters did. Linux pulls a 1 low for 10.7 to 13.4 µs, and not for the 6 that it asks for. Four zeros were low for 200 to 356 µs, which the data sheet does not allow, and the chip took them: its limit is 384. In one read a bit was low for 6,940 µs: a reset for the chip, and Linux sent the order again. No order Convert T was lost. **T13 failed: not one word arrived**, at no rate and with both programs | T13, see below |
+| 4 | 10:21:53 to 10:24:12 UTC, with our bitstream: [`trial4.txt`](results/trial4.txt) | T0, T1, T2 and T13, then release and Reset. 4 of 4 passed | **Not one of 230,880 words wrong:** SPI and I2S, 20 captures at each of the six rates, **at 25 MHz too**. The PIO had its pins, and the GPIOs came back as they were | nothing |
+
+
+**What trial 3 showed in the scripts.** No limit of T8a and no rate of T13 has changed.
+
+- **The PIO ran and had no pins.** `pi/pio.py` used the call that makes a pin a plain GPIO (50), and not the one that gives it to the PIO (51, function 7). The fake could not see it, as its PIO takes the pins by itself. Now T13 reads, before it sends anything, that the four GPIOs have the function of the PIO,
+  the clock is low and the select is high. If not, T13 fails there. New planted fault: a PIO without pins.
+- **The control "one bit changed" was noticed with every word wrong,** so it said nothing. Now only as many words may be wrong as bits were changed: one in each transfer, 4 for SPI and 1 for I2S.
+- **The comparison of the GPIOs at the end had those of JTAG in it,** which OpenOCD changes while it runs. Now it is the four of the wires, and the end of the run compares all of them, as before. The fake changes those of JTAG too.
+- **The kernel was late now and then,** up to 1.3 ms more in the longest transfer. The simulation had no such pause. Now it has, in one word of 20 and for up to 0.3 ms, at 20 and 25 MHz: no bit is lost.
+- **After the Reset `look.py` said that somebody was there.** It was a service that the site starts on each Pi, for demo boards that this one does not have. Trial 4 waited until that was clear. `look.py` now knows it, by its system service and not by its command line, which a visitor could copy.
 
 #### Checked without the board
 
@@ -770,11 +782,11 @@ At 30 and at 60 MHz, if nothing else is said:
   A chip that misses a good order, and a full memory, excuse nothing. One good order on the RTL at 60 MHz.
 - **T13** ([`sim/pio`](sim/pio/protocol.py)), with the words and the configuration that the PIO gets, run clock by clock at 200 MHz. At 60 MHz both programs receive every word at all six rates, with the chip 100 ppm slow, and with it 100 ppm fast and each rising edge 1 ns late. Once each on the RTL.
   At 25 MHz they still do with the rising edges up to 3 ns early or late, and lose words at 4 ns late, and with halves of 15 ns. A chip that still drives a wire is noticed before the PIO takes it. At 30 MHz the chip has to hear up to 10 MHz, and does.
-- **`pi/dry.py`**: the 15 tests on the fake Pi, and 54 planted faults, each noticed. For T8a, among others: an order that the chip misses, one that Linux spoils (that one passes, and is in the log as lost), a full memory, no recording, one reset more, no answer. For T13: the PIO open or taken by
+- **`pi/dry.py`**: the 15 tests on the fake Pi, and 55 planted faults, each noticed. For T8a, among others: an order that the chip misses, one that Linux spoils (that one passes, and is in the log as lost), a full memory, no recording, one reset more, no answer. For T13: the PIO open or taken by
   another process, a wire that the chip drives, a wrong bit, a clock that is not needed, an error of the kernel in the middle, and a GPIO that does not come back. After an error and after a Ctrl-C the Pi is as before.
 - **Found by these checks and corrected before any run:** the recorder counted the first reset as a bit, or not, as `TIME` happened to be, and then kept one low less. And an interrupt between the opening of the PIO and the note that it has to be closed left it open.
 
-**Not checked before the run:** the PIO with its pins, and so the shape of its edges on these wires; the recorder on a real order of Linux; how many orders Linux spoils when nothing else keeps a core busy.
+**Not checked before the run:** an order Convert T that Linux really spoils, as there was none in trial 3; the shape of the edges of the PIO on these wires; T3 to T7 and T8b with the programs as they are now.
 
 ### Checked without the board
 
