@@ -27,7 +27,7 @@ KEYBOARD_SET = sessions.Group("ps2.kbd.set", {"scale": {"fast": (0, 0.85), "midd
                                               "turn": sessions.TURN, "part": sessions.PART}, crosses=[("scale", "turn"), ("turn", "part")])
 # Faults that were found and wait for their correction. KNOWN= (empty) makes them fail.
 # late_give_up: after the tenth clock the keyboard does not look at the clock line any more. It takes a byte that the computer has withdrawn
-KNOWN = set(os.getenv("KNOWN", "late_give_up").split())
+KNOWN = set(os.getenv("KNOWN", "").split())
 known = Counter()
 ACK, RESEND, ECHO = 0xFA, 0xFE, 0xEE
 ONE_VALUE, MORE_VALUES = (0xED, 0xF0, 0xF3), (0xFB, 0xFC, 0xFD)

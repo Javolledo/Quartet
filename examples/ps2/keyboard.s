@@ -132,8 +132,15 @@ stop:   tstp DATA, 1
         call rest
         djnz r2, stop
         jmp idle
-ack:    lo DATA
-        call clock              ; all of the command is here: a host that holds CLK now gets its answer later
+ack:    tstp CLK, 0
+        bnz idle
+        lo DATA
+        ld r1, [SETUP]
+        sync r1
+        waitt r1
+        tstp CLK, 0
+        bnz stopped             ; the host withdrew the byte before the eleventh clock
+        call pulse              ; all of the command is here: a host that holds CLK now gets its answer later
         hi DATA
         mov r1, r3
         andi r1, SIZE-1
@@ -189,7 +196,9 @@ answer: st r1, [REPLY]
 clock:  ld r1, [SETUP]
         sync r1
         waitt r1
-        lo CLK
+        tstp CLK, 0
+        bnz aborted
+pulse:  lo CLK
         ld r1, [LOW]
         sync r1
         waitt r1
@@ -198,6 +207,7 @@ clock:  ld r1, [SETUP]
         sync r1
         waitt r1
         tstp CLK, 0
+aborted:
         ret
 rest:   ld r1, [REST]
         sync r1

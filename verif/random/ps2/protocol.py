@@ -104,7 +104,7 @@ async def early_answer(dut):
     await smallest(dut, "host", body, host_hz=500_000)         # a slow link: 0.1 ms for each word, as through USB
 
 
-@cocotb.test(skip=not os.getenv("FOUND"))
+@cocotb.test()
 async def late_give_up(dut):
     """The computer sends F4 and takes the clock 15 us after the tenth one, before the keyboard has acknowledged. CH, "Host-to-Device": the
     device gives up the byte. Ours answers FA."""
