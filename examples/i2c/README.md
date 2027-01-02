@@ -17,7 +17,7 @@ Eeprom24C02(i2c).write(16, b"hello"); print(Eeprom24C02(i2c).read(16, 5))
 sensor.set(0, 2500); print(i2c.transfer(0x2B, [0], read=2))
 ```
 
-One thread each. Controller: 254 program words, 256 data words; 99.3, 394.7 and 883.2 kbit/s (slowest pull-ups); `ppm=0`: 1000 kbit/s without rise, 884 kbit/s at 120 ns; sustained 79 and 59 kB/s (write, read).
+One thread each. Controller: 256 program words, 256 data words; 99.3, 394.7 and 883.2 kbit/s (slowest pull-ups); `ppm=0`: 1000 kbit/s without rise, 884 kbit/s at 120 ns; sustained 79 and 59 kB/s (write, read).
 
 Target: 189 program words, 132 data words, up to 492 kbit/s; 1179 kbit/s with the line unit (`speed`>400,000): 15 LUTs, 168 program words. No stretching.
 

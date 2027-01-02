@@ -497,6 +497,21 @@ async def slower_controller(dut):
         chip.report.clean()
 
 
+@cocotb.test()
+async def shared_repeated_start(dut):
+    """Both read the same two bytes. Neither loses the bus at the repeated START."""
+    async with Chip(dut, ROUTES) as chip:
+        bench = Bench(chip, 400_000, rise_ns=0, free_us=8)
+        bench.sensor(registers={3: 0x96, 4: 0x0F})
+        await bench.load()
+        rival = Rival(chip, "fast")
+        other = chip.spawn(rival.transfer(SENSOR, [3], 2))
+        got = await bench.transfer(SENSOR, [3], read=2)
+        assert got == bytes((await other).data) == bytes([0x96, 0x0F])
+        assert bench.i2c.lost == 0
+        chip.report.clean()
+
+
 # (our transfer, theirs): the first difference decides, and theirs has the 0 there.
 def arbitration_cases():
     cases = {}
