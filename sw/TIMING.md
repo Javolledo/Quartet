@@ -21,7 +21,7 @@ Assumptions go next to the instruction, and the report repeats them:
 |---|---|
 | `;@ r0 = 8..260` | The values that a register can have here |
 | `;@ r6 = 0 or 40..90` | One range or another: each one is followed by itself |
-| `;@ r5 = kept` | This word of the page still has what the thread stored there, such as the return address of a `call` |
+| `;@ r5 = kept` | This word of the page still has what the thread stored there, such as the return address of a `call` or one number |
 | `;@ r3 = now - 0..50` | The register has a time, so many clocks ago |
 | `;@ wait ..90` | This wait ends within 90 clocks |
 | `;@ turns 8` | This jump is taken 8 times in a row at most |

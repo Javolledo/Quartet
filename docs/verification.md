@@ -146,7 +146,7 @@ The run has failed all the same, because one condition was not met: for the way 
 input with which the program is late. Nearly all the deadlines depend on values that the host writes, such as the length of a bit, so the tool needs their range in [a note](../verif/timing/examples.txt). The examples have 197 deadlines. 167 are proved and the other 30 may be late on purpose: each note
 says why. Without the notes 24 are proved. [A second check](../verif/timing/ranges.py) builds each driver with extreme and random settings and compares what it writes with
 the notes. It found settings that the drivers accepted and that made the program late, and notes that were not true. Is the tool right? 1,450 random programs ran on the
-C++ model: none that was proved was ever late, and with one clock less than the tool asks for, the tool refuses all of them. 29 broken copies of the tool are all caught.
+C++ model: none that was proved was ever late, and with one clock less than the tool asks for, the tool refuses all of them. 31 broken copies of the tool are all caught.
 
 **An assumption that hid mistakes.** At first a transfer of the host took 7 clocks on the model. On the wire it takes 360 at 8 MHz. Every test passed. With the true time seven of them failed: two promised more Ethernet
 frames per second than the host can fetch, and the others needed a host that answers at once. The model now takes the same time as the pins, and one test measures it.

@@ -26,17 +26,21 @@ ORDER = [timing.UNREACHED, timing.PROVED, timing.ACCEPTED, timing.ASSUME, timing
 def read_notes(path):
     """{file: (pins, [(code, which or None, note)], [{name: value} of each case], [(old, new) text that the driver changes])}
 
-    A file can come again with a name for the change: `i2c/controller.s:fast`."""
+    A line `+` is a case. With lines `x` after them, each `+` goes with each `x`. A file can come again with a name for the change: `i2c/controller.s:fast`."""
     out = {}
     for line in path.read_text().splitlines():
         if line.startswith("="):
             name, *pins = line[1:].split()
-            notes, cases, changes = [], [], []
+            notes, cases, changes, plus, times = [], [], [], [], []
             out[name] = dict(pin.split("=") for pin in pins), notes, cases, changes
         elif line.startswith("~"):
             changes.append(tuple(part.strip() for part in line[1:].split("->")))
         elif line.startswith("+"):
-            cases += all_cases(line[1:].split())
+            plus += all_cases(line[1:].split())
+            cases[:] = plus
+        elif line.startswith("x "):
+            times += all_cases(line[1:].split())
+            cases[:] = [{**one, **other} for one in plus for other in times]
         elif line.strip() and not line.startswith("#"):
             code, _, note = line.rpartition(" | ")
             code, _, which = code.partition("#")
@@ -92,33 +96,24 @@ def of_case(notes, case):
     return [(code, which, note.format(**case)) for code, which, note in notes]
 
 
-def worst(analyses):
+def worst(results):
     """(counts, smallest slack) of the same program in several cases: each deadline counts once, as in its worst case."""
     counts, slacks = dict.fromkeys(timing.MEANING, 0), []
-    for key in analyses[0].checks:
-        checks = [analysis.checks[key] for analysis in analyses]
-        status = max((check.status for check in checks), key=ORDER.index)
+    for key in results[0]:
+        status = max((result[key][0] for result in results), key=ORDER.index)
         if key[1] == "lost" and status in (timing.PROVED, timing.UNREACHED):
             continue
         counts[status] += 1
-        slacks += [check.slack for check in checks if check.status == timing.PROVED and key[1] != "lost"]
+        slacks += [slack for have, slack in (result[key] for result in results) if have == timing.PROVED and key[1] != "lost"]
     return counts, min((slack for slack in slacks if slack is not None), default=None)
 
 
 def run(job):
-    """Counts of one program, with and without notes, and the full report with them."""
-    name, pins, notes, cases, changes = job
-    source = source_of(name, changes)
-    plain = timing.analyse(source, str(name), pins=pins)
-    if not notes:
-        return name, plain.counts(), *worst([plain]), plain.report()
-    analyses = [timing.analyse(with_notes(source, of_case(notes, case)), str(name), pins=pins) for case in cases or [{}]]
-    titles = ["With %s\n" % ", ".join("%s = %s" % pair for pair in case.items()) for case in cases] or [""]
-    shown = [pair for pair in zip(titles, analyses) if not pair[1].good()] or [(titles[0], analyses[0])]
-    report = "\n".join(title + analysis.report() for title, analysis in shown[:5])
-    if len(cases) > len(shown[:5]):
-        report += "\n%d cases, and these are the first ones that are not proved, or one of them if all are" % len(cases)
-    return name, plain.counts(), *worst(analyses), report
+    """One case of a program, or the program without notes: [name, {deadline: (status, slack)}, good, report]."""
+    name, pins, notes, case, changes = job
+    analysis = timing.analyse(with_notes(source_of(name, changes), of_case(notes, case)), str(name), pins=pins)
+    title = "With %s\n" % ", ".join("%s = %s" % pair for pair in case.items()) if case else ""
+    return name, {key: (check.status, check.slack) for key, check in analysis.checks.items()}, analysis.good(), title + analysis.report()
 
 
 def main():
@@ -136,8 +131,21 @@ def main():
         if TIMED.search("\n".join(map(code_of, (ROOT / "examples" / name).read_text().splitlines()))):
             sys.exit("%s is only a part of a program, and now it has a deadline" % name)
     files = [name for name in files if name not in parts]
+    jobs = []
+    for name in files:
+        pins, known, cases, changes = notes.get(name, ({}, [], [], []))
+        jobs.append((name, pins, [], {}, changes))
+        jobs += [(name, pins, known, case, changes) for case in cases or [{}] if known]
     with ProcessPoolExecutor(args.jobs) as pool:
-        results = list(pool.map(run, [(name, *notes.get(name, ({}, [], [], []))) for name in files]))
+        done = list(pool.map(run, jobs, chunksize=4))
+    results = []
+    for name in files:
+        plain, *noted = [result for result in done if result[0] == name]
+        noted = noted or [plain]
+        shown = [report for _, _, good, report in noted if not good][:5] or [noted[0][3]]
+        if len(noted) > len(shown):
+            shown.append("%d cases, and these are the first ones that are not proved, or one of them if all are" % len(noted))
+        results.append((name, worst([plain[1]])[0], *worst([result[1] for result in noted]), "\n".join(shown)))
     row = "%-32s" + " %15s" * len(COLUMNS) + " %9s"
     print("Each cell: as the source is > with the notes of examples.txt")
     print(row % ("", *COLUMNS.values(), "smallest"))

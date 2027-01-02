@@ -20,7 +20,8 @@ import examples                                 # noqa: E402
 from quartet import asm, isa, link, timing      # noqa: E402
 from quartet.board import Board, BoardError     # noqa: E402
 
-HZ = 60_000_000
+HZ, LOWEST_HZ = 60_000_000, 1_000_000
+PJDL_HZ = 6_000_000                     # with less, the receiver is late, and its driver does not refuse it
 programs = {}
 
 
@@ -87,6 +88,16 @@ def between(rng, low, high):
     return rng.choice((low, high, rng.uniform(low, high), low * (high / low) ** rng.random()))
 
 
+def clock(rng, first):
+    """A clock of the chip that somebody may use: 60 MHz at first, and then any, from 1 MHz."""
+    return HZ if first else round(between(rng, LOWEST_HZ, HZ))
+
+
+def at(what, hz):
+    """A driver may refuse another clock, but not its normal one."""
+    return what.rstrip("?") + (" at %.2f MHz?" % (hz / 1e6) if hz != HZ or what.endswith("?") else "")
+
+
 def simple(add, done=None, use=None, **settings):
     def build(look):
         board = Board(2)
@@ -102,45 +113,52 @@ def simple(add, done=None, use=None, **settings):
 
 def can(rng, first):
     module = driver("can/can")
+    hz = clock(rng, first)
     for bit in (60, 2849, rng.randint(60, 2849)):
-        yield "a bit of %d clocks" % bit, {"can/can.s": 0}, simple(module.add, rate=HZ / bit)
+        yield at("a bit of %d clocks" % bit, hz), {"can/can.s": 0}, simple(module.add, rate=hz / bit, hz=hz)
     rate = between(rng, 1_000, 2_000_000)
-    yield "rate %.0f?" % rate, {"can/can.s": 0}, simple(module.add, rate=rate)
+    yield at("rate %.0f?" % rate, hz), {"can/can.s": 0}, simple(module.add, rate=rate, hz=hz)
 
 
 def i2c(rng, first):
     module = driver("i2c/i2c")
     for speed in (1_875, 100_000, 100_001, 400_000, 400_001, 1_000_000, between(rng, 1_000, 1_000_000)):
-        settings = dict(speed=speed, ppm=rng.choice((0, 100, 1000)), stretch_us=between(rng, 1, 1e6),
+        settings = dict(speed=speed, hz=clock(rng, first), ppm=rng.choice((0, 100, 1000)), stretch_us=between(rng, 1, 1e6),
                         free_us=rng.choice((None, between(rng, 0.1, 540))))
         yield "%s?" % settings, {"i2c/controller.s": 0}, simple(module.add, **settings)
 
 
 def lin(rng, first):
     module = driver("lin/lin")
+    hz = clock(rng, first)
     for role in ("commander", "responder"):
-        top = HZ // module.SHORTEST_BIT[role]
-        for baud in (1_000, 20_000, top, int(between(rng, 1_000, top)), 999, top + 1):
-            yield "%s %d?" % (role, baud), {"lin/%s.s" % role: 0}, simple(module.add, role=role, baud=baud)
+        top = hz // module.SHORTEST_BIT[role]
+        for baud in (1_000, 20_000, top, int(between(rng, 1_000, max(top, 1_000))), 999, top + 1):
+            yield at("%s %d?" % (role, baud), hz), {"lin/%s.s" % role: 0}, simple(module.add, role=role, baud=baud, hz=hz)
 
 
 def onewire(rng, first):
-    yield "", {"onewire/onewire.s": 0}, simple(driver("onewire/onewire").add)
+    hz = clock(rng, first)
+    yield at("1-Wire", hz), {"onewire/onewire.s": 0}, simple(driver("onewire/onewire").add, hz=hz)
 
 
 def linux_board(rng, first):
-    yield "", {"linux_board/ds18b20.s": 0}, simple(driver("linux_board/board").add_ds18b20, temp=between(rng, 1, 125),
+    hz = clock(rng, first)
+    yield at("DS18B20", hz), {"linux_board/ds18b20.s": 0}, simple(driver("linux_board/board").add_ds18b20, hz=hz, temp=between(rng, 1, 125),
                                                    conv_us=between(rng, 1, 750_000))
 
 
 def ps2(rng, first):
+    hz = clock(rng, first)
     for role in ("host", "keyboard"):
-        yield role, {"ps2/%s.s" % role: 0}, simple(driver("ps2/ps2").add, role=role)
+        yield at("PS/2 " + role, hz), {"ps2/%s.s" % role: 0}, simple(driver("ps2/ps2").add, role=role, hz=hz)
 
 
 def usb(rng, first):
-    yield "", {"usb/usb.s": 0}, simple(driver("usb/usb").add, self_powered=rng.random() < 0.5, interval=rng.randint(10, 255))
-    yield "", {"usb_full/answer.s": 2}, simple(driver("usb_full/usb_full").add, self_powered=rng.random() < 0.5)
+    for hz in (HZ, 51_000_000, clock(rng, first)):
+        yield at("low speed", hz), {"usb/usb.s": 0}, simple(driver("usb/usb").add, hz=hz, self_powered=rng.random() < 0.5,
+                                                            interval=rng.randint(10, 255))
+    yield "full speed", {"usb_full/answer.s": 2}, simple(driver("usb_full/usb_full").add, self_powered=rng.random() < 0.5)
 
 
 def spi_tap(rng, first):
@@ -172,43 +190,44 @@ def clocked(rng, first):
 PULSE, PULSE_IN = "pulse_family/pulse_out.s", "pulse_family/pulse_in.s"
 
 
-def sender(add, cls, use, threads=(0,), **settings):
+def sender(hz, add, cls, use, threads=(0,), **settings):
     """One or two threads with pulse_out.s, and what their class does."""
-    return ({PULSE: threads}, simple(add, {t: 13 for t in threads}, lambda chip, port: use(cls(chip, port)), **settings))
+    return ({PULSE: threads}, simple(add, {t: 13 for t in threads}, lambda chip, port: use(cls(chip, port)), hz=hz, **settings))
 
 
 def pulse(rng, first):
     pf = driver("pulse_family/pulse_family")
-    us = lambda clocks: clocks / 60
+    hz = clock(rng, first)
+    us = lambda clocks: clocks * 1e6 / hz
     any_bits = lambda most: "".join(rng.choice("01") for _ in range(rng.randint(0, most)))
 
     def steps(most, low):
         return [(rng.randint(0, 1), us(between(rng, low, rng.choice((200, 5000, 4e6))))) for _ in range(rng.randint(0, most))]
     bits = rng.choice((12, 15, 20))
-    yield "SIRC", *sender(pf.add_sony_remote, pf.SonyRemote, lambda s: s.press(rng.getrandbits(7), 9, 0, bits, rng.randint(0, 9)),
+    yield at("SIRC", hz), *sender(hz, pf.add_sony_remote, pf.SonyRemote, lambda s: s.press(rng.getrandbits(7), 9, 0, bits, rng.randint(0, 9)),
                           mark=rng.randint(0, 1))
-    yield "RC-6", *sender(pf.add_rc6_remote, pf.Rc6Remote, lambda s: (s.press(rng.getrandbits(8), 3, 1), s.press(0x8000, 1, 0, 6)))
+    yield at("RC-6", hz), *sender(hz, pf.add_rc6_remote, pf.Rc6Remote, lambda s: (s.press(rng.getrandbits(8), 3, 1), s.press(0x8000, 1, 0, 6)))
     for kind in (pf.WS2812, pf.WS2812B, pf.WS2812B_V5, pf.SK6812):
-        yield "LED", *sender(pf.add_led_strip, pf.LedStrip, lambda s: (s.show([(255, 0, 7, 1)]), s.show([(1, 2, 3, 4)] * 96)), kind=kind)
-    yield "Wiegand", *sender(pf.add_card_reader, pf.CardReader, lambda s: s.present(rng.getrandbits(8), rng.getrandbits(16)), (0, 1))
+        yield at("LED", hz), *sender(hz, pf.add_led_strip, pf.LedStrip, lambda s: (s.show([(255, 0, 7, 1)]), s.show([(1, 2, 3, 4)] * 96)), kind=kind)
+    yield at("Wiegand", hz), *sender(hz, pf.add_card_reader, pf.CardReader, lambda s: s.present(rng.getrandbits(8), rng.getrandbits(16)), (0, 1))
     for coding, cycles in (("manchester", 64), ("manchester", 16), ("biphase", 32), ("biphase", 16)):
-        yield "EM4100", *sender(pf.add_rfid_tag, pf.RfidTag, lambda s: (s.show(rng.getrandbits(40), rng.randint(0, 12)), s.stop()),
+        yield at("EM4100", hz), *sender(hz, pf.add_rfid_tag, pf.RfidTag, lambda s: (s.show(rng.getrandbits(40), rng.randint(0, 12)), s.stop()),
                                 coding=coding, cycles=cycles)
-    yield "calipers", *sender(pf.add_caliper, pf.Caliper, lambda s: s.measure(12.34, rng.choice(("mm", "in")), rng.randint(1, 9)), (0, 1))
+    yield at("calipers", hz), *sender(hz, pf.add_caliper, pf.Caliper, lambda s: s.measure(12.34, rng.choice(("mm", "in")), rng.randint(1, 9)), (0, 1))
 
     def sensor(look):
         board = Board()
-        port = pf.add_climate_sensor(board)
+        port = pf.add_climate_sensor(board, hz=hz)
         chip = Chip(look, {0: 13})
         chip.load(board)
         pf.ClimateSensor(chip, port).set(55.5, -3.2)
         look(chip.words)
         return board
-    yield "AM2302", {PULSE: (0,), "pulse_family/am230x_wake.s": (1,)}, sensor
-    yield "AM2302, its question", *sender(pf.add_climate_controller, pf.ClimateController, lambda s: s.read())
-    yield "CEC", {"pulse_family/cec_out.s": 0, "pulse_family/cec_in.s": 1}, simple(
+    yield at("AM2302", hz), {PULSE: (0,), "pulse_family/am230x_wake.s": (1,)}, sensor
+    yield at("AM2302, its question", hz), *sender(hz, pf.add_climate_controller, pf.ClimateController, lambda s: s.read())
+    yield at("CEC", hz), {"pulse_family/cec_out.s": 0, "pulse_family/cec_in.s": 1}, simple(
         pf.add_cec, {0: 5}, lambda chip, port: pf.Cec(chip, port).send(rng.randint(0, 15), bytes(rng.randint(0, 15)), 2),
-        address=rng.randint(0, 14))
+        address=rng.randint(0, 14), hz=hz)
 
     # The tables of anybody: what the driver does not refuse has to be inside the notes.
     for _ in range(6):
@@ -218,49 +237,51 @@ def pulse(rng, first):
         message = dict(head=steps(5, low), tail=steps(5, low), repeat=rng.choice((0, 1, 1, 1, 5)),
                        gap=us(rng.choice((0, between(rng, 1, 500), between(rng, 100, 1e6)))))
         text = any_bits(40)
-        yield "any table: %s, %s, %d bits, %s?" % (zero, one, len(text), message), *sender(
-            pf.add_sender, pf.Sender, lambda s, text=text, message=message: (s.prepare(text, **message), s.start()), pin="uio0", zero=zero, one=one)
+        yield at("any table: %s, %s, %d bits, %s?" % (zero, one, len(text), message), hz), *sender(
+            hz, pf.add_sender, pf.Sender, lambda s, text=text, message=message: (s.prepare(text, **message), s.start()), pin="uio0", zero=zero, one=one)
 
 
 def receivers(rng, first):
     pf, cf = driver("pulse_family/pulse_family"), driver("coded_family/coded_family")
+    hz = clock(rng, first)
     adds = [(pf, name, {}) for name in ("sony_receiver", "rc6_receiver", "door_panel", "caliper_reader", "climate_controller")]
     adds += [(cf, name, {}) for name in ("dsi_lamp", "qi_charger", "garage_receiver", "j1850", "t55xx_tag")]
     adds += [(pf, "rfid_reader", dict(coding=coding, cycles=cycles)) for coding, cycles in
              (("manchester", 64), ("manchester", 16), ("biphase", 32), ("biphase", 16))]
-    for module, name, settings in adds if first else ():
+    for module, name, settings in adds:
         add = getattr(module, "add_" + name)
-        yield "%s %s" % (name, settings), {PULSE_IN: None}, simple(add, **settings)
+        yield at("%s %s" % (name, settings), hz), {PULSE_IN: None}, simple(add, hz=hz, **settings)
     unit = between(rng, 3, 5_000)
-    yield "garage_receiver, %.1f us?" % unit, {PULSE_IN: None}, simple(cf.add_garage_receiver, unit_us=unit)
+    yield at("garage_receiver, %.1f us?" % unit, hz), {PULSE_IN: None}, simple(cf.add_garage_receiver, unit_us=unit, hz=hz)
     rate = between(rng, 100, 100_000)
-    yield "dsi_lamp, %.0f bit/s?" % rate, {PULSE_IN: None}, simple(cf.add_dsi_lamp, rate=rate)
+    yield at("dsi_lamp, %.0f bit/s?" % rate, hz), {PULSE_IN: None}, simple(cf.add_dsi_lamp, rate=rate, hz=hz)
 
 
 def coded(rng, first):
-    cf = driver("coded_family/coded_family")
+    cf, hz = driver("coded_family/coded_family"), clock(rng, first)
     byte = lambda: rng.getrandbits(8)
     for rate in (600, 1200, between(rng, 100, 100_000)):
-        yield "DSI, %.0f bit/s?" % rate, *sender(cf.add_dsi_controller, cf.DsiController, lambda s: s.set_level(byte(), rng.randint(1, 5)), rate=rate)
-    yield "Qi", *sender(cf.add_qi_phone, cf.QiPhone, lambda s: (s.send(0x01, bytes([byte()])), s.send(0x71, bytes(7), 25)))
-    yield "T55xx", *sender(cf.add_t55xx_writer, cf.T55xxWriter, lambda s: (s.write(3, 0x12345678), s.write(1, 5, password=7), s.reset()))
+        yield at("DSI, %.0f bit/s?" % rate, hz), *sender(hz, cf.add_dsi_controller, cf.DsiController, lambda s: s.set_level(byte(), rng.randint(1, 5)), rate=rate)
+    yield at("Qi", hz), *sender(hz, cf.add_qi_phone, cf.QiPhone, lambda s: (s.send(0x01, bytes([byte()])), s.send(0x71, bytes(7), 25)))
+    yield at("T55xx", hz), *sender(hz, cf.add_t55xx_writer, cf.T55xxWriter, lambda s: (s.write(3, 0x12345678), s.write(1, 5, password=7), s.reset()))
     for unit_us in (350, between(rng, 3, 5_000)):
-        yield "remote, %.1f us?" % unit_us, *sender(cf.add_garage_remote, cf.GarageRemote,
+        yield at("remote, %.1f us?" % unit_us, hz), *sender(hz, cf.add_garage_remote, cf.GarageRemote,
                                 lambda s: (s.press(rng.getrandbits(20), 5, rng.randint(0, 5)), s.press_pt2262("01F" * 4)), unit_us=unit_us)
     for mode in cf.PJDL_MODES:
-        yield "PJDL", *sender(cf.add_pjdl_sender, cf.PjdlSender, lambda s: s.send(bytes(byte() for _ in range(23))), mode=mode)
-        yield "PJDL mode %d" % mode, {"coded_family/pjdl_in.s": 0}, simple(cf.add_pjdl_receiver, mode=mode)
-    yield "J1850", {"coded_family/vpw_out.s": 0}, simple(cf.add_j1850, {0: 0}, lambda chip, port: cf.J1850(chip, port).send(bytes(11)))
-    yield "SDQ", {"coded_family/sdq_battery.s": 1}, simple(cf.add_sdq_battery, None, lambda chip, port: cf.SdqBattery(chip, port).load(bytes(128)))
-    yield "SWIM device", {"coded_family/swim_device.s": 1}, simple(cf.add_swim_device)
-    yield "SWIM", {"coded_family/swim.s": 0}, simple(cf.add_swim, {0: 0}, lambda chip, port: (
-        cf.Swim(chip, port).enter(), cf.Swim(chip, port).write(0x5000, bytes(20)), cf.Swim(chip, port).read(0x8000, 128)))
+        yield at("PJDL", hz), *sender(hz, cf.add_pjdl_sender, cf.PjdlSender, lambda s: s.send(bytes(byte() for _ in range(23))), mode=mode)
+        fast = max(hz, PJDL_HZ)
+        yield at("PJDL mode %d" % mode, fast), {"coded_family/pjdl_in.s": 0}, simple(cf.add_pjdl_receiver, mode=mode, hz=fast)
+    yield at("J1850", hz), {"coded_family/vpw_out.s": 0}, simple(cf.add_j1850, {0: 0}, lambda chip, port: cf.J1850(chip, port).send(bytes(11)), hz=hz)
+    yield at("SDQ", hz), {"coded_family/sdq_battery.s": 1}, simple(cf.add_sdq_battery, None, lambda chip, port: cf.SdqBattery(chip, port).load(bytes(128)), hz=hz)
+    yield at("SWIM device", hz), {"coded_family/swim_device.s": 1}, simple(cf.add_swim_device, hz=hz)
+    yield at("SWIM", hz), {"coded_family/swim.s": 0}, simple(cf.add_swim, {0: 0}, lambda chip, port: (
+        cf.Swim(chip, port).enter(), cf.Swim(chip, port).write(0x5000, bytes(20)), cf.Swim(chip, port).read(0x8000, 128)), hz=hz)
 
 
 DRIVERS = [can, i2c, lin, onewire, linux_board, ps2, usb, spi_tap, clocked, pulse, receivers, coded]
 
 
-REFUSALS = {"BoardError", "CanError"}             # with ValueError, what a driver says of settings that it does not take
+REFUSALS = {"BoardError", "CanError", "UsbError"}        # with ValueError, what a driver says of settings that it does not take
 
 
 # ---------------------------------------------------------------------------
@@ -307,6 +328,8 @@ PLACES = {                              # (file, code): values, from the page of
     (PULSE_IN, "ld r6, [r3] #2"): lambda page, partner, names, chip: [word for word, _ in table(page, 5)[1:]],
     (PULSE_IN, "ld r6, [r3] #3"): lambda page, partner, names, chip: [word for word, _ in table(page, 4)[:1]],
     (PULSE_IN, "ld r6, [r3] #4"): lambda page, partner, names, chip: [word for word, _ in table(page, 4)[1:]],
+    (PULSE_IN, "ld r2, [r3+1] #1"): lambda page, partner, names, chip: [meaning for _, meaning in table(page, 5)[-1:]],
+    (PULSE_IN, "ld r2, [r3+1] #2"): lambda page, partner, names, chip: [meaning for _, meaning in table(page, 5)[:-1]],
     (PULSE_IN, "ld r2, [r3+1] #3"): lambda page, partner, names, chip: [meaning for _, meaning in table(page, 4)[-1:]],
     (PULSE_IN, "ld r2, [r3+1] #4"): lambda page, partner, names, chip: [meaning for _, meaning in table(page, 4)[:-1]],
     (PULSE_IN, "ld r3, [GAP]"): lambda page, partner, names, chip: page[7:8] if page[3] == 1 else [],
