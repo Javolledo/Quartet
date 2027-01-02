@@ -53,7 +53,7 @@ PLANTS = {"short_suspend": ("can.s", "        ld    r4, [BITS8]\n", "        ld 
           "late_delimiter": ("can.s", LOOKS, LOOKS.replace("0x3E", "0x7E"))}
 # And what the host gets from the ring, only while the session has several references, where a frame is the hardest to judge
 RING_PLANTS = "frame_lost", "frame_twice", "frame_invented"
-BLIND = bool(os.environ.get("QUARTET_BLIND")) or PLANT in RING_PLANTS      # the model as the hardware: with more references, but in seconds
+BLIND = bool(os.environ.get("QUARTET_BLIND")) or PLANT in RING_PLANTS      # the model as the hardware: with more references, but faster
 
 
 def ns():
