@@ -29,7 +29,7 @@
 begin:
         mov   r6, r5            ; full as far as it knows: the first frame makes it look
 
-loop:   teste LU.RXF
+loop:   teste LU.RXF            ;! old LU.RXF: unread frame arrived while stopped goes to RX_RING (avr_pdi.py:163 flushes)
         bz    send
         ld    r1, LU.RXD
         cmp   r5, r6
