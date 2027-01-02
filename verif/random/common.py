@@ -137,7 +137,7 @@ class Session:
 
 
 def command(protocol, seed):
-    names = ("CHIP", "CLUSTERS", "QUARTET_PLANT")
+    names = ("CHIP", "CLUSTERS", "QUARTET_PLANT", "QUARTET_CLOSED")
     settings = "".join(f"{name}={os.environ[name]} " for name in names if os.environ.get(name))
     return f"{settings}QUARTET_RANDOM={seed} .venv/bin/python -B verif/bench/run.py verif/random/{protocol}"
 
