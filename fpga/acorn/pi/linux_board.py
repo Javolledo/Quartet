@@ -5,14 +5,17 @@ import board as lb
 from rig import Failed
 
 W1 = "/sys/bus/w1/devices/28-*"
+MASTER = "/sys/bus/w1/devices/w1_bus_master*/w1_master_search"
 IIO = "/sys/bus/iio/devices/iio:device*"
 BUS = 3
 
 
-def load(rig, names):
-    """The programs built for the clock of the card, and their wires."""
+def load(rig, names, more=None):
+    """The programs built for the clock of the card, and their wires. more(board, hz) adds to them."""
     rig.fresh()
     setup = lb.build(names, hz=rig.card.hz)
+    if more:
+        more(setup.board, rig.card.hz)
     rig.load(("linux",) + tuple(names), setup.board)
     if "i2c" in names:
         rig.connect("J2", "uio0")               # GPIO14, SDA
@@ -29,6 +32,12 @@ def one_wire(rig, count=1):
     rig.overlay("w1-gpio", "gpiopin=3")
     rig.wait("1-Wire thermometer", lambda: len(rig.pi.glob(W1)) >= count, 30)
     return rig.pi.glob(W1)
+
+
+def no_search(rig):
+    """Linux looks for new thermometers every 10 s. Not any more, until the overlay goes: a search between two orders fills the recording."""
+    for path in rig.pi.glob(MASTER):
+        rig.pi.write(path, "0\n")
 
 
 def read_w1(rig, folder):

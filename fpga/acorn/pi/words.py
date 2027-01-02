@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 TABLE = Path(__file__).resolve().parent / "words.json"
-EXAMPLES = ("uart", "i2c", "spi", "spi_flash", "linux_board", "mdio")
+EXAMPLES = ("uart", "i2c", "spi", "spi_flash", "linux_board", "mdio", "external_clock")
 
 
 def key(source):
@@ -22,7 +22,7 @@ def build(out):
     sys.path.insert(0, str(ROOT / "sw"))
     from quartet.fabric import cached_words
     sources = [path for name in EXAMPLES for path in sorted((ROOT / "examples" / name).glob("*.v"))]
-    sources.append(Path(__file__).resolve().parent / "flash_late.v")
+    sources += sorted(Path(__file__).resolve().parent.glob("*.v"))
     Path(out).write_text(json.dumps({key(path): list(cached_words(path)) for path in sources}) + "\n")
     return len(sources)
 

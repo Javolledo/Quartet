@@ -24,6 +24,9 @@ PROGRAMS = re.compile(r"openocd|openFPGALoader|picocom|minicom|screen|SCREEN|fpg
 SERVICES = re.compile(r"/usr/bin/python3 /usr/local/lib/fpgas-online/fleet/fleet_agent\.py$|/bin/bash -x /usr/local/bin/fpgas-gst-libcam\.sh$")
 WELCOME = re.compile(r"(/usr)?/lib/systemd/systemd --user$|\(sd-pam\)$|tail -f /dev/null$|"
                      r"tmux new-session -d -s default -n h cat '/usr/share/fpgas-online-setup-pi/tmux-help'; exec tail -f /dev/null$")
+# One more service of the site runs as the user of everybody, so its command line proves nothing. Its group does: only root starts a system service.
+BRIDGE = re.compile(r"/usr/bin/python3 -m fpgas_tt --device /dev/ttboard$")
+BRIDGE_GROUP = "0::/system.slice/fpgas-tt.service"
 LOGIN = re.compile(r"sshd(-session)?: \S+@")    # the process of a login, which runs as its user
 HOME = Path("/home/pi")
 TREES = (HOME, HOME / "Uploads")
@@ -94,9 +97,18 @@ def people(processes, since, me, started, users=None):
     return found * bool(new), ["%d older logins by ssh" % logins]
 
 
-def of_the_site(processes, owners):
+def group(pid):
+    """The control group of a process, or nothing if it has ended."""
+    try:
+        return Path("/proc/%d/cgroup" % pid).read_text().strip()
+    except OSError:
+        return ""
+
+
+def of_the_site(processes, owners, group=group):
     """Numbers of the processes that the site starts by itself, from {pid: (parent, command line)} and {pid: user}."""
     found = {pid for pid, (_, text) in processes.items() if (SERVICES if owners[pid] == 0 else WELCOME).match(text.strip())}
+    found |= {pid for pid, (parent, text) in processes.items() if parent == 1 and BRIDGE.match(text.strip()) and group(pid) == BRIDGE_GROUP}
     return {pid for pid in found if not processes[pid][1].startswith("tail") or processes[pid][0] in found}     # the tail of that tmux only
 
 

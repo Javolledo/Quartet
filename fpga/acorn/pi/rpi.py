@@ -4,7 +4,6 @@ Standard library only. The chip is reached through acorn.py and OpenOCD."""
 import contextlib
 import fcntl
 import glob
-import json
 import os
 import platform
 import select
@@ -13,10 +12,12 @@ import struct
 import subprocess
 import sys
 import termios
+import threading
 import time
 from pathlib import Path
 
 import acorn
+import pio
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "arty/pi"))
 import look  # noqa: E402 - the path above: the same rule for the window of the site
@@ -35,35 +36,27 @@ def busy(name, argv):
     return next((tool for tool in (os.path.basename(word) for word in argv) if tool == "fpgas-acorn-flash"), None)
 
 
-class Recorder:
-    """w1_record.py beside the test. Without it the test goes on, and `problem` says why there is no recording."""
-    now = staticmethod(time.monotonic_ns)
+class Later(threading.Thread):
+    """Does something in some seconds, beside the test. join() gives its error to who waits for it."""
 
-    def __init__(self, gpio, seconds, *device):
-        self.problem = None
-        self.process = subprocess.Popen([sys.executable, "-B", str(Path(__file__).with_name("w1_record.py")), str(gpio), str(seconds), *device],
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if not select.select([self.process.stdout], [], [], 5)[0]:
-            self.process.kill()
-            self.problem = "it does not start in 5 s"
-        elif self.process.stdout.readline().strip() != "ready":
-            self.problem = "it does not start: %s" % self.process.communicate()[0].strip()[-200:]
+    def __init__(self, seconds, function):
+        super().__init__(daemon=True)
+        self.seconds, self.function, self.error = seconds, function, None
+        self.start()
 
-    def stop(self):
-        """(edges, blind) for w1_log.py."""
-        if self.problem:
-            return [], []
+    def run(self):
+        time.sleep(self.seconds)
         try:
-            self.process.terminate()
-            return json.loads(self.process.communicate(timeout=20)[0])
-        except (ValueError, subprocess.TimeoutExpired) as error:
-            self.problem = "%s: %s" % (type(error).__name__, str(error)[:200])
-            return [], []
+            self.function()
+        except Exception as error:              # noqa: BLE001 - it goes to the thread that waits
+            self.error = error
 
-    def close(self):
-        if self.process.poll() is None:
-            self.process.kill()
-            self.process.communicate()
+    def join(self, timeout=20):
+        super().join(timeout)
+        if self.is_alive():
+            raise TimeoutError("what had to happen after %.1f s has not ended" % self.seconds)
+        if self.error:
+            raise self.error
 
 
 class Tty:
@@ -115,6 +108,7 @@ class Pi:
 
     now = staticmethod(time.monotonic)
     sleep = staticmethod(time.sleep)
+    later = Later
 
     def run(self, argv, timeout=20, env=None):
         """(exit status, stdout and stderr). A status of 124 is the time limit, 127 a missing program."""
@@ -205,8 +199,8 @@ class Pi:
     def tty(self, baud):
         return Tty(self.TTY, baud)
 
-    def w1_recorder(self, gpio, seconds):
-        return Recorder(gpio, seconds)
+    def pio(self):
+        return pio.Pio()
 
     def i2c_read(self, bus, address, write=b"", count=1):
         """Writes `write`, then reads count bytes. OSError if nobody answers."""

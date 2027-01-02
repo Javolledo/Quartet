@@ -128,11 +128,13 @@ def acorn_pi():
             1143: (1, "/usr/bin/python3 -m fpgas_tt --device /dev/ttboard", 7)}
     more = {"nothing": (None, False), "a shell in that tmux": ((6172, "-bash", 7), True), "a tail of a visitor": ((1, "tail -f /dev/null", 7), True),
             "the flash tool": ((1, "/usr/bin/python3 /usr/bin/fpgas-acorn-flash dump x", 0), True), "another tmux": ((1, "tmux new-session -d -s mine", 7), True),
+            "the command line of the bridge, started by a visitor": ((1, free[1143][1], 7), True), "a program in the group of the bridge": ((1143, "python3 run.py", 7), True),
             "a service of systemd --user": ((6090, "python3 run.py", 7), True), "a user who takes the name of a service": ((1, free[906][1], 7), True)}
     for what, (entry, seen) in more.items():
         table = free | ({9000: entry} if entry else {})
-        site = look.of_the_site({pid: one[:2] for pid, one in table.items()}, {pid: one[2] for pid, one in table.items()})
-        assert site == set(free) - {1143} and (9000 in table) == seen, (what, site)
+        site = look.of_the_site({pid: one[:2] for pid, one in table.items()}, {pid: one[2] for pid, one in table.items()},
+                                lambda pid: look.BRIDGE_GROUP if pid == 1143 or what == "a program in the group of the bridge" else "0::/user.slice/user-1000.slice/session-3.scope")
+        assert site == set(free) and (9000 in table) == seen, (what, site)
         left = {pid: one for pid, one in table.items() if pid not in site}
         found, _ = look.people({pid: one[:2] for pid, one in left.items()}, 1000, 50, lambda pid: 2000 if pid == 9000 else 5, set(left))
         programs = [pid for pid, one in left.items() if look.PROGRAMS.search(one[1])]

@@ -13,6 +13,8 @@ import time
 
 import bitstreams
 import board as lb
+import pio
+import w1_edges
 import w1_log
 from acorn import C_FLASH, Card, GPIO
 from fakechip import GUARD_HOLDS, FakeChip
@@ -48,9 +50,19 @@ FAULTS = {
     "swap-disturbs": ("T8a", "one read of the memory fails"),
     "w1-missed": ("T8a", "the chip does not carry out one good Convert T"),
     "w1-stale": ("T8a", "the chip counts one Convert T and keeps the old temperature"),
-    "w1-blind": ("T8a", "one order is lost, and the recording was blind in the bit that Linux spoiled"),
-    "w1-liar": ("T8a", "one order is lost, and the recording shows every order spoiled"),
-    "w1-no-record": ("T8a", "one order is lost, and there is no recording"),
+    "w1-full": ("T8a", "Linux spoils one order, and the memory of the recorder was full"),
+    "w1-no-record": ("T8a", "Linux spoils one order, and the recorder has no edge of it"),
+    "w1-other-reset": ("T8a", "Linux makes one bit as long as a reset, and the chip does not count that reset"),
+    "w1-silent": ("T8a", "the thermometer does not answer one reset"),
+    "w1-most": ("T8a", "Linux spoils every order: with no good one nothing says that the recorder is right"),
+    "pio-taken": ("T13", "another program has a state machine: nothing changes"),
+    "pio-open": ("T13", "another program has the PIO open: nothing changes"),
+    "wire-held": ("T13", "a wire stays on an output of the chip: the PIO must not take it"),
+    "pio-no-pins": ("T13", "the PIO runs, but its pins are not connected to it"),
+    "pio-bit": ("T13", "one bit is wrong at 10 MHz"),
+    "pio-deaf": ("T13", "the chip says that it has received everything with the clock wire released"),
+    "pio-dies": ("T13", "the kernel gives an error in the middle of a transfer"),
+    "pio-pins": ("T13", "one GPIO does not come back from the PIO"),
     "old-sensor": ("T8b", "the old address still answers"),
     "slow-jtag": ("T8b", "JTAG falls to 60 kHz after its rate was measured"),
     "card-flash-wel": ("T9", "a write is allowed in the flash of the card before we come"),
@@ -67,6 +79,7 @@ FAULTS = {
     "no-tool": (None, "openFPGALoader is not installed: nothing starts"),
 }
 LEFT = "flash-left"                             # a run that was killed has left our design there, with the flash in hand
+SLOW_PADS = "pio-25"                            # not a fault of a test: at 25 MHz words are wrong. T13 passes, and says so
 SPOILED = "w1-spoiled"                          # not a fault of the chip: Linux makes one bit of Convert T too long. T8a passes, and says so
 LATE = "selftest-late"                          # not a fault of a test: JTAG is too slow for the check of CAP
 CARD_FLASH = random.Random(9000).randbytes(0x400000 + 2_281_320)    # what the flash of the card holds here
@@ -75,6 +88,7 @@ FUNCTIONS = {14: "TXD0", 15: "RXD0"}
 CONSOLE_DRIVER = "/sys/bus/amba/drivers/uart-pl011"        # the console's UART is there: nobody touches it
 PCIE = "/sys/bus/pci/devices/0001:01:00.0"
 I2C = "/sys/bus/i2c/devices"
+W1_SEARCH = "/sys/bus/w1/devices/w1_bus_master1/w1_master_search"
 
 
 class Injected(Exception):
@@ -111,42 +125,95 @@ class FakeTty:
         self.open = False
 
 
-class FakeRecorder:
-    """The 1-Wire bus as Linux drives it, on a clock that moves only when there is an order."""
+class FakeTap:
+    """The memory of w1_edges.s after the lows of one order, written as the program does."""
+
+    def __init__(self, chip):
+        self.chip = chip
+
+    def get(self, at):
+        return self.chip.get(w1_edges.CLUSTER, at if at >= 64 else w1_edges.PAGE + at)
+
+    def put(self, at, word):
+        self.chip.put(w1_edges.CLUSTER, at if at >= 64 else w1_edges.PAGE + at, word)
+
+    def low(self, fall, rise):
+        """One low, in clocks of TIME."""
+        if not self.chip.get(w1_edges.CLUSTER, isa.sys_address("RUN")) >> w1_edges.THREAD & 1 or self.get(w1_edges.FULL):
+            return
+        last = self.get(13) << 16 | self.get(12)
+        if rise - fall >= self.get(7) and (self.get(3) >= self.get(8) or (fall >> 16) - self.get(13) >= 2):
+            self.put(3, 0)
+        else:
+            self.put(3, self.get(3) + 1)
+        if self.get(3) > self.get(8):
+            self.put(w1_edges.SKIPPED, self.get(w1_edges.SKIPPED) + 1)
+        else:
+            self.store(fall, last)
+            self.store(rise, fall)
+        for at in (12, 16):
+            self.put(at, rise)
+            self.put(at + 1, rise >> 16)
+
+    def store(self, time, last):
+        at = self.get(w1_edges.NEXT)
+        if time - last >= 65536 or self.get(w1_edges.SKIPPED):
+            entry = self.get(w1_edges.LIST)
+            for n, word in enumerate((at, time >> 16, self.get(w1_edges.SKIPPED))):
+                self.put(entry + n, word)
+            self.put(w1_edges.LIST, entry + 3)
+            self.put(w1_edges.SKIPPED, 0)
+        self.put(at, time)
+        if at + 1 == self.get(10):
+            piece = self.get(11)
+            at = self.get(piece) - 1
+            self.put(10, self.get(piece + 1))
+            self.put(11, piece + 2)
+        self.put(w1_edges.NEXT, at + 1)
+
+
+class FakePio:
+    """The methods of pio.Pio. What it sends goes to the chip as whole transfers."""
 
     def __init__(self, pi):
-        self.pi, self.ns, self.edges, self.blind = pi, 1_000_000, [], []
-        self.problem = "no such device" if pi.fault("w1-no-record") else None
+        self.pi, self.selected, self.rate, self.on = pi, False, 0, False
 
-    def now(self):
-        self.ns += 1000
-        return self.ns
+    def open(self):
+        if self.pi.fault("pio-taken"):
+            raise pio.Busy("state machines [0] of the PIO are taken")
+        self.pi.pio_open = self
+        self.pi.changed()
 
-    def pulse(self, low, high):
-        for level, us in ((0, low), (1, high)):
-            self.edges.append((self.ns - 700, self.ns + 700, level))
-            self.ns += round(1000 * us)
+    def setup(self, half, div):
+        pio.program(half)
+        self.rate, self.on = pio.CLOCK_HZ / (2 * half * div), False
 
-    def order(self, command, late=None, blind=False):
-        """Reset, presence, Match ROM and the command. late: this bit, a 1, is low for 40 us. blind: the recorder does not see that bit."""
-        self.pulse(500, 30)
-        self.pulse(144, 900)
-        for n, one in enumerate(w1_log.order(lb.ds18b20_rom(), command)):
-            if blind and n == late:
-                self.blind.append((self.ns, self.ns + 70_000))
-                self.ns += 70_000
-            else:
-                self.pulse(40 if n == late else 6.5 if one == "1" else 60.5, 64 if one == "1" else 10)
-        for _ in range(w1_log.SCRATCHPAD if command == w1_log.READ else 0):
-            self.pulse(6.5, 64)
-        self.ns += 1_000_000
+    def take_pins(self):
+        if self.pi.fault("pio-no-pins"):
+            return
+        for gpio in pio.PINS:
+            self.pi.pins[gpio][:2] = ["a7", None]
+            self.pi.chip.wires.check()
+            self.pi.changed()
 
-    def stop(self):
-        self.pi.recorder = None
-        return ([], []) if self.problem else (self.edges, self.blind)
+    def enable(self, on):
+        self.on = bool(on)
+
+    def select(self, level):
+        self.selected = not level
+        self.pi.advance(0.0001)
+
+    def send(self, words):
+        assert self.on and all(self.pi.pins[gpio][0] == "a7" for gpio in pio.PINS), "the PIO has no clock or no pins"
+        if self.pi.fault("pio-dies") and self.rate == 20e6:
+            raise OSError(5, "Input/output error")
+        pairs = [word >> n & 3 for word in words for n in range(30, -1, -2)]
+        self.pi.chip.outside_clock([pair & 1 for pair in pairs], [pair >> 1 for pair in pairs], self.rate)
+        self.pi.advance(len(pairs) / self.rate)
+        return len(pairs) / self.rate
 
     def close(self):
-        self.pi.recorder = None
+        self.pi.pio_open = None
 
 
 class FakePi:
@@ -155,7 +222,7 @@ class FakePi:
 
     def __init__(self, faults=(), stop_at=None, stop_with=Injected, hz=30_000_000):
         """stop_at: the n-th change of the state of the Pi raises stop_with, after the change."""
-        unknown = set(faults) - set({*FAULTS, SPOILED, LATE, LEFT, GUARD_HOLDS})
+        unknown = set(faults) - set({*FAULTS, SPOILED, SLOW_PADS, LATE, LEFT, GUARD_HOLDS})
         if unknown:
             raise ValueError("no fault %s" % " ".join(unknown))
         self.faults, self.stop_at, self.stop_with = set(faults), stop_at, stop_with
@@ -166,7 +233,8 @@ class FakePi:
         self.pins.update({gpio: ["ip", None, "pd"] for gpio in (8, 9, 10, 11)})
         self.overlays, self.devices, self.kmsg = ["fpgas-cam-lens"], {}, []
         self.tty_open = None
-        self.recorder = None                                # of the 1-Wire bus, while T8a has one
+        self.pio_open = None
+        self.middle = None                                  # what T8a does between the two orders of a read
         self.card_open, self.pcie = False, True
         self.swapped = False                                # the infrared receiver has been loaded once
         self.rtc = None                                     # (seconds set, clock of the Pi then)
@@ -183,7 +251,7 @@ class FakePi:
         """The state that a run has to leave behind."""
         pins = {gpio: list(state) for gpio, state in self.pins.items()}
         tty = bool(self.tty_open and self.tty_open.open)
-        return pins, list(self.overlays), self.card_open, sorted(self.devices), tty
+        return pins, list(self.overlays), self.card_open, sorted(self.devices), tty, self.pio_open
 
     def on_uart(self, gpio):
         return self.pins[gpio][0] == "a4"
@@ -268,6 +336,8 @@ class FakePi:
             return 0, pull
         if function == "op":
             return int(drive == "dh"), pull
+        if function == "a7":
+            return int(gpio == pio.SELECT), pull
         if function.startswith("a") and not FUNCTIONS.get(gpio, "?").startswith("RXD"):
             return 1, pull
         return None, pull
@@ -277,16 +347,18 @@ class FakePi:
             lines = []
             for gpio in map(int, argv[2].split(",")):
                 function, drive, pull = self.pins[gpio]
-                name = {"ip": "input", "op": "output", "no": "none"}.get(function, FUNCTIONS.get(gpio, "ALT"))
+                name = {"ip": "input", "op": "output", "no": "none", "a7": "PIO"}.get(function, FUNCTIONS.get(gpio, "ALT"))
                 lines.append("%2d: %-5s %s%s | hi // GPIO%d = %s" % (gpio, function, drive + " " if drive else "", pull,
                                                                     gpio, name))
+            if self.pio_open is None and self.pins[15][0] == "a7":
+                self.faults.discard("pio-pins")             # T13 has looked: what comes after it may put the pin back
             return 0, "\n".join(lines) + "\n"
         if argv[1] == "lev":
             gpio = int(argv[2])
             wire = next(w for w, g in GPIO.items() if g == gpio)
             return 0, "%d\n" % self.chip.wires.level(wire)
         gpio = int(argv[2])
-        if not (self.fault("pin-stuck") and gpio == 14):
+        if not (self.fault("pin-stuck") and gpio == 14 or self.fault("pio-pins") and self.pins[gpio][0] == "a7" and gpio == 15):
             state = self.pins[gpio]
             for word in argv[3:]:
                 if word in ("dh", "dl"):
@@ -422,6 +494,8 @@ class FakePi:
             self.w1_name = "/sys/bus/w1/devices/28-%s" % rom[6:0:-1].hex()
         if "w1" in self.devices and getattr(self, "w1_name", None):
             found[self.w1_name] = b""
+        if "w1" in self.devices:
+            found[W1_SEARCH] = b"-1\n"
         if "i2c-3" in self.devices:
             found[I2C + "/i2c-3"] = b""
             for key in self.devices:
@@ -447,13 +521,16 @@ class FakePi:
         return path
 
     def holders(self, path):
-        return []
+        return [812] if path == pio.DEVICE and self.fault("pio-open") else []
+
+    def pio(self):
+        return FakePio(self)
 
     def read(self, path):
+        if path.endswith("/w1_slave"):
+            return self.w1_slave()
         with self.lock:
             self.advance(0.002)
-            if path.endswith("/w1_slave"):
-                return self.w1_slave()
             if path.endswith("/temp1_input"):
                 return self.temperature()
             if path.endswith("/eeprom"):
@@ -484,6 +561,8 @@ class FakePi:
             del self.devices["3-%04x" % int(data, 16)]
         elif path.endswith("/eeprom"):
             self.set_eeprom(data)
+        elif path == W1_SEARCH and "w1" in self.devices:
+            self.searches = data != b"0\n"
         elif not path.endswith("/protocols"):
             raise FileNotFoundError(path)
         self.changed()
@@ -538,25 +617,67 @@ class FakePi:
             for i, value in enumerate(data):
                 self.chip.put(0, lb.AT24_BASE + i, value)
 
+    def later(self, seconds, function):
+        """In the middle of the next read of the thermometer, which is what T8a waits for."""
+        self.middle = function
+        return self
+
+    def join(self):
+        assert self.middle is None, "the read had no middle"
+
+    def w1_order(self, command, ago, late=None, low=40, silent=False):
+        """One order on the wire: its first edge was `ago` seconds before now. late: this bit, a 1, is low for `low` us."""
+        us, tap = self.chip.hz / 1e6, FakeTap(self.chip)
+        now = (self.t - ago) * 1e6
+        pulses = [(500, 30), (144, 1900)] if not silent else [(500, 2000)]
+        pulses += [(low if n == late else 6.5 if one == "1" else 60.5, 64) for n, one in enumerate(w1_log.order(lb.ds18b20_rom(), command))]
+        pulses += [(6.5, 64)] * (w1_log.SCRATCHPAD if command == w1_log.READ else 0)
+        for low_us, high_us in pulses:
+            tap.low(int(now * us) & 0xFFFFFFFF, int((now + low_us) * us) & 0xFFFFFFFF)
+            now += low_us + high_us
+        self.count_w1(lb.W1_CNT_RESET)
+
     def w1_slave(self):
-        self.advance(0.8)
+        """Without the lock in the middle: there T8a uses the card."""
+        with self.lock:
+            lost, middle = self.w1_convert()
+        if middle:
+            middle()
+        with self.lock:
+            return self.w1_read(lost)
+
+    def w1_convert(self):
+        self.advance(0.802)
         if "linux" not in self.chip.kinds or not self.chip.connected(J5="uio2"):
             raise OSError(19, "No such device")
-        page, spoils = isa.data_address(lb.W1_THREAD), ("w1-blind", "w1-liar", "w1-no-record", SPOILED)
-        lost = None
-        if self.recorder:
+        spoils = ("w1-full", "w1-no-record", "w1-other-reset", SPOILED)
+        lost, middle = None, self.middle
+        if middle:
             time.sleep(0.002)                               # a read lasts longer than one of the other drivers
             if self.swapped:                                # one order, in the middle of the test
-                lost = next((name for name in (*spoils, "w1-missed", "w1-stale") if self.fault(name) and not self.counted.get(name)), None)
+                lost = next((name for name in (*spoils, "w1-silent", "w1-missed", "w1-stale") if self.fault(name) and not self.counted.get(name)), None)
                 self.counted[lost] = 1
-            self.recorder.order(w1_log.CONVERT, late=11 if lost in spoils or self.fault("w1-liar") else None, blind=lost == "w1-blind")
-            self.recorder.order(w1_log.READ)
-        if lost in (None, "w1-stale"):
+            lost = "w1-most" if self.fault("w1-most") else lost
+            head = w1_edges.PAGE + w1_edges.FULL
+            if lost == "w1-no-record":
+                self.chip.put(w1_edges.CLUSTER, isa.sys_address("RUN"), self.chip.get(w1_edges.CLUSTER, isa.sys_address("RUN")) & ~(1 << w1_edges.THREAD))
+        late = 11 if lost in spoils or lost == "w1-most" else None
+        self.w1_order(w1_log.CONVERT, 0.6, late, 420 if lost == "w1-other-reset" else 40, lost == "w1-silent")
+        if lost in (None, "w1-stale", "w1-silent"):
             self.count_w1(lb.W1_CNT_CONV)
-        if lost is None:
+        if middle:
+            if lost == "w1-full":
+                self.chip.put(w1_edges.CLUSTER, head, 1)
+            self.middle = None
+        return lost, middle
+
+    def w1_read(self, lost):
+        page = isa.data_address(lb.W1_THREAD)
+        if lost in (None, "w1-silent"):
             raw = self.chip.get(lb.W1_CLUSTER, page + lb.W1_HOST_TEMP)
             self.chip.put(lb.W1_CLUSTER, page + lb.W1_PAD, raw & 0xFF)
             self.chip.put(lb.W1_CLUSTER, page + lb.W1_PAD + 1, raw >> 8)
+        self.w1_order(w1_log.READ, 0.1)
         self.count_w1(lb.W1_CNT_READ)
         raw = self.chip.get(lb.W1_CLUSTER, page + lb.W1_PAD) | self.chip.get(lb.W1_CLUSTER, page + lb.W1_PAD + 1) << 8
         crc = "NO" if self.once("w1-crc") else "YES"
@@ -565,10 +686,6 @@ class FakePi:
     def count_w1(self, at):
         at += isa.data_address(lb.W1_THREAD)
         self.chip.put(lb.W1_CLUSTER, at, self.chip.get(lb.W1_CLUSTER, at) + 1 & 0xFFFF)
-
-    def w1_recorder(self, gpio, seconds):
-        self.recorder = FakeRecorder(self)
-        return self.recorder
 
     def dht(self, path):
         if "dht11" not in self.chip.kinds or not self.chip.connected(H5="uio3"):
@@ -624,14 +741,18 @@ class FakePi:
             raise RuntimeError("openocd does not open its Tcl port")
         self.dead = False
         self.card_open = True
+        jtag = {gpio: list(self.pins[gpio]) for gpio in (8, 9, 10, 11)}
+        self.pins.update({8: ["op", "dh", "pn"], 9: ["ip", None, "pn"], 10: ["op", "dl", "pn"], 11: ["op", "dl", "pn"]})     # as OpenOCD does
         try:
             self.changed()
         except BaseException:                       # acorn.OpenOcd ends its process if the start is cut off
             self.card_open = False
+            self.pins.update(jtag)
             raise
 
         def close():
             self.card_open = False
+            self.pins.update(jtag)
             self.changed()
 
         return Card(self.chip.scan), close

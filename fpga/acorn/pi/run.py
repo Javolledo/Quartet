@@ -27,14 +27,15 @@ import words  # noqa: E402
 
 import t0_load, t1_selftest, t2_wires, t3_uart, t4_i2c  # noqa: E402,E401
 import t5_flash, t6_onewire, t7_drivers, t8a_swap, t8b_stream  # noqa: E402,E401
+import t13_outside_clock  # noqa: E402
 import t9_flash_id, t10_flash_blocks, t11_flash_image, t12_flash_guard  # noqa: E402,E401
 
 TESTS = {"T0": t0_load, "T1": t1_selftest, "T2": t2_wires, "T3": t3_uart, "T4": t4_i2c, "T5": t5_flash,
-         "T6": t6_onewire, "T7": t7_drivers, "T8a": t8a_swap, "T8b": t8b_stream,
+         "T6": t6_onewire, "T7": t7_drivers, "T8a": t8a_swap, "T8b": t8b_stream, "T13": t13_outside_clock,
          "T9": t9_flash_id, "T10": t10_flash_blocks, "T11": t11_flash_image, "T12": t12_flash_guard}
 FLASH = ("T9", "T10", "T11", "T12")             # only if they are named, and with --flash
 FIRST = ("T0", "T1", "T2")
-SEEDS = "100, 2001-2002, 3001-3005, 4001-4011, 5001-5002, 6001, 8001-8003, 9001"
+SEEDS = "100, 2001-2002, 3001-3005, 4001-4011, 5001-5002, 6001, 8001-8004, 9001, 13001-13002"
 TOOLS = ("openocd", "openFPGALoader", "pinctrl", "dtoverlay", "dtc", "gpiodetect", "modprobe", "dmesg", "hwclock")
 
 
@@ -240,7 +241,7 @@ def run(rig, names, args, bitstream, state, boot):
 
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("tests", nargs="*", help="of %s; T0 to T8b without it" % " ".join(TESTS))
+    parser.add_argument("tests", nargs="*", help="of %s; T0 to T8b and T13 without it" % " ".join(TESTS))
     parser.add_argument("--bit", type=Path, help="bitstream for T0")
     parser.add_argument("--flash", type=Path, help="the flash of the card, read by another tool: for T9 to T12")
     parser.add_argument("--out", type=Path, default=Path("quartet-log"), help="folder of the log")
