@@ -1008,3 +1008,46 @@ So it needs the falling edge of the clock and the change of MISO at the same mom
 
 **What the chip did was right by its specification:** a select that is high when the clock of the chip looks is the end of a transfer. The program of the library begins the frame again. On this card that is not what we want, so T14 and T15 have another eFPGA, `spi_stream_quiet.v`:
 a rise of the select counts only when it has lasted for two clocks. It is one flip-flop more, the end of a transfer is seen 16.7 ns later, and the start as before. We did not make the clock uneven, which would also have hidden it. The log of each rate says how many such rises the chip saw. That is no condition.
+
+### Result: run 9
+
+**5 of 5, each planted error noticed, the end as planned and the flash the same: the run has passed.** A clock that is not ours moves the chip, and the chip answers it in time, at each of the five rates up to 25 MHz and in both modes.
+Once, 2 January 2027, 13:30:48 to 13:33:10 UTC, the card of runs 6 to 8, with nobody there. The plan as published in commit `a0eb84e`. The scripts are commit `c26f5ff` of the branch of chip 1.3, which is not public yet. Log: [`run9.txt`](results/run9.txt), and the
+flash before and after: [`run9-dumps.txt`](results/run9-dumps.txt), both times `884fafb1…3c3e`.
+
+| Test | Result |
+|---|---|
+| T0 | passed: ID `5113`, 60,002,534 Hz over 10 s of the Pi, TCK about 300 kHz. The load took 93 s |
+| T1 | passed: 12 of 12 stages, `CAP` measured with 38 edges |
+| T2 | passed: the four wires, in both directions, as open drain and released |
+| **T14** | passed: **0 of 65,344 bytes wrong in each of the three comparisons**, at the chip, at the Pi and as the chip sent them |
+| **T15** | passed: **0 of 5,280 bytes of the SPI wrong in each of the three, and 0 of 2,560 of the UART**, while a thread was replaced 20 times. The new program ran 20 of 20 times |
+
+T14 by rate, 20 captures in each mode. The length of each transfer counts as one byte:
+
+| | 5 MHz | 10 MHz | 14.3 MHz | 20 MHz | 25 MHz |
+|---|---|---|---|---|---|
+| Bytes wrong, mode 0 | 0 of 6,536 | 0 of 6,600 | 0 of 6,544 | 0 of 6,644 | 0 of 6,464 |
+| Bytes wrong, mode 3 | 0 of 6,480 | 0 of 6,532 | 0 of 6,472 | 0 of 6,476 | 0 of 6,596 |
+| Rises of the select that are not ours, mode 0 and 3 | 0, 0 | 0, 0 | 0, 0 | 0, 0 | 2, 2 |
+
+- **The answer is at the Pi more than 30 and at most 35 ns after the edge**, as in the trials. With the sample at 30 ns 1,233 bytes were wrong, and from 35 to 55 ns none.
+- **Planted errors of T14:** the sample at the edge itself, 1,272 bytes wrong. One bit changed in each of 4 transfers, 4 bytes wrong at the chip and 0 at the Pi. One bit of the frame, 6 wrong of 6 expected. The clock released, 320 and 316 of 320 wrong.
+- **Planted errors of T15:** one byte of the UART changed, 1 wrong. The thread that answers replaced, 124 of 264 bytes wrong at the Pi and 0 at the chip.
+- **The noise of the select was there in this run too:** 4 rises in T14 and 2 in T15, all at 25 MHz. With `spi_stream_quiet.v` none of them did anything. With the eFPGA of the library we would expect wrong transfers, from trial 10. This run does not test that.
+- **The card came back without a Reset:** two seconds after the release it was on the bus again with the image of its flash.
+
+**What was left on the Pi:** the folder `quartet-acorn` with four cache files of Python (`.pyc`). Root wrote them, as a program that `run.py` starts did not have the switch against them, and our `rm` was not root. The plan had no command for it, so they stay until this is published. After this is published, once,
+if nobody is there and the folder has nothing but those four files:
+
+```sh
+sudo rm -r quartet-acorn
+```
+
+**What it does not say:**
+
+- **How much is to spare at 25 MHz.** The budget is 40 ns and the answer needs 35 at most, so 5 or more by our count. The steps of the sweep are 5 ns, and it was measured at 7.1 MHz, not at 25.
+- One card, one Pi, at room temperature, for about two minutes. T14 and T15 together compared 18,340 bytes at 25 MHz in each direction. That is no error rate, and no promise for another card or a warm one.
+- Where the noise of the select comes from: the card, the wires or the Pi.
+- Whether the chip answers a controller that is not a Pi. The five rates are those that the PIO can make with equal halves, and 15 MHz is not one of them.
+- No transfer ran in the same microseconds as a write of JTAG, and the UART got back inside the chip what it sent, as the plan says.
