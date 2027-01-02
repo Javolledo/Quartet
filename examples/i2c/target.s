@@ -26,15 +26,19 @@ idle:   hi SDA
         waitp SDA, 1
 stopped:                            ; SDA has just been high: the next START may be here already, SDA low
         waitp SDA, 0
-        waitp SDA, 0
         tstp SCL, 1
+        bnz check
+        tstp SCL, 1                 ; a short low during the START
         bz idle
+check:  tstp SDA, 0
+        bz stopped
 
 started:
         ldi isr, 0
         not osr, isr                ; nothing but released bits
         ldi r4, 8
         call from_low               ; SCL falls, or it is a STOP; then seven bits
+address:
         mov r1, isr
         ld r2, [ADDRESS]
         cmp r1, r2
@@ -184,34 +188,61 @@ looks_low:
 from_high:                          ; a fall of SDA would be a START
         tstp SCL, 1
         bz fell_high
+look_high:
         tstp SDA, 1
         bnz from_high
-        tstp SDA, 1
-        bnz from_high
-        tstp SCL, 1                 ; the two were read apart: SDA counts only if SCL is still high
-        bz fell_high
+        in SDA, msb                 ; confirm the change, then look at SCL in the very next turn
+        tstp SCL, 1
+        bnz restart
+        tstp SCL, 0                 ; still low: the bit ended
+        bnz ended
+restart:
+        tsti isr, 1
+        bnz same_high
         jal r4, flush
-        jmp started
+        ldi isr, 0
+        not osr, isr
+        ldi r4, 7                   ; SDA is released already. Go straight to the first address bit.
+        waitp SCL, 0
+        waitp SCL, 0
+        call rest
+        jmp address
+same_high:
+        shr isr, isr
+        jmp look_high
 fell_high:
-        tstp SCL, 0                 ; high again: a spike
-        bz from_high
+        tstp SCL, 0
+        bz look_high
         out SDA, msb
         djnz r4, rest
         ret
 from_low:                           ; a rise of SDA would be a STOP
         tstp SCL, 1
         bz fell_low
+look_low:
         tstp SDA, 0
         bnz from_low
-        tstp SDA, 0
-        bnz from_low
+        in SDA, msb                 ; confirm the change, then look at SCL in the very next turn
         tstp SCL, 1
-        bz fell_low
+        bnz stop
+        tstp SCL, 0                 ; still low: the bit ended
+        bnz ended
+stop:
+        tsti isr, 1
+        bz same_low
         jal r4, flush
         jmp stopped
+same_low:
+        shr isr, isr
+        jmp look_low
 fell_low:
         tstp SCL, 0
-        bz from_low
+        bz look_low
+        out SDA, msb
+        djnz r4, rest
+        ret
+
+ended:  shr isr, isr               ; drop the extra sample of SDA
         out SDA, msb
         djnz r4, rest
         ret

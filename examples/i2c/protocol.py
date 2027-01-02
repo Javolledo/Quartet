@@ -1328,6 +1328,34 @@ async def target_stop_with_high_byte(dut, mode):
 
 
 @cocotb.test()
+@cocotb.parametrize(count=[0, 1, 2])
+async def target_spike_after_start(dut, count):
+    """One short low on SCL in the hold time of a START. The address still has eight bits."""
+    async with Chip(dut, TROUTES) as chip:
+        bench = TargetBench(chip, "fast", rise_ns=0, check=False, registers=b"\x96\x3c")
+        await bench.load()
+        times = device.I2cErrorInjection(low=1301, high=1199, hold=105, su_sta=767, hd_sta=601)
+        for after in range(10, 550, 20):
+            async def pulse():
+                if count:
+                    for _ in range(9 * (count + 1) + 1):
+                        await bench.scl.rising()
+                await bench.sda.falling()
+                pin = chip.wire(TSCL, 3)
+                await delay(after)
+                pin.drive(0)
+                await delay(45)
+                pin.release()
+            task = chip.spawn(pulse())
+            write = [0, 0x33][:count]
+            result = await bench.transfer(SENSOR, write, read=1 if count else 0, inject=times)
+            await task
+            assert result.acks == [True] * (count + 2 if count else 1), (after, result)
+            if count:
+                assert result.data == [0x96 if count == 1 else 0x3C], (after, result)
+
+
+@cocotb.test()
 async def target_short_answer(dut):
     """The controller releases its acknowledge at the fall, even after an odd register."""
     content = bytes([0xA5, 1, 0x3C, 0x96])
