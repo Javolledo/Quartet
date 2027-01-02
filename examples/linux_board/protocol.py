@@ -658,3 +658,34 @@ async def negative_controls(dut):
     b = (0, {"i2c": {"uio0": [(100_000, 0), (216_667, 1)], "uio1": []}, "ds18b20": {"uio2": [(300_000, 0)]}})
     assert differences(a, b) == {"i2c": 200_000}
     print("negative_controls: all 6 planted faults caught", flush=True)
+
+
+@cocotb.test()
+async def test_ds18b20_restart_old_ev0(dut):
+    """A 1-Wire reset while stopped leaves LU.EV0 set; restart must drop it rather than driving a spurious presence pulse."""
+    async with Harness(dut, ("ds18b20",), w1_kw=dict(temp=25.0)) as h:
+        dq = h.chip.wire("uio2", 0)
+        w1 = W1GpioMaster(dq)
+        assert await w1.reset_bus()
+        cnt_addr = isa.data_address(lb.W1_THREAD, lb.W1_CNT_RESET)
+        cnt_before = (await h.chip.read(lb.W1_CLUSTER, cnt_addr, 1))[0]
+
+        await h.chip.stop(lb.W1_THREAD, cluster=lb.W1_CLUSTER)
+        await w1.reset_bus()                                        # drives reset pulse while thread stopped -> sets LU.EV0
+        flags = await h.chip.read(lb.W1_CLUSTER, isa.sys_address("FLAGS"))
+        assert flags & 0x0400, f"expected LU.EV0 set, FLAGS={flags:04x}"
+
+        pulled = []
+
+        async def watch():
+            await dq.falling()
+            pulled.append(True)
+
+        task = h.chip.spawn(watch())
+        await h.chip.start(lb.W1_THREAD, cluster=lb.W1_CLUSTER)
+        await delay(300_000)                                        # > 30 us wait + 144 us presence pulse
+        task.cancel()
+        cnt_after = (await h.chip.read(lb.W1_CLUSTER, cnt_addr, 1))[0]
+        assert not pulled, "restarted DS18B20 drove a spurious presence pulse from old LU.EV0"
+        assert cnt_after == cnt_before, f"spurious reset count: {cnt_before} -> {cnt_after}"
+        assert await w1.reset_bus()

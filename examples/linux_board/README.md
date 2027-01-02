@@ -9,7 +9,7 @@ One Quartet chip acts as six standard peripherals on four wires to a Raspberry P
 | LM75 thermometer (`0x48`) | `lm75` (`i2c-gpio`) | `uio0` SDA / GPIO14, `uio1` SCL / GPIO15 | 0 | 0 | 0 | 0 (`target_unit.v`) | 15/16 | 281 (shared I2C bus) |
 | 24C02 EEPROM (`0x50`) | `at24` (`i2c-gpio`) | `uio0`, `uio1` | 0 | 0 | 0 | 0 (shared) | — | (shared, 256 B at `0x100`) |
 | DS1307 RTC + NVRAM (`0x68`) | `rtc-ds1307` (`i2c-gpio`) | `uio0`, `uio1` | 0 | 0 | 0 + 2 | 0 (shared) | — | 248 (real-time calendar) |
-| DS18B20 thermometer | `w1_therm` (`w1-gpio`) | `uio2` / GPIO3 | 1 | 0 | 0 | 0 (`ds18b20.v`) | 8/16 | 271 |
+| DS18B20 thermometer | `w1_therm` (`w1-gpio`) | `uio2` / GPIO3 | 1 | 0 | 0 | 0 (`ds18b20.v`) | 8/16 | 273 |
 | DHT11 humidity/temp *(slot)* | `dht11` (IIO) | `uio3` / GPIO4 | 1 | 1 | 2 | 1 (`dht11.v`) | 5/16 | 80 |
 | NEC IR remote *(slot)* | `gpio-ir-recv` + `ir-nec-decoder` | `uio3` / GPIO4 | 1 | 1 | 2 | 1 (`nec_tx.v`) | 7/16 | 55 |
 

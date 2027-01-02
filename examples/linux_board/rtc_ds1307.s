@@ -41,7 +41,7 @@ init_cp:
         call publish
         call reset_timer
 
-loop:   teste MAIL0
+loop:   teste MAIL0                 ;! old MAIL0: merge_dirty returns if DIRTY==0, else applies pending write
         bz check_tick
         call merge_dirty
 

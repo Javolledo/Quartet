@@ -32,6 +32,8 @@
         call latch_temp             ; initialize scratchpad[0..1] and CRC-8 from HOST_TEMP
         li r1, CTRL_BYTE
         st r1, LU.CTRL
+        ld r1, LU.RXD               ; drop any unread word and clear LU.RXF
+        teste LU.EV0                ; drop any old reset pulse from before a stop
 
 wait_reset:
         waite LU.EV0 | LU.RXF, get
