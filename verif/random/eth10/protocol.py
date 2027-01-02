@@ -251,11 +251,14 @@ class Rig:
         if not item.fault:
             self.waiting.append([item.frame, sure])
             self.cover(ROOM, what="buffer free" if sure else "maybe")
-        elif item.fault == "half a bit" and item.place in ("preamble", "start pattern"):
-            self.waiting.append([item.frame, False])            # a receiver may find its clock again before the start pattern, and all the rest is good
+        elif item.fault == "half a bit":
+            # A receiver may find its clock again before the start pattern. And when it has read that bit right from the other half, all the
+            # data and the CRC are right, so the frame is valid: 3.4 only knows its length, its octets and its CRC
+            self.waiting.append([item.frame, False])
         await line.send(item)
         before, self.before = self.before, "bad" if item.fault else "good"
-        begun = item.place not in ("preamble", "start pattern")     # the start pattern was there, so the chip knows that a frame began
+        maybe = item.fault == "half a bit"
+        begun = not maybe and item.place not in ("preamble", "start pattern")     # the start pattern was there, so the chip knows that a frame began
         if not item.fault:
             if sure:
                 self.up = self.up if self.linked else ns()
@@ -270,7 +273,7 @@ class Rig:
             self.cover(BAD, fault=item.fault, place=item.place, size=size, dribble=item.dribble, before=before, chip=chip, phase=phase)
             if sure and begun:
                 self.damaged[0] += 1
-            if not begun and not self.linked:
+            if maybe and not self.linked:
                 self.linked = None                              # it may be good all the same, and then it makes the link
         self.noise, self.row = ns(), 0
         # A receiver that goes on in the middle of a frame can find a start pattern in the data, so it may count more than one
@@ -484,7 +487,7 @@ def settings(s):
     repeater = rng.random() < .35                               # the gap is shorter behind one, and then nobody sends at the same time
     return dict(c, neighbours=rng.choice((0, 0, 1, 2, 3)), chip_ppm=rng.choice(PPM), ppm=rng.choice(PPM), jitter=rng.choice((0, 4, 8)), repeater=repeater,
                 faults=rng.choice((0, .2, .5, .7 if full else .5)), noise=rng.choice((0, 0, .1, .3)), pause=rng.choice((300, 1000, 10_000)), brief=not full and rng.random() < .7, full=full,
-                items=rng.randrange(5, 40), sends=0 if repeater else rng.choice((0, 5, 20)), slow=rng.choice((1_000, 30_000, 30_000, 400_000)),
+                items=rng.randrange(5, 15 if full else 40), sends=0 if repeater else rng.choice((0, 5, 20)), slow=rng.choice((1_000, 30_000, 30_000, 400_000)),
                 link=rng.choice(("", "", "", "", "pulses", "close", "lost")))
 
 

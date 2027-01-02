@@ -212,9 +212,13 @@ class Device:
         self.rest, self.stage = b"", "refused"
         found = self.look_up(kind, request, value, index, length)
         other = None
-        if self.key == (0xA1, 1, 0x0100, 0) and self.arriving is not None:
-            other = self.copy()
-            other.rest, other.stage, other.wants = self.arriving[:length], "in" if length else "status in", length
+        if self.key == (0xA1, 1, 0x0100, 0):
+            # If the last report has to go again, the driver waits for that before it writes the next one
+            again = self.due or self.stale is not None or self.idle and self.frames + self.slack - self.since >= 4 * self.idle
+            report = self.arriving if self.arriving is not None else self.last if self.reports and again else None
+            if report is not None:
+                other = self.copy()
+                other.rest, other.stage, other.wants = report[:length], "in" if length else "status in", length
         if found is not None:
             self.rest = found[:length]
             self.stage = "in" if kind & 0x80 and length else "out" if length else "status in"
