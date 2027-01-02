@@ -29,7 +29,7 @@ from quartet.asm import assemble
 from quartet.board import Board
 
 import usb
-from reference import ACK, DATA, DATA0, DATA1, IN, NAK, NAMES, OUT, SETUP, STALL, Answers, Device, Packet, data_bits, octets, stuffed, token_bits, unspecified
+from reference import ACK, DATA, DATA0, DATA1, IN, NAK, NAMES, OPEN, OUT, SETUP, STALL, Answers, Device, Packet, data_bits, octets, stuffed, token_bits, unspecified
 
 BIT = 2000 / 3                          # ns
 J, K, SE0 = (0, 1), (1, 0), (0, 0)      # D+, D-
@@ -43,8 +43,8 @@ GOOD = ["none", "one bit more before the end"]
 DAMAGE = ["PID", "CRC", "stuffing", "byte missing", "byte more", "part of a byte", "cut, then idle", "cut, then end"]
 ANSWERS = ["silence", "data", "empty data", "ACK", "NAK", "STALL"]
 SETTINGS = sessions.Group("usb.settings", {
-    "thread": [0, 1, 2, 3], "neighbours": [0, 1, 2, 3], "chip_ppm": [-14900, -100, 0, 100, 14900], "host_ppm": [-500, 0, 500],
-    "jitter": ["none", "half", "full"], "hz": [60_000_000, 54_000_000], "pins": ["next to each other", "apart"], "turn": sessions.TURN,
+    "thread": [0, 1, 2, 3], "neighbours": [0, 1, 2, 3], "chip_ppm": {"-14900": -14900, "slower": (-14899, -1), "0": 0, "faster": (1, 14900), "14900": 14900}, "host_ppm": [-500, 0, 500],
+    "jitter": ["none", "half", "full"], "hz": {"60 MHz": 60_000_000, "to 58.5 MHz": (58_400_000, 60_000_000), "to 51 MHz": (50_900_000, 58_400_000)}, "pins": ["next to each other", "apart"], "turn": sessions.TURN,
     "part": sessions.PART}, crosses=[("chip_ppm", "jitter"), ("neighbours", "thread"), ("jitter", "turn")])
 PACKET = sessions.Group("usb.packet", {
     "kind": KINDS, "damage": GOOD + DAMAGE, "state": STATES, "stage": STAGES, "phase": list(range(16)),
@@ -61,7 +61,8 @@ TOKEN = sessions.Group("usb.token", {"pid": ["SETUP", "OUT", "IN"], "address": [
 FOREIGN = sessions.Group("usb.PID that is not for us", {"pid": [pid for pid in range(16)], "when": ["idle", "in place of the data", "in place of the ACK"]},
                          crosses=[("pid", "when")])
 ANSWER = sessions.Group("usb.answer", {"to": KINDS, "answer": ANSWERS, "stage": STAGES, "state": STATES}, crosses=[("to", "answer"), ("stage", "answer"), ("state", "answer")])
-LATENCY = sessions.Group("usb.turn-around", {"bits": {"2 to 4": (2, 4), "4 to 5": (4, 5), "5 to 6": (5, 6), "6 to 6.5": (6, 6.5), "more, at 54 MHz": (6.5, 7.5)}, "answer": ANSWERS[1:]},
+TOLERATED = sessions.Group("usb.tolerated", {"fault": list(OPEN)})
+LATENCY = sessions.Group("usb.turn-around", {"bits": {"2 to 4": (2, 4), "4 to 5": (4, 5), "5 to 6": (5, 6), "6 to 6.5": (6, 6.5), "to 7.5, fixed cable": (6.5, 7.5)}, "answer": ANSWERS[1:]},
                          crosses=[("bits", "answer")])
 LOST = sessions.Group("usb.handshake that is lost", {
     "whose": ["device", "host"], "stage": ["setup", "in", "last in", "out", "status in", "status out", "interrupt"], "times": [1, 2, 3], "then": ["again", "goes on"]},
@@ -190,7 +191,7 @@ class Rig:
         sessions.busy_neighbours(board, assemble, others[:c["neighbours"]])
         self.refs = [Device(Answers(report=usb.REPORT_DESCRIPTOR, **words))]
         self.address, self.due, self.listening = 0, 0, False
-        self.given, self.driver, self.damaged, self.stop = 0, None, 0, False
+        self.given, self.driver, self.damaged, self.closing = 0, None, 0, False
         self.failure, self.failed, self.flights = None, Event(), 0
 
     async def __aenter__(self):
@@ -204,6 +205,10 @@ class Rig:
         return self
 
     async def __aexit__(self, *error):
+        # A driver that waits for the host has to end first. cocotb does not take a test that ends in the middle of a transfer.
+        self.closing = True
+        if self.driver and not self.driver.done():
+            await First(self.driver, Timer(5, "ms"))
         return await self.chip.__aexit__(*error)
 
     def spawn(self, coro):
@@ -321,6 +326,11 @@ class Rig:
             right = {"anything" if a is ... else "silence" if a is None else a.hex() for a, _ in found}
             self.fail(f"{label} in the stage {stage}, {state}: the answer is {answer.hex() if answer else 'silence'}, and right is {' or '.join(sorted(right))}")
         self.keep(r for _, r in good)
+        if len(self.refs) == 1:
+            for fault in self.ref.tolerated:
+                self.cover(TOLERATED, fault=fault)
+                self.s.note(f"{ns():.0f} tolerated: {fault}")
+            self.ref.tolerated = ()
         if name in KINDS and damage in GOOD and (pid == IN or data):
             self.cover(ANSWER, to=name, answer=self.kind(answer), stage=self.ref.stage, state=state)
         return answer
@@ -360,7 +370,7 @@ class Rig:
         report.at_least("EOP", round(low, 3), 1250)                 # 7.1.13.2.1
         report.at_most("EOP", round(low, 3), 1500)
         report.at_least("TURN", turn, 2)                            # 7.1.18.1
-        report.at_most("TURN", turn, 6.5 if self.c["hz"] >= 60_000_000 else 7.5)    # USB-1 in verif/random/faults: too late with a short end
+        report.at_most("TURN", turn, 6.5 if self.c["hz"] >= 58_500_000 else 7.5)    # below 58.5 MHz only with a fixed cable: README
         answer = self.kind(event.raw)
         self.cover(LATENCY, bits=turn, answer=answer)
         wired, places = stuffed(octets(event.raw))
@@ -575,6 +585,8 @@ class Rig:
             transfer = link.transfer
 
             def timed(frame):
+                if self.closing:
+                    raise TimeoutError("the session is over")
                 resume(self.spi)(len(frame))
                 return transfer(frame)
             if not self.chip.hardware:
@@ -638,9 +650,11 @@ async def alone(rig):
 
 def settings(s):
     rng = s.rng
-    hz = rng.choice((60_000_000, 60_000_000, 54_000_000))
+    hz = rng.choice((60_000_000, 60_000_000, 58_500_000, rng.randrange(58_500_000, 60_000_000, 100_000), 51_000_000, rng.randrange(51_000_000, 58_500_000, 100_000)))
     pins = rng.choice((("uio0", "uio1"), ("uio2", "uio3"), ("uio1", "uio6"), ("uio7", "uio4")))
-    return dict(thread=rng.randrange(4), neighbours=rng.choice((0, 0, 1, 2, 3)), hz=hz, wires=pins, chip_ppm=rng.choice((-14900, -100, 0, 100, 14900)),
+    off = (hz / round(hz / 1.5e6) / 1.5e6 - 1) * 1e6        # what the division leaves. The rest of 1.49 % is for the oscillator
+    ppm = rng.choice((-14900, -100, 0, 100, 14900))
+    return dict(thread=rng.randrange(4), neighbours=rng.choice((0, 0, 1, 2, 3)), hz=hz, wires=pins, chip_ppm=round(max(-14900, -14900 - off, min(14900, 14900 - off, ppm))),
                 host_ppm=rng.choice((-500, 0, 500)), jitter=rng.choice(("none", "half", "full")), ends=rng.random() < .7, edges=rng.random() < .5,
                 errors=rng.choice((0, .05, .2, .4)), frame=rng.choice((100_000, 200_000, 1_000_000)), vendor=rng.randrange(65536), product=rng.randrange(65536),
                 release=rng.randrange(65536), name="".join(rng.choice("abcXYZ 0é√") for _ in range(rng.choice((0, 1, 3, 4, 7)))), interval=rng.choice((10, 255, rng.randrange(10, 256))),
