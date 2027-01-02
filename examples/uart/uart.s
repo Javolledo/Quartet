@@ -6,11 +6,12 @@
 .equ RX_HEAD, 2         ; thread: frames put in the receive ring
 .equ RX_TAIL, 3         ; host: frames taken from it
 .equ LOST, 4            ; thread: frames dropped because the receive ring was full
+.equ MARK, 5            ; thread: 0 after a load, and the mark below after the first start
 .equ TX_RING, 64
 .equ TX_SIZE, 64
 .equ RX_RING, 128
 .equ RX_SIZE, 128
-.equ AFTER_LOSS_HIGH, 0x80      ; bit 15 of a received frame: some were dropped before it
+.equ AFTER_LOSS_HIGH, 0x80      ; bit 15 of a received frame: some may be missing before it
 
 ; r3 RX_SIZE, which is also the bit that RX_RING sets in an address, r4 taken from the transmit ring, r5 put in the
 ; receive ring, r6 value of r5 at which that ring is full, r7 mark for the next received frame
@@ -18,7 +19,10 @@
         ld r4, [TX_TAIL]        ; 0 after a load: a thread that is started again goes on where it was
         ld r5, [RX_HEAD]
         mov r6, r5              ; full as far as it knows: the first byte makes it look
-        ldi r7, 0
+        ld r7, [MARK]           ; a stop can come between the read of a frame, which is the only one, and its place in the ring
+        ldi r1, 0
+        ldih r1, AFTER_LOSS_HIGH
+        st r1, [MARK]
 
 loop:   teste LU.RXF
         bz send
@@ -48,9 +52,9 @@ send:   ld r1, LU.STAT
         addi r1, TX_RING
         own r1, r1
         ld r2, [r1]
-        st r2, LU.TXD
         addi r4, 1
-        st r4, [TX_TAIL]
+        st r4, [TX_TAIL]        ; before the frame: after a stop here it is missing, and in the other order it would come twice
+        st r2, LU.TXD
         jmp loop
 
 full:   ld r2, [LOST]
