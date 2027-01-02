@@ -8,6 +8,7 @@ The form of our packets (rate, jitter, end, turn-around) is measured against cha
 import importlib.util
 import struct
 import sys
+import tempfile
 from pathlib import Path
 
 import cocotb
@@ -275,9 +276,12 @@ class Rig:
         elif damage == "part of a byte":
             bits += [rng.getrandbits(1) for _ in range(rng.randrange(2, 8))]
         wired, places = stuffed(bits)
+        nearly = False
         if damage == "stuffing":
             if places:
-                wired[rng.choice(places)] = 1
+                spoilt = rng.choice(places)
+                wired[spoilt] = 1
+                nearly = data and spoilt == len(wired) - 2 and wired[-1]      # 8 ones at the end: USB-6
             else:
                 bits, damage = [1, 1, 1, 1, 1, 1] + bits[6:], "PID"     # nothing to spoil here
                 wired, places = stuffed(bits)
@@ -307,6 +311,9 @@ class Rig:
             heard = [real]
         elif damage == "part of a byte":
             heard = [real, broken]                                  # 8.7.1 has no error for bits that are not a byte
+        elif nearly and "USB-6" in OPEN:
+            heard = [broken, real]
+            self.cover(TOLERATED, fault="USB-6")
         else:
             heard = [broken]
             self.damaged += data
@@ -693,6 +700,8 @@ def settings(s):
 
 
 async def session(dut, s):
+    if PLANT:
+        plant()
     c = settings(s)
     s.note(f"settings {c}")
     async with Rig(dut, s, c) as rig:
@@ -789,6 +798,28 @@ async def ending(rig):
     lights, errors, ready = await rig.user(lambda keyboard: (keyboard.lights(), keyboard.errors(), keyboard.ready()))
     if lights != rig.ref.leds or not ready or errors["thread"] or errors["line unit"] and not rig.endless or errors["bad packets"] and not rig.damaged and not rig.odd:
         rig.fail(f"lights {lights}, ready {ready}, errors {errors}")
+
+
+# Errors planted in the program or in the eFPGA: what is there, what is put in its place
+PLANTS = {
+    "no_crc": ("usb.s", "        cmp   r3, r7\n        bnz   bad\n", "        cmp   r3, r7\n"),                                    # data with a wrong CRC are taken
+    "early_address": ("usb.s", "        bnz   bit\n        st    r3, [NEXT_TOK]\n", "        bnz   bit\n        st    r3, [TOK0]\n"),     # before the status stage
+    "same_toggle": ("usb.s", "        notify 1\nflip:", "        notify 1\n        jmp   listen\nflip:"),                            # the report has always the same PID
+}
+
+
+def plant():
+    """One of PLANTS, which the sessions must find. The driver takes its program and its eFPGA from a copy."""
+    if usb.HERE == ROOT / "examples/usb":
+        name, old, new = PLANTS[PLANT]
+        folder = Path(tempfile.mkdtemp())
+        for file in ("usb.s", "usb.v"):
+            text = (usb.HERE / file).read_text()
+            if file == name:
+                assert text.count(old) == 1, f"{name} has changed, and this planted error does not fit any more"
+                text = text.replace(old, new)
+            (folder / file).write_text(text)
+        usb.HERE = folder
 
 
 @cocotb.test()

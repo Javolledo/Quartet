@@ -34,8 +34,9 @@ PART = {"first quarter": (0, 0.25), "second quarter": (0.25, 0.5), "third quarte
 
 
 def seeds():
-    """QUARTET_RANDOM=seed[:count]. Without it, two short sessions, so that a plain run of the folder says something."""
-    first, _, count = os.environ.get("QUARTET_RANDOM", "1:2").partition(":")
+    """QUARTET_RANDOM=seed[:count]. Without it, two short sessions, so that a plain run of the folder says something. An error that was planted has
+    up to 20, and the first one that fails ends them."""
+    first, _, count = os.environ.get("QUARTET_RANDOM", "1:20" if PLANT else "1:2").partition(":")
     return range(int(first), int(first) + int(count or 1))
 
 

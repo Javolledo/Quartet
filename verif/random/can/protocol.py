@@ -21,8 +21,7 @@ spec = importlib.util.spec_from_file_location("sessions", HERE.parent / "common.
 sessions = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sessions)
 PLANT = sessions.PLANT
-# The program before its error flag was made in time in every turn of the threads, with the driver that belongs to it
-sys.path.insert(0, str(HERE / "planted/late_flag" if PLANT == "late_flag" else ROOT / "examples/can"))
+sys.path.insert(0, str(ROOT / "examples/can"))
 
 from bench import Chip
 from common import Timebase, delay
@@ -38,7 +37,7 @@ ERR = isa.sys_address("ERR")
 UNSURE = .08                            # of a bit: an edge so near to the sample point can fall on both sides of it
 
 # Errors planted in the program or in the eFPGA: what is there, what is put in its place
-PLANTS = {"late_flag": None,
+PLANTS = {"short_suspend": ("can.s", "        ld    r0, [BITS8]           ; error passive", "        ld    r0, [BITS7]           ; error passive"),
           "no_late_edge": ("can.v", "wire near  = tx_half | rx_hunt | rx_end;", "wire near  = rx_hunt | rx_end;"),
           "first_bit": ("can.s", "        ldi   r4, 8\n        waitt r0\n        bnz   wait\n", "        ldi   r4, 8\n        waitt r0\n        jmp   wait\n")}
 
@@ -811,7 +810,7 @@ LONG = {"id": 11, "id ext": 18, "control": 6, "data": 40, "crc": 15, "eof": 7, "
 
 def plant():
     """One of PLANTS, which the sessions must find. The driver takes its program and its eFPGA from a copy."""
-    if PLANTS[PLANT] and can.HERE == ROOT / "examples/can":
+    if can.HERE == ROOT / "examples/can":
         name, old, new = PLANTS[PLANT]
         folder = Path(tempfile.mkdtemp())
         for file in ("can.s", "can.v"):

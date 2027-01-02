@@ -111,3 +111,23 @@ async def no_reset_after_a_lost_end(dut, pause, payload):
                 lost.append(cut)
     print(f"RESULT pause {pause}, {payload}: lost after {lost}")
     assert not lost, lost
+
+
+@cocotb.test()
+@cocotb.parametrize(ppm=(0, 14900))
+async def stuffing_before_the_last_bit(dut, ppm):
+    """The data of a request end in six ones, the stuffed zero and a one. The stuffed bit is a one too. That is an error of the stuffing, and the
+    device does not answer (8.7.1, table 8-10)."""
+    body = bytes.fromhex("434706cfbc3b0000")
+    async with rig(dut, chip_ppm=ppm) as r:
+        await reset(r)
+        wired, places = usb.stuffed(usb.data_bits(usb.DATA0, body))
+        assert places[-1] == len(wired) - 2 and wired[-1] == 1
+        wired[places[-1]] = 1
+        await answer(r, usb.token_bits(usb.SETUP, 0, 0), 18)
+        await r.wire.until(r.wire.end + 3 * usb.BIT)
+        await r.wire.packet(usb.SYNC + wired)
+        r.listening = True
+        event = await usb.dev.receive(r.pair, r.chip.report, timeout=18 * usb.BIT, dribble=False)
+        r.listening = False
+        assert event is None, event.raw.hex()
