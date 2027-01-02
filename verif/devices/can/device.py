@@ -311,6 +311,7 @@ class Node:
 
     async def attempt(self, frame=None, fault=None, timeout_ns=None):
         """Begin on an idle bus. With no pending frame wait for the next SOF."""
+        begun = now()
         self.bus.release()
         if self.state == "bus-off":
             return "bus-off"
@@ -324,7 +325,7 @@ class Node:
             pause = Timer(duration(self.clock.time, 8 * self.clock.t.n * self.clock.t.tq), "ps")
             if not self.bus.read() or await First(falling, pause) is falling:
                 tx = False
-        self.suspend = False
+        suspended, self.suspend = self.suspend, False
         if tx and not self.bus.read():
             tx = False
         if tx:
@@ -345,6 +346,13 @@ class Node:
             stage = dec.stage
             out = wire[i] if tx else int(not (stage == "ack" and self.ack and not dec.crc_bad))
             b = await self.clock.bit(out, sof=i == 0)
+            if i == 0 and b and not tx:
+                # A pulse that is over before the sample point is no start of frame. The bus is still idle.
+                self.suspend = suspended
+                left = None if timeout_ns is None else timeout_ns - (now() - begun)
+                if left is not None and left <= 0:
+                    raise TimeoutError(f"no CAN start of frame within {timeout_ns} ns")
+                return await self.attempt(frame, fault, left)
             stuff_exception = False
             if tx and out != b and i <= last and out and not b:
                 if dec.repeat == 5:

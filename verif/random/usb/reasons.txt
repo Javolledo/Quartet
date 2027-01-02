@@ -1,0 +1,72 @@
+# Bins that no session can reach. `report.py usb` fails if one of them is hit after all.
+usb.PID that is not for us.pid | 1 | it is OUT, and that one is for us
+usb.PID that is not for us.pid x when | 1 x idle | it is OUT
+usb.PID that is not for us.pid x when | 1 x in place of the data | it is OUT
+usb.PID that is not for us.pid x when | 1 x in place of the ACK | it is OUT
+usb.PID that is not for us.pid | 2 | it is ACK, and that one is for us
+usb.PID that is not for us.pid x when | 2 x idle | it is ACK
+usb.PID that is not for us.pid x when | 2 x in place of the data | it is ACK
+usb.PID that is not for us.pid x when | 2 x in place of the ACK | it is ACK
+usb.PID that is not for us.pid | 3 | it is DATA0, and that one is for us
+usb.PID that is not for us.pid x when | 3 x idle | it is DATA0
+usb.PID that is not for us.pid x when | 3 x in place of the data | it is DATA0
+usb.PID that is not for us.pid x when | 3 x in place of the ACK | it is DATA0
+usb.PID that is not for us.pid | 9 | it is IN, and that one is for us
+usb.PID that is not for us.pid x when | 9 x idle | it is IN
+usb.PID that is not for us.pid x when | 9 x in place of the data | it is IN
+usb.PID that is not for us.pid x when | 9 x in place of the ACK | it is IN
+usb.PID that is not for us.pid | 11 | it is DATA1, and that one is for us
+usb.PID that is not for us.pid x when | 11 x idle | it is DATA1
+usb.PID that is not for us.pid x when | 11 x in place of the data | it is DATA1
+usb.PID that is not for us.pid x when | 11 x in place of the ACK | it is DATA1
+usb.PID that is not for us.pid | 13 | it is SETUP, and that one is for us
+usb.PID that is not for us.pid x when | 13 x idle | it is SETUP
+usb.PID that is not for us.pid x when | 13 x in place of the data | it is SETUP
+usb.PID that is not for us.pid x when | 13 x in place of the ACK | it is SETUP
+usb.request.name x answer | configuration descriptor x refused | the device has to know this request, in each state that the chip accepts it in
+usb.request.name x answer | HID descriptor x refused | the device has to know this request, in each state that the chip accepts it in
+usb.request.name x answer | set address x refused | the device has to know this request, in each state that the chip accepts it in
+usb.request.name x answer | set configuration 0 x refused | the device has to know this request, in each state that the chip accepts it in
+usb.request.name x answer | set configuration 1 x refused | the device has to know this request, in each state that the chip accepts it in
+usb.request.name x answer | get configuration x refused | the device has to know this request, in each state that the chip accepts it in
+usb.request.name x answer | get lights x refused | the device has to know this request, in each state that the chip accepts it in
+usb.request.name x answer | get idle x refused | the device has to know this request, in each state that the chip accepts it in
+usb.request.name x answer | get protocol x refused | the device has to know this request, in each state that the chip accepts it in
+usb.request.name x answer | set protocol x refused | the device has to know this request, in each state that the chip accepts it in
+usb.request.name x answer | other descriptor x taken | the device does not have it, so it answers STALL
+usb.request.name x answer | set configuration, other x taken | the device does not have it, so it answers STALL
+usb.request.name x answer | unknown x taken | the device does not have it, so it answers STALL
+usb.answer.stage x answer | none x data | before the first request the chip answers STALL at endpoint 0, and endpoint 1 is not there
+usb.answer.stage x answer | none x empty data | before the first request the chip answers STALL at endpoint 0, and endpoint 1 is not there
+usb.answer.stage x answer | none x NAK | before the first request the chip answers STALL at endpoint 0, and endpoint 1 is not there
+usb.answer.stage x answer | out x empty data | the data stage goes the other way
+usb.answer.stage x answer | refused x empty data | a request that is refused has no data and no status
+usb.answer.state x answer | default x NAK | only endpoint 1 has NAK, and it is not there without a configuration
+usb.answer.state x answer | address x NAK | only endpoint 1 has NAK, and it is not there without a configuration
+usb.answer.to x answer | DATA0 x data | the answer to data is a handshake
+usb.answer.to x answer | DATA0 x empty data | the answer to data is a handshake
+usb.answer.to x answer | DATA0 x NAK | endpoint 0 takes its data at once
+usb.answer.to x answer | DATA0 x STALL | the program gives ACK to DATA0 after OUT, also in a request that is refused: 8.6.4 takes it for the same data again
+usb.answer.to x answer | DATA1 x data | the answer to data is a handshake
+usb.answer.to x answer | DATA1 x empty data | the answer to data is a handshake
+usb.answer.to x answer | DATA1 x NAK | endpoint 0 takes its data at once
+usb.answer.to x answer | IN x ACK | the answer to IN is data, NAK or STALL
+usb.stuff bits.where x from | token x device | the device sends no tokens
+usb.packet.kind x damage | ACK x CRC | this packet is its PID and no more, so there is no CRC, no byte to lose, and no six ones
+usb.packet.kind x damage | ACK x stuffing | this packet is its PID and no more, so there is no CRC, no byte to lose, and no six ones
+usb.packet.kind x damage | ACK x byte missing | this packet is its PID and no more, so there is no CRC, no byte to lose, and no six ones
+usb.wLength.against x full | 0 x False | no bytes are 0 packets of 8, which counts as full
+usb.both lines low.where | in our packet | both ends would drive the wires against each other. The bench has no model of that
+usb.both lines low.where x state | in our packet x default | the same
+usb.both lines low.where x state | in our packet x address | the same
+usb.both lines low.where x state | in our packet x configured | the same
+usb.turn-around.bits x answer | 2 to 4 x NAK | the program finds out that there is nothing new after 4 bits at the earliest
+usb.turn-around.bits x answer | over 6.5, fixed cable x empty data | only a report is so late
+usb.turn-around.bits x answer | over 6.5, fixed cable x STALL | only a report is so late
+usb.handshake that is lost.whose x stage | device x in | there the host sends the ACK
+usb.handshake that is lost.whose x stage | device x last in | there the host sends the ACK
+usb.handshake that is lost.whose x stage | device x status in | there the host sends the ACK
+usb.handshake that is lost.whose x stage | device x interrupt | there the host sends the ACK
+usb.handshake that is lost.whose x stage | host x setup | there the device sends the ACK
+usb.handshake that is lost.whose x stage | host x out | there the device sends the ACK
+usb.handshake that is lost.whose x stage | host x status out | there the device sends the ACK

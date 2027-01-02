@@ -34,8 +34,9 @@ PART = {"first quarter": (0, 0.25), "second quarter": (0.25, 0.5), "third quarte
 
 
 def seeds():
-    """QUARTET_RANDOM=seed[:count]. Without it, two short sessions, so that a plain run of the folder says something."""
-    first, _, count = os.environ.get("QUARTET_RANDOM", "1:2").partition(":")
+    """QUARTET_RANDOM=seed[:count]. Without it, two short sessions, so that a plain run of the folder says something. An error that was planted has
+    up to 20, and the first one that fails ends them."""
+    first, _, count = os.environ.get("QUARTET_RANDOM", "1:20" if PLANT else "1:2").partition(":")
     return range(int(first), int(first) + int(count or 1))
 
 
@@ -165,7 +166,7 @@ async def run(dut, protocol, session, limit_ms=200):
             print(f"\n{protocol} seed {seed} FAILED: {type(error).__name__}: {text[0][:300]}", flush=True)
             if os.environ.get("QUARTET_TRACE"):
                 traceback.print_exception(error)
-            for line in s.notes[-12:]:
+            for line in s.notes[-int(os.environ.get("QUARTET_NOTES", "12")):]:
                 print("   " + line, flush=True)
             print(f"repeat: {command(protocol, seed)}\n", flush=True)
             # After the time limit a task of the host may still be alive. Nothing that follows could be trusted.

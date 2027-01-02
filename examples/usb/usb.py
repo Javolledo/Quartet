@@ -117,6 +117,7 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui
         "RX_OFF": ctrl, "RX_ON": ctrl | isa.CTRL_RXEN,
         "TXC_SYNC": 15 | TAG_SYNC | more, "TXC_WORD": 15 | TAG_CRC | more, "TXC_BYTE": 7 | TAG_CRC | more,
         "TXC_CRC": 15 | isa.TXC_CRC | more, "TXC_EOP": 3 | TAG_EOP,
+        "AT_LISTEN": thread << 8 | at["listen"],
         "AT_BUF": thread << 8 | at["BUF"], "AT_STATE": thread << 8, "AT_TABLE": thread << 8 | at["TABLE"],
         "SET_REPORT": at["BAD"] | 1 << 8, "T_TURN": round(2.5e-6 * hz), "GOOD": 0x800D, "STEP": 4 - 0x800 & 0xFFFF,
         "W_ACK": word(ACK), "W_NAK": word(NAK), "W_STALL": word(STALL),

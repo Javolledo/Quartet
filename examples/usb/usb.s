@@ -40,6 +40,7 @@
 .equ TXC_EOP, 54
 .equ AT_BUF, 27                 ; address of BUF
 .equ T_TURN, 28                 ; from the end of a packet to the answer, and longest SE0 that is not a reset
+.equ AT_LISTEN, 29              ; return address after a reply
 .equ GOOD, 30                   ; CRC register after good data
 .equ STEP, 31                   ; r6 after a packet: 4 words more, 8 bytes less
 .equ AT_STATE, 16               ; addresses
@@ -101,7 +102,7 @@ byte:   waite LU.RXF | LU.EV0, get
         ld    r2, LU.RXD        ; also if the packet was cut: the next byte would count as one lost
         tsti  r7, F_EV0
         bnz   eop
-        ld    r3, LU.CRCH       ; in each byte, because a hub may stretch the last bit into one more
+        ld    r3, LU.CRCH       ; save the CRC before a hub can add a bit
         swap  r0, r0
         andi  r0, 0xFF
         swap  r2, r2
@@ -109,7 +110,9 @@ byte:   waite LU.RXF | LU.EV0, get
         st    r0, [r1]
         addi  r1, 1
         tsti  r1, 16
-        bz    byte              ; longer than any packet: look for the next one
+        bz    byte
+        ldi   r3, 0             ; too long. Drain until both lines go low
+        djnz  r1, byte
 
 eop:    ld    r7, [T_TURN]
         sync  r7
@@ -122,7 +125,7 @@ eop:    ld    r7, [T_TURN]
         andi  r0, 0xFF          ; the PID
         waitp DM, 1, to
         bz    reset
-        teste LU.RXF | LU.EV0
+        teste LU.RXF | LU.EV0 | LU.EV1, get
         mov   r2, r4
         ldi   r4, 0
         andi  r1, 31            ; bytes
@@ -133,10 +136,9 @@ eop:    ld    r7, [T_TURN]
         bnz   listen
         ld    r1, [TOKEN]
         ld    r7, [TOK0]
-        cmp   r1, r7
+        xor   r1, r7
         bz    ep0
-        ld    r3, [TOK_EP1]
-        xor   r7, r3
+        ld    r7, [TOK_EP1]
         cmp   r1, r7
         bnz   listen
         cmpi  r0, IN
@@ -157,24 +159,9 @@ eop:    ld    r7, [T_TURN]
 again:  st    r1, [SENT]
         ldi   r4, PID1
         ld    r0, [PID1]
-        jmp   reply
-
-ep0:    cmpi  r0, IN
-        bz    in0
-        mov   r4, r0            ; SETUP or OUT
-        jmp   listen
-in0:    or    r6, r6
-        bn    stall             ; with nothing left, the empty packet that ends a transfer
-        mov   r1, r6
-        ldi   r4, PID0
-        ld    r0, [PID0]
-        jmp   reply
-bad:    ld    r7, [BAD]
-        addi  r7, 1
-        st    r7, [BAD]
-        jmp   listen
 
 ; ---- send. r0 SYNC and PID, r1 what to send. A handshake if r4 = 0
+reply:  ld    r5, [AT_LISTEN]
 send:   waitt r7                ; only the wait counts, not the new deadline
         st    r0, LU.TXD
         cmpi  r4, 0
@@ -184,8 +171,7 @@ send:   waitt r7                ; only the wait counts, not the new deadline
         own   r1, r1
         addi  r2, -1            ; bytes left minus one
         bn    crc
-word:   ld    r3, [TXC_WORD]
-        cmpi  r2, 0
+word:   ld    r3, [TXC_WORD]    ; z from the byte count
         bnz   full
         ld    r3, [TXC_BYTE]
 full:   waite LU.TXE
@@ -193,10 +179,10 @@ full:   waite LU.TXE
         ld    r7, [r1]
         st    r7, LU.TXD
         addi  r1, 1
+        tsti  r1, 3             ; end of the four words of a packet
+        bz    crc
         addi  r2, -2
-        bn    crc
-        tsti  r1, 3             ; 4 words in a packet, and descriptors start at a multiple of 4
-        bnz   word
+        bnn   word
 crc:    waite LU.TXE
         ld    r7, [TXC_CRC]
         st    r7, LU.TXC
@@ -209,6 +195,17 @@ end:    waite LU.TXE
         ld    r7, [TXC_SYNC]    ; ready for the next packet, when there is less time
         st    r7, LU.TXC
         ret
+
+ep0:    cmpi  r0, IN
+        bz    in0
+        mov   r4, r0            ; SETUP or OUT
+        jmp   listen
+in0:    or    r6, r6
+        bn    stall             ; with nothing left, the empty packet that ends a transfer
+        mov   r1, r6
+        ldi   r4, PID0
+        ld    r0, [PID0]
+        jmp   reply
 
 ; ---- ACK of our data. r2 is what was open
 other:  cmpi  r0, ACK
@@ -239,17 +236,17 @@ flip:   own   r2, r2
         jmp   listen
 
 ; ---- DATA0 or DATA1 of the host
-data:   ld    r7, [GOOD]
+data:   tsti  r7, 8             ; seventh one, even if it ended the last byte
+        bnz   bad
+        ld    r7, [GOOD]
         cmp   r3, r7
         bnz   bad
         cmpi  r2, SETUP
         bz    setup
         cmpi  r2, OUT
         bnz   listen
-        cmpi  r0, DATA0
-        bz    ack               ; the stages after SETUP start with DATA1. The wrong one gets ACK and no more: 8.6
         cmpi  r0, DATA1
-        bnz   bad
+        bnz   old
         or    r6, r6
         bn    stall
         ld    r7, [SET_REPORT]
@@ -266,7 +263,13 @@ ack:    ld    r0, [W_ACK]
 nak:    ld    r0, [W_NAK]
         jmp   reply
 stall:  ld    r0, [W_STALL]
-reply:  call  send
+        jmp   reply
+
+old:    cmpi  r0, DATA0         ; duplicate OUT data get an ACK and no more (8.6)
+        bz    ack
+bad:    ld    r7, [BAD]
+        addi  r7, 1
+        st    r7, [BAD]
         jmp   listen
 
 ; ---- a request. After the ACK there are 45 bits of time until the next PID has to be read
@@ -318,8 +321,7 @@ legal:  ld    r6, [r1+3]
         or    r6, r7
         jmp   listen
 order:  own   r1, r6            ; without data for the host, the answer is the address of some code
-        ldi   r6, 0
-        jr    r1
+        jr    r1                ; the high byte of r6 is already zero for the status packet
 
 set_address:
         ld    r3, [TOK_ZERO]
