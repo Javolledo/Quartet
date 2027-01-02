@@ -119,8 +119,8 @@ A program for [clocks of up to 25 MHz](../examples/external_clock) then took the
 An SD card acknowledged a write and lost it if the host raised the select at once, a CEC device went on sending after another one had won the bus, and a charger refused half of the packets that a phone may send. The authors of the corrections read the rest of each document too and found more, such as a smart card that let anybody try its code without end.
 Five of the 67 still fail: four ask an SDQ battery for its data without the CRC that comes first, and the fifth wants the first bit of an AD7920 in 22 ns, where the chip needs 33 to 50. Since then the device is written from the standard by another model than the program.
 
-**A real board.** The same RTL, with both clusters, runs in an FPGA next to a Raspberry Pi 5, on two of the public boards of [fpgas.online](https://fpgas.online). The clock there is 30 MHz, because an FPGA is slower than the chip.
-[The plan](../fpga/acorn/PLAN.md) with the condition and the planted error of each test was public before the run it applies to, and [the output of every run](../fpga/acorn/results) is next to it, also of the two that failed.
+**A real board.** The same RTL, with both clusters, runs in an FPGA next to a Raspberry Pi 5, on public boards of [fpgas.online](https://fpgas.online). The two runs of the table are at 30 MHz. A later one is at the 60 MHz of the chip: below the table.
+[The plan](../fpga/acorn/PLAN.md) with the condition and the planted error of each test was public before the run it applies to, and [the output of every run](../fpga/acorn/results) is next to it, also of the three that failed.
 The programs of the other side are the drivers that the kernel of the Pi has for everybody:
 
 | Test | Result on each of two boards |
@@ -138,6 +138,10 @@ so a guard in the FPGA lets only read orders through. It is [proved](../fpga/aco
 
 The first runs found mistakes in our self-test and in our scripts, none in the chip. About 3 in 1,000 first searches of the 1-Wire thermometer fail, and that is Linux: it counts the time of each bit in software, and an interrupt makes a bit longer.
 Without interrupts none of 238 failed.
+
+**The same board at 60 MHz: 13 of 14 tests.** With Vivado the whole chip closes its timing at 60 MHz in this FPGA, and it ran there once, with all the tests after one load. The self-test, the UART, the three flash tests at up to 30 MHz on the wire
+and the replacements under traffic passed. One test failed: while other threads were replaced, the first of 11 reads of the 1-Wire thermometer gave the temperature from before, whole and with a right CRC. So the order to measure had been lost.
+The Pi makes the bits of that order in software and was busy, but the log does not show whether the order was good on the wire, so it can also be our program. [The result](../fpga/acorn/PLAN.md#result-run-6) says what the next run has to record.
 
 **A real Ethernet PHY: one test of five failed.** On an Arty A7-35T, also of fpgas.online, the chip wrote by MDIO what a DP83848J offers over the cable, and the network adapter of a Raspberry Pi at the other end saw exactly that in 8 of 8 rounds.
 The run has failed all the same, because one condition was not met: for the way back, the pause bit that the chip read from the PHY is not the one that Linux gives for its own adapter. [The result](../fpga/arty/RESULT.md) has the log, and what we know of the cause.
@@ -157,7 +161,7 @@ a fault, eight are planted between it and the chip, such as two crossed address 
 
 ## 7. What is not checked
 
-- No silicon. On the FPGA the clock is 30 MHz and not 60, the host comes through JTAG and not through the pins of Tiny Tapeout, and only four wires leave the board.
+- No silicon. On the FPGA all tests have passed together only at 30 MHz: at 60 one of 14 failed. The host comes there through JTAG and not through the pins of Tiny Tapeout, and only four wires leave the board.
 - On those four wires a real computer uses the devices that our programs imitate. The opposite, a controller of ours with a real part at the other end, has been tried with one part, the flash memory. Real parts have habits that no data sheet mentions.
 - The free simulators ignore the timing checks of the cells. A netlist that passes in Icarus can still have a setup violation of 0.8 ns: we tried.
 - Static timing analysis covers the inside of the chip. The multiplexer and the pads of Tiny Tapeout add a delay that nobody has measured yet in this process. We [computed it](layout.md#outside-the-tile), and the limits of the examples count with the slow corner.
