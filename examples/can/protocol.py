@@ -4,6 +4,7 @@ import random
 
 import cocotb
 from cocotb.simtime import get_sim_time
+from cocotb.triggers import Event, First
 from common import Timebase, delay
 from bench import Chip
 from devices.can import device
@@ -44,6 +45,7 @@ class Rig:
         self.board.interrupts(events=3 << 2 * thread)
         self.timing = device.Timing(rate=rate)
         self.node_ppm, self.count, self.turn, self.clock = node_ppm, nodes, turn, 1e9 / hz
+        self.deaf, self.moved = False, Event()
 
     @property
     def bit(self):
@@ -72,8 +74,14 @@ class Rig:
     async def transceiver(self):
         transmit, bus = self.chip.wire(self.pins[1]), self.chip.wire(self.pins[0], 3)
         while True:
-            bus.release() if transmit.read() else bus.drive(0)
-            await transmit.change()
+            bus.release() if transmit.read() or self.deaf else bus.drive(0)
+            await First(transmit.change(), self.moved.wait())
+            self.moved.clear()
+
+    def hide(self, deaf):
+        """While this is on, the chip does not see what it sends."""
+        self.deaf = deaf
+        self.moved.set()
 
     async def host(self, name, *args, **settings):
         """One call of the class that the user has."""
@@ -508,10 +516,13 @@ async def disturbed(dut):
         await rig.healthy()
 
 
-async def play(rig, levels):
-    """One node that sends these levels and looks at nothing. Returns what the wire had in each bit, in its sample point."""
+async def play(rig, levels, hidden=()):
+    """One node that sends these levels and looks at nothing. Returns what the wire had in each bit, in its sample point. What the
+    chip sends in the hidden bits does not get to the wire."""
     clock, seen = rig.nodes[0].clock, []
     for i, level in enumerate(levels):
+        if hidden and i in (hidden[0], hidden[-1] + 1):
+            rig.hide(i in hidden)
         seen.append(await clock.bit(level, sof=i == 0))
     clock.bus.release()
     return seen
@@ -838,6 +849,456 @@ async def passive_sender(dut, rate, turn):
             assert status.transmit_errors == 128 + cost, (given, dominant, status)
             assert cost < 0 or status.last_error == "acknowledge", (given, dominant, status)
         await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(turn=range(4))
+async def sizes_with_a_fast_node(dut, turn):
+    """After a word the chip sets the size of the next one. With a node that is 6250 ppm fast, an edge right after the last bit makes the
+    time for that shorter. After IDE in the arbitration, when the next bit is the one that we lose, and after the DLC of a frame."""
+    top = 0b10101000001 << 18                           # five zeros, the stuff bit and three ones up to IDE: no edge in nine bits
+    long = Frame(392429695, b"?\xeb\0", extended=True)   # the same before the end of its DLC
+    async with Rig(dut, turn=turn, node_ppm=(6250,), chip_ppm=-100) as rig:
+        node = rig.nodes[0]
+        for i in range(1, 31):
+            mine, theirs = Frame(top | 0x20000 | i, bytes([i]), extended=True), Frame(top | 0x155 * i, b"ab", extended=True)
+            await delay(rig.bit * i / 30)
+            await contend(rig, mine)
+            assert await node.attempt(theirs) == "sent", (i, node.errors)
+            assert await node.attempt() == "received" and node.received[-1] == mine, (i, node.errors)
+            await rig.sent()
+            await delay(rig.bit * i / 30)
+            assert await node.attempt(long) == "sent", (i, node.errors)
+            await delay(4 * rig.bit)
+            await rig.expect(BUSY, theirs, long)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(TURNS, passive=(None, "receive", "transmit"))
+async def after_a_flag(dut, rate, turn, passive):
+    """The CRC is wrong, and the others hold the wire for some bits more than our flag. Then one bit is dominant: in the delimiter it is the
+    next error, and from its last bit on it asks for an overload flag, which is dominant in every state and costs nothing. Passive from either
+    counter, because the way of the program is not the same."""
+    wire = device.encode(SAMPLES[0], "CRC")[0][:-7]             # up to the acknowledge delimiter
+    async with Rig(dut, rate=rate, turn=turn) as rig:
+        state = {passive: 140} if passive else {}
+        await counters(rig, **state)
+        assert await rig.nodes[0].attempt(SAMPLES[1]) == "sent"
+        await rig.idle(20)
+        errors = 0
+        for more in 0, 1, 2, 7, 8, 9:
+            for bit in range(2, 11):
+                await counters(rig, **state)
+                levels = wire + [1] * 6 + [0] * more + [1] * (bit - 1) + [0]
+                seen = await play(rig, levels + [1] * 8)
+                answer = [int(passive is not None and bit < 8)] * 6 + [1]
+                tail = seen[len(levels):len(levels) + 7]
+                longer = passive and bit == 8 and rate == 1_000_000 and tail == [1] * 7     # one bit of the delimiter more: see can.s
+                assert tail == answer or longer, (more, bit, seen[len(wire):])
+                await rig.idle(30)
+                status = await rig.host("status")
+                errors += 1 + (bit < 8 or bool(longer))
+                assert status.errors == errors, (more, bit, status)
+                assert passive or status.receive_errors == 1 + 8 * (more > 0) + more // 8 * 8 + (bit < 8), (more, bit, status)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(error=("stuff", "CRC", "delimiter"), passive=(None, "receive", "transmit"))
+async def every_clock(dut, error, passive):
+    """What follows a flag at 1 Mbit/s, where the program has the least time, with the error in every half clock of an instruction. Others make
+    the flag one bit longer and pull the bus down in bit 7, 8 or 9 of the delimiter. Or nobody makes it longer, and the first bit after it is
+    dominant and up to 0.1 of a bit late: no new error. Bit 8 after a passive flag can still be an error for the chip, see can.s."""
+    good, wrong = device.encode(SAMPLES[1])[0], device.encode(SAMPLES[0], "CRC")[0][:-7]
+    wire = {"stuff": good[:12] + [1 - good[11]] + [good[11]] * 6, "CRC": wrong, "delimiter": wrong + [1] * 8 + [0]}[error]
+    async with Rig(dut, rate=1_000_000, **TWO) as rig:
+        transmit, state = rig.chip.wire(rig.pins[1]), {passive: 140} if passive else {}
+        for bit, late in (7, 0), (8, 0), (9, 0), (0, 0), (0, .1):
+            for place in range(8):
+                await counters(rig, **state)
+                await play(rig, good + [1] * 20)
+                await rig.expect(SAMPLES[1])
+                await counters(rig, **state)
+                before = (await rig.host("status")).errors
+                clock = get_sim_time("ns") * .06
+                await delay((int(clock / 4 + 2) * 4 + place / 2 - clock) / .06)
+                await play(rig, wire + [1] * 6 + ([0] + [1] * (bit - 1) + [0] if bit else []))
+                if bit:
+                    seen = []
+                    for _ in range(6):                          # in the middle of each bit
+                        await delay(rig.bit / 2)
+                        seen.append(transmit.read())
+                        await delay(rig.bit / 2)
+                    flag = int(passive is not None and bit < 8)
+                    assert seen == [flag] * 6 or passive and bit == 8 and seen == [1] * 6, (bit, place, seen)
+                else:
+                    await delay(late * rig.bit)
+                    await play(rig, [0] * 3)
+                await rig.idle(30)
+                errors = (await rig.host("status")).errors - before - (error == "delimiter")
+                assert errors == 1 + (bit == 7) or passive and bit == 8 and errors == 2, (bit, late, place, errors)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(TURNS)
+async def passive_flags(dut, rate, turn):
+    """The flag of an error passive node ends after six equal bits, whatever others do from its first bit on. A dominant bit 8 of the
+    delimiter shows where that was."""
+    wire = device.encode(SAMPLES[0], "CRC")[0][:-7]
+    async with Rig(dut, rate=rate, turn=turn) as rig:
+        await counters(rig, transmit=140)
+        assert await rig.nodes[0].attempt(SAMPLES[1]) == "sent"
+        await rig.idle(20)
+        errors = 0
+        for first, other in (0, 1), (1, 0):
+            for size in range(6):
+                await counters(rig, transmit=140)
+                levels = wire + [first] * size + [other] * 6 + [1] * 7 + [0]
+                seen = await play(rig, levels + [1] * 8)
+                assert seen[len(levels):len(levels) + 7] == [0] * 6 + [1], (first, size, seen[len(wire):])
+                await rig.idle(30)
+                status, errors = await rig.host("status"), errors + 1
+                assert (status.receive_errors, status.errors) == (1, errors), (first, size, status)
+        # A dominant bit behind the flag, an error in bit 2 of the delimiter, and the flag for that one
+        await counters(rig, transmit=140)
+        await play(rig, wire + [0] * 7 + [1, 0] + [0] * 2 + [1] * 5 + [0] * 6 + [1] * 8)
+        await rig.idle(30)
+        status = await rig.host("status")
+        assert (status.receive_errors, status.errors) == (10, errors + 2), status
+        await rig.healthy()
+
+
+async def sends(rig, frame, *hidden, bits=40):
+    """The chip sends a frame, and does not see what it sends in these ranges of its bits. Returns what it sends in each bit."""
+    transmit, seen = rig.chip.wire(rig.pins[1]), []
+    edge = rig.chip.spawn(first_edge(transmit))
+    await rig.give(frame)
+    await edge
+    start = get_sim_time("ns")
+    for i in range(max(part.stop for part in hidden) + bits):
+        await delay(max(start + (i - .05) * rig.bit - get_sim_time("ns"), .001))
+        rig.hide(any(i in part for part in hidden))
+        await delay(.55 * rig.bit)
+        seen.append(transmit.read())
+    return seen
+
+
+TWO = dict(pins=("ui3", "uio5"))
+
+
+# Where the overload flag of an error active node for a late edge in the second bit of the intermission is not complete, in bits after the
+# flag before. That bit is from 9 to 10, so it is an edge that is late by 0.45 of a bit or more
+TOO_LATE = {1_000_000: (9.45, 9.75), 800_000: (9.6, 9.75), 666_667: (9.65, 9.75)}
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 800_000, 666_667, 500_000, 250_000, 125_000), passive=(False, True))
+async def late_edge_in_the_intermission(dut, rate, passive):
+    """After an error flag somebody pulls the bus down, at any moment from the last bit of the delimiter to the end of the intermission. Up to
+    the sample point of its second bit the chip answers with a whole overload flag. Later that is a start bit, and it sends nothing."""
+    wrong = device.encode(SAMPLES[0], "CRC")[0][:-7]
+    early, late = (9.75, 9.75) if passive else TOO_LATE.get(rate, (9.75, 9.75))
+    async with Rig(dut, rate=rate, **TWO) as rig:
+        transmit, other = rig.chip.wire(rig.pins[1]), rig.chip.wire(rig.pins[0], 2)
+        for extra in 0, 1, 8:
+            for place in range(7 * 20 + 1, 11 * 20):
+                place /= 20
+                await counters(rig, **(dict(transmit=140) if passive else {}))
+                await play(rig, device.encode(SAMPLES[0])[0] + [1] * 12)
+                await rig.expect(SAMPLES[0])
+                before = (await rig.host("status")).errors
+                await play(rig, wrong + [1] * 6 + [0] * extra + [1] * 7)
+                await delay((place - 7) * rig.bit)
+                other.drive(0)
+                low = 0
+                for i in range(9 * 20):
+                    if i == 5 * 20:
+                        other.release()
+                    await delay(rig.bit / 20)
+                    low += not transmit.read()
+                await rig.idle(30)
+                errors = (await rig.host("status")).errors - before
+                if not early - .02 < place < late + .05:
+                    assert low > 5.2 * 20 if place < 9.75 else low == 0, (extra, place, low / 20)
+                    assert errors == 1 + (place > 9.75), (extra, place, errors)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(TURNS)
+async def silent_passive_flag(dut, rate, turn):
+    """The flag of an error passive receiver does not pull the bus down, not even for a moment. The error is a sixth equal bit, a wrong CRC, or
+    a dominant bit in the end of the frame or in the delimiter."""
+    good, wrong = device.encode(SAMPLES[0])[0], device.encode(SAMPLES[0], "CRC")[0][:-7]
+    async with Rig(dut, rate=rate, turn=turn, **TWO) as rig:
+        transmit = rig.chip.wire(rig.pins[1])
+        errors = 0
+        for levels in (good[:20] + [0] * 6, good[:20] + [1] * 6, wrong, good[:-7] + [1, 1, 0], good[:-6] + [0], wrong + [1] * 8 + [0]):
+            for place in range(4):
+                await counters(rig, transmit=140)
+                await play(rig, good + [1] * 12)
+                await rig.expect(SAMPLES[0])
+                await delay(place * rig.bit / 4)
+                watch = []
+                player = rig.chip.spawn(play(rig, levels + [1] * 16))
+                while not player.done():
+                    await delay(1e3 / 120)
+                    watch.append(transmit.read())
+                low = len(watch) - sum(watch)
+                assert low in (0, *range(int(rig.bit * .12) - 3, int(rig.bit * .12) + 4)), (levels, place, low)      # only an acknowledge
+                await rig.idle(30)
+                errors += 1 + (levels[-9:] == [1] * 8 + [0])
+                assert (await rig.host("status")).errors == errors, (levels, place)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(TURNS)
+async def hidden_bits_of_a_dominant_flag(dut, rate, turn):
+    """An error passive node sends an overload flag, or an error makes a node passive and its flag is the last dominant one. Some bits of that
+    flag do not get to the bus. It ends after six bits all the same, and the next frame can start right after its delimiter."""
+    good, wrong = device.encode(SAMPLES[0])[0], device.encode(SAMPLES[0], "CRC")[0][:-7]
+    async with Rig(dut, rate=rate, turn=turn, **TWO) as rig:
+        errors = 0
+        for error in False, True:
+            for size in range(1, 5):
+                for start in range(1, 6 - size):                # the last bit is seen. If it is not, the flag goes on
+                    await counters(rig, **(dict(receive=128) if error else dict(transmit=140)))
+                    await play(rig, good + [1] * 12)            # this takes one from REC, and only then the chip looks at its state
+                    before = wrong if error else good + [0]
+                    hidden = range(len(before) + start, len(before) + start + size)
+                    seen = await play(rig, before + [1] * (6 + 8 + 3) + good + [1] * 12, hidden)
+                    flag = [int(len(before) + i in hidden) for i in range(6)]
+                    assert seen[len(before):len(before) + 7] == flag + [1], (error, start, size, seen[len(before):])
+                    await rig.idle(30)
+                    status, errors = await rig.host("status"), errors + error
+                    assert status.errors == errors, (error, start, size, status)
+                    await rig.expect(*[SAMPLES[0]] * (3 - error))
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 500_000, 125_000))
+async def silent_after_the_last_flag(dut, rate):
+    """An error takes the chip to bus-off, and its flag is recessive. From then on it drives nothing, whatever bit after the flag is dominant:
+    it would be an error in the delimiter, or ask for an overload flag."""
+    frame = Frame(0x2AA, b"\x55")
+    wire = device.encode(frame)[0]
+    hidden = next(i for i in range(20, 40) if wire[i - 1:i + 1] == [1, 0])
+    for after in range(1, 16):
+        async with Rig(dut, rate=rate, **TWO) as rig:
+            await counters(rig, transmit=250)
+            assert await rig.nodes[0].attempt(SAMPLES[1]) == "sent"
+            await rig.idle(20)
+            other = rig.chip.wire(rig.pins[0], 2)
+            bits = rig.chip.spawn(sends(rig, frame, range(hidden, hidden + 1)))
+            await first_edge(rig.chip.wire(rig.pins[1]))
+            await delay((hidden + 6 + after) * rig.bit)
+            other.drive(0)
+            await delay(rig.bit)
+            other.release()
+            seen = await bits
+            assert seen[:hidden + 1] == wire[:hidden + 1] and all(seen[hidden + 1:]), (after, seen[hidden:])
+            assert (await rig.host("status")).state == "bus-off"
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(TURNS)
+async def good_frame_when_passive(dut, rate, turn):
+    """An error takes REC over 128. The next frame starts in the intermission of an error passive node or in the 8 bits after it. It is good,
+    and then REC is 127."""
+    wrong, good = device.encode(SAMPLES[0], "CRC")[0][:-7], device.encode(SAMPLES[1])[0]
+    async with Rig(dut, rate=rate, turn=turn) as rig:
+        for more in 0, 1, 9:
+            for free in range(3, 14):
+                await counters(rig, receive=127)
+                await play(rig, wrong + [1] * 6 + [0] * more + [1] * (8 + free) + good + [1] * 12)
+                await rig.idle(30)
+                status = await rig.host("status")
+                assert (status.receive_errors, status.state) == (127, "active"), (more, free, status)
+                await rig.expect(SAMPLES[1])
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 800_000, 666_667, 500_000, 250_000), ppm=(6250, -6250))
+async def long_passive_flag(dut, rate, ppm):
+    """Another node sends on while the chip, error passive, waits for its six equal bits. Its clock is fast or slow, and the edges of each of its
+    bits move with it. Then six dominant bits end the flag, and the next one is recessive: one error for the receiver, and not 8 more."""
+    good = device.encode(SAMPLES[0])[0]
+    async with Rig(dut, rate=rate, node_ppm=(ppm,)) as rig:
+        wrong = []
+        for others in range(4, 125, 4):
+            await counters(rig, transmit=140)
+            await play(rig, good + [1] * 30)
+            await rig.expect(SAMPLES[0])
+            await play(rig, good[:15] + [0] * 6 + [1, 1, 0, 0] * (others // 4) + [1] + [0] * 6 + [1] * 30)
+            count = (await rig.host("status")).receive_errors
+            if count != 1:
+                wrong.append((others, count))
+        assert not wrong, wrong
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(TURNS)
+async def taken_back_in_the_pause(dut, rate, turn):
+    """A frame waits behind one of another node. The host takes it back after the intermission, in the 8 bits that an error passive node leaves
+    to the others. So it does not go out, and the next one that the host gives is not mixed with it."""
+    async with Rig(dut, rate=rate, turn=turn, **TWO) as rig:
+        transmit, ready = rig.chip.wire(rig.pins[1]), 0
+        for place in range(1, 9):
+            await counters(rig, transmit=140)
+            wire = device.encode(SAMPLES[0])[0]
+            await play(rig, wire + [1] * 12)                        # after a frame the program looks at the counters
+            await rig.expect(SAMPLES[0])
+            player = rig.chip.spawn(play(rig, wire))
+            await rig.give(Frame(0x555))
+            await player
+            end = get_sim_time("ns")
+            await delay((3 + place) * rig.bit)
+            await rig.host("cancel")
+            if get_sim_time("ns") < end + 10 * rig.bit:             # the host needs some time for it
+                ready += 1
+                for _ in range(40 * 4):
+                    await delay(rig.bit / 4)
+                    assert transmit.read(), (place, get_sim_time("ns") - end)
+            else:
+                await rig.idle(60)
+            await rig.expect(SAMPLES[0])
+        assert ready
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 500_000, 125_000))
+async def broken_receiver(dut, rate):
+    """The chip sees nothing of what it sends, so it does not see its flag either. The flag ends after some bits more, and the next error
+    comes. So it becomes passive, lets the wire go, and then goes to bus-off. When the receiver works again and the host says so, the
+    frame gets through."""
+    async with Rig(dut, rate=rate, **TWO) as rig:
+        transmit = rig.chip.wire(rig.pins[1])
+        rig.hide(True)
+        edge = rig.chip.spawn(first_edge(transmit))
+        await rig.give(SAMPLES[0])
+        await edge
+        for held in range(440):
+            await delay(rig.bit)
+            if transmit.read():
+                break
+        status = await rig.host("status")
+        assert held < 410 and status.state == "passive", (held, status)
+        for _ in range(100):
+            await rig.idle(20)
+            if (await rig.host("status")).state == "bus-off":
+                break
+        assert transmit.read() and (await rig.host("status")).state == "bus-off"
+        rig.hide(False)
+        await rig.host("recover")
+        assert await rig.nodes[0].attempt() == "received"
+        assert same(SAMPLES[0], rig.nodes[0].received[-1])
+        await rig.sent(2000)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 800_000, 600_000, 500_000), turn=range(4))
+async def unseen_start(dut, rate, turn):
+    """The chip does not see its own start bit, right after a good frame and on an idle bus. The flag comes in the next bit. Above
+    600 kbit/s the program has no time for that: it may be one bit later, and two after a good frame."""
+    async with Rig(dut, rate=rate, turn=turn, **TWO) as rig:
+        transmit = rig.chip.wire(rig.pins[1])
+        for total, good in enumerate((True, False), 1):
+            busy = good and rig.chip.spawn(rig.nodes[0].attempt(BUSY))
+            await delay(20 * rig.bit)
+            await rig.give(Frame(0x7FF, b"\xff"))
+            assert not good or await busy == "sent"
+            await first_edge(transmit)
+            start, seen = get_sim_time("ns"), []
+            rig.hide(True)
+            cancel = rig.chip.spawn(rig.host("cancel"))         # only this attempt
+            for i in range(1, 16):
+                await delay(start + i * rig.bit - get_sim_time("ns"))
+                rig.hide(False)
+                await delay(rig.bit / 2)
+                seen.append(transmit.read())
+            late = seen.index(1) % 6 and seen.index(0, seen.index(1)) - 1       # the eFPGA sends the first bit, and the program the others
+            assert late <= (1 + good if rate > 600_000 else 0) and seen[1 + late:6 + late] == [0] * 5 and seen[6 + late:] == [1] * (9 - late), seen
+            await cancel
+            await rig.idle(40)
+            status = await rig.host("status")
+            assert (status.transmit_errors, status.errors, status.last_error) == (8 * total, total, "arbitration"), status
+            await rig.taken()
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(TURNS)
+async def unseen_flag(dut, rate, turn):
+    """Nobody gives the acknowledge, and the chip does not see a part of its own error flag. If that is the last bit, the flag goes on for
+    one more. Then it leaves 8 bits of delimiter and 3 of intermission, not less, and repeats the frame."""
+    frame = SAMPLES[2]
+    flag = len(device.encode(frame)[0]) - 8                     # its first bit
+    async with Rig(dut, rate=rate, turn=turn, **TWO) as rig:
+        for first in range(1, 7):
+            for size in 1, 2, 3:
+                seen = await sends(rig, frame, range(flag + first - 1, flag + first - 1 + size))
+                long = 6 if first + size - 1 < 6 else first + size
+                assert seen[flag:flag + long + 12] == [0] * long + [1] * 11 + [0], (first, size, seen[flag:])
+                await rig.host("cancel")
+                await rig.idle(40)
+                status = await rig.host("status")
+                assert status[1:3] == (16, 0) and status.errors % 2 == 0, (first, size, status)
+                await counters(rig)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(TURNS, extended=(False, True))
+async def unseen_bits(dut, rate, turn, extended):
+    """The chip does not see one of its own dominant bits, from the second one on to the acknowledge slot. The flag comes in the next bit."""
+    async with Rig(dut, rate=rate, turn=turn, **TWO) as rig:
+        long = Frame(0x0AA << 18 | 0x1554A, b"\x15", extended=True), Frame(0x555AAAA, extended=True)
+        for frame in long if extended else (Frame(0x2AA, b"\x15"), Frame(0x555)):
+            wire = device.encode(frame)[0]
+            for at in range(1, len(wire) - 10):
+                if not wire[at]:
+                    await rig.host("cancel")
+                    seen = await sends(rig, frame, range(at, at + 1), bits=10)
+                    assert seen[at + 1:at + 8] == [0] * 6 + [1], (frame, at, seen[at:])
+                    await rig.host("cancel")
+                    await rig.idle(40)
+                    status = await rig.host("status")
+                    assert status.transmit_errors >= 8 and not status.receive_errors, (frame, at, status)
+                    await counters(rig)
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 500_000, 250_000, 125_000))
+async def silent_in_bus_off(dut, rate):
+    """The error that takes an error passive node to bus-off: it moves the bus no more, not even for a part of a bit."""
+    frame = Frame(0x100, b"\x55")
+    wire = device.encode(frame)[0]
+    at = next(i for i in range(25, 60) if wire[i - 1:i + 1] == [0, 1])
+    async with Rig(dut, rate=rate, **TWO) as rig:
+        bus, transmit = rig.chip.wire(rig.pins[0], 2), rig.chip.wire(rig.pins[1])
+        await counters(rig, transmit=250)
+        assert await rig.nodes[0].attempt(SAMPLES[1]) == "sent"
+        await rig.idle(20)
+        edge = rig.chip.spawn(first_edge(transmit))
+        await rig.give(frame)
+        await edge
+        await delay((at + .05) * rig.bit)
+        bus.drive(0)
+        moved = rig.chip.spawn(first_edge(transmit))
+        await delay(rig.bit)
+        bus.release()
+        await delay(200 * rig.bit)
+        status = await rig.host("status")
+        assert status[:2] == ("bus-off", 258) and not moved.done(), status
 
 
 async def first_edge(wire):

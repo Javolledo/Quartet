@@ -19,7 +19,7 @@ at most three processes, and every line with a random choice prints its seed.
   bound can be too careful: most of those are at most 3 clocks away;
 - takes one clock from P. That has to be refused, and if the analysis gives an example, the model has to be late with it.
 
-**The examples.** With the notes 167 of 197 deadlines are proved, without them 24. The other 30 may be late on purpose: the line over
+**The examples.** With the notes 168 of 197 deadlines are proved, without them 24. The other 29 may be late on purpose: the line over
 each note says why. `examples.txt` has the notes, because their sources are not changed here. It says where each number comes from.
 
 **What `ranges.py` does.** The notes are assumptions, so it compares them with the drivers. Each driver builds its board with extreme and

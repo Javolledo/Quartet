@@ -17,14 +17,9 @@ KNOWN = {"third": "a start bit in the third bit of the intermission makes us a r
 
 # Faults of the program that are open: see verif/random/faults. Each one is allowed beside what is right, and nothing else is. When one is
 # corrected, take out its line here: every place that asks for it then only takes what is right.
-OPEN = {"CAN-3": "the same one or two bits more of delimiter from 800 kbit/s on when nobody makes our flag longer, or by a few bits",
-        "CAN-4": "if the end of our flag is not seen, the delimiter is shorter, or a second flag comes and counts 1",
-        "CAN-5": "a node that goes to bus-off drives one dominant bit first",
-        "CAN-6": "over 500 kbit/s, when a sender does not see its own dominant bit, 5 of the 6 bits of its flag come one or two bits late",
-        "CAN-7": "from 800 kbit/s on, an error right after a dominant bit behind a flag: 4 or 5 equal bits end the passive flag",
-        "CAN-9": "when the delimiter is late, a frame that waits is sent into the identifier of another node",
-        "CAN-10": "over 600 kbit/s, error passive and alone: an error in the delimiter after its flag is not counted, as if it was the acknowledge",
-        "CAN-11": "over 500 kbit/s, when the start bit of another node comes a moment after the second bit of the intermission of the chip, a flag of one bit"}
+OPEN = {"CAN-3": "over 800 kbit/s and error passive: the delimiter is one bit longer after a flag in which others were dominant",
+        "CAN-6": "over 600 kbit/s, when the chip does not see its own start bit, 5 of the 6 bits of its flag come one or two bits late",
+        "CAN-11": "over 600 kbit/s and error active: the start bit of another node in the late part of the intermission gets an overload flag of one bit"}
 
 
 @dataclass(frozen=True)
@@ -194,7 +189,7 @@ class Reference:
         self.flag_bits = []
 
         self.errors = self.received = 0
-        self.doubt, self.blamed = False, 0
+        self.doubt, self.blamed, self.guessed = False, 0, False
         self.before, self.age = None, 0     # the counters, and for how many bits they have been the same
         self.allowed, self.fast = allowed, fast     # names of OPEN, and the rate if it is 800 kbit/s or more
         self.script, self.asked, self.tolerated = (), [], ()
@@ -232,8 +227,8 @@ class Reference:
             scripts += [script + (False,) * (i - len(script)) + (True,) for i in range(len(script), len(new.asked))]
         return found
 
-    def same(self, other):
-        """Will both say the same from here on?"""
+    def same(self, other, lost=False):
+        """Will both say the same from here on? lost: nobody sends the frame that either has read, so both can only end in a wrong CRC."""
         skip = ("events", "script", "asked", "tolerated", "parser", "quiet", "before", "age")
         if self.state not in ("delimiter", "intermission"):
             skip += ("tardy",)
@@ -249,7 +244,13 @@ class Reference:
                 bits = r["flag_bits"]
                 r["flag_bits"] = (min(len(bits), 6), bits[-5:]) if self.state == "passive_flag" else None
         a["rec"], b["rec"] = min(self.rec, 128), min(other.rec, 128)    # over 127 the next good frame makes it 127, whatever it is: rule 8
-        return a == b and (self.state != "frame" or vars(self.parser) == vars(other.parser))
+        if a != b or self.state != "frame":
+            return a == b
+        a, b = vars(self.parser).copy(), vars(other.parser).copy()
+        if lost:
+            for r in (a, b):
+                r["raw"], r["message"] = len(r["raw"]), None
+        return a == b
 
     # What the others can see
     @property
@@ -418,7 +419,7 @@ class Reference:
             self.state, self.out = "flag", 0
         else:
             self.state, self.out = "passive_flag", 1
-        if self.sender and kind == "bit" and level and self.maybe("CAN-6"):
+        if self.sender and kind == "bit" and level and not self.at and self.was == "active" and self.maybe("CAN-6"):
             self.state, self.out, self.was_free = "unsure", None, 0
             self.doubt = True                               # error passive one more bit of the frame goes out
         if not self.sender:
@@ -506,11 +507,12 @@ class Reference:
         if rx:
             self.tell("flag over", extra=self.extra, role=self.role, was=self.was)
             self.state, self.count, self.longer = "delimiter", 1 + self.longer, 0
-            if self.fast:
-                name = "long delimiter" if self.extra >= 8 and self.fast > 800_000 else "CAN-3"
-                if self.maybe(name):
-                    self.count -= 2 if self.maybe(name) else 1
-                    self.tardy = True
+            if self.fast > 800_000 and self.extra >= 8 and self.maybe("long delimiter"):
+                self.count -= 2 if self.maybe("long delimiter") else 1
+                self.tardy = True
+            elif self.fast and self.mode == "passive" and not all(self.flag_bits) and self.maybe("CAN-3"):
+                self.count -= 1
+                self.tardy = True
             return
         if self.longer and self.maybe("CAN-4"):             # it has seen a recessive bit already, so this one is an error in its delimiter
             self.tell("error", kind="form", name="delimiter", role=self.role, mode=self.mode, stuff=False, exempt=False, bit=self.longer, eof=0, level=0)

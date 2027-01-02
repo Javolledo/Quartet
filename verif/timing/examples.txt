@@ -8,15 +8,28 @@
 # it takes from 1 to 60 MHz. verif/timing/ranges.py checks it.
 
 = can/can.s
-# a bit has 60 to 2849 clocks: bit - 16, 5.5 bits - 33, 7 bits + 23, 6.5 bits - 54
-ld r0, [BITS8] | r0 = 480..22792
-# after a loop with `bndue` the deadline is due, and these only move it on
-waitt r0 #1 | may be late
-waitt r0 #3 | may be late
-ld r0, [BITS1] | r0 = 44..2833
-ld r0, [BITS5] | r0 = 297..15636
-ld r0, [BITS7] | r0 = 443..19966
-ld r0, [BITS6] | r0 = 336..18464
+# a bit has 60 to 2849 clocks: 8 bits, bit - 12 or bit + 2 or up to a quarter later, 7 bits + 12 (or 12 - bit, where the deadline is due on
+# purpose), and from the last word of a frame or of a delimiter to the second bit of the intermission
+ld r1, [r2] | r1 = 88..10626
+ld r4, [BITS8] | r4 = 480..22792
+ld r1, [BITS8] | r1 = 480..22792
+ld r0, [BIT] | r0 = 62..3565
+ld isr, [BITS1] | r7 = 48..3551
+ld r1, [r1+FIRST] | r1 = 432..19955
+# only for an error passive node that is alone, when somebody disturbs its flag: then `count` comes after the flag
+# and after the loop with `bndue` the deadline is due, and this only moves it on
+waitt r1 | may be late
+
+= can/can.s:flag
+# every other way after a flag, up to the first look at the bits after it
+~ bnn   alone -> nop
+~ bndue wait -> jmp   ending
+ld r1, [r2] | r1 = 88..10626
+ld r4, [BITS8] | r4 = 480..22792
+ld r1, [BITS8] | r1 = 480..22792
+ld r0, [BIT] | r0 = 62..3565
+ld isr, [BITS1] | r7 = 48..3551
+ld r1, [r1+FIRST] | r1 = 432..19955
 
 = i2c/controller.s
 # from 1 kbit/s to the fastest with this program, a clock that is up to 1 % fast, any stretch_us

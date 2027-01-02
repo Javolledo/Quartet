@@ -13,21 +13,20 @@ from quartet import isa
 HERE = Path(__file__).parent
 
 # Page of the thread. The first part has the same names in can.s
-REQUEST, TEC, REC, HEAD, TAIL, DROPPED, ERRORS, LAST_ERROR, GROUPS, FLAG = range(10)
+REQUEST, GROUPS, FLAG, HEAD, TAIL, DROPPED, ERRORS, TEC, REC, LAST_ERROR = range(10)
 CONSTANTS, P_LIST, KIND, BODY, ARBITRATION, P_LISTS, P_RING = 10, 32, 61, 62, 63, 64, 76
 SLOTS, SLOT_WORDS, NEXT_SLOT = 15, 12, 11
 JOIN, RECOVER = 2, 128              # GROUPS
 
-STRICT, NEED_ACK, K_RECEIVER = 0x10, 0x40, 0x30
+STRICT, NEED_ACK, K_RECEIVER = 0x10, 0x40, 0x38
 ONES = 0xFFFF
 ZEROS = isa.TXC_CRC | 5 - 1          # TXC of five dominant bits: the CRC register, which is 0 outside of a frame
 MAX_WAIT = 32767                    # clocks, for `sync`
-SYNC = 25                           # clocks from the start of a word to the `sync` of the program, at least
-START = 47                          # clocks from the deadline of the intermission to the shifter, at most
+START = 39                          # clocks from the deadline of the intermission to the shifter, at most
 
 BASE = isa.CTRL_FABEN | isa.CTRL_MSB | isa.CTRL_CRCSYNC | isa.CTRL_TXSYNC
-OFF = BASE | isa.CTRL_HUNT
-TRAILER = OFF | isa.CTRL_TXEN
+OFF = BASE & ~isa.CTRL_CRCSYNC | isa.CTRL_HUNT      # also goes to TXC, where bit 7 is PASSIVE and bit 4 would be STRICT
+TRAILER = BASE | isa.CTRL_HUNT | isa.CTRL_TXEN
 SEND = BASE | isa.CTRL_TXEN
 
 Frame = namedtuple("Frame", "identifier data extended remote dlc")
@@ -48,10 +47,11 @@ def _word(bits, tags=0, data=ONES):
     return [bits - 1 | tags, data]
 
 
-def _intermission(bits, bit):
+def _intermission(bits, bit, sync):
     """Clocks from that `sync` to the deadline after the second bit of the intermission, so many bits later. As late as a frame that
-    waits allows, because the clock of who pulls that bit down may be slow, but before the start bit of somebody else."""
-    return bits * bit - SYNC + min(bit - START, bit // 2)
+    waits allows, because the clock of who pulls that bit down may be slow, and a late edge in it moves the sample point by up to 3/4 of a
+    bit. The next look of the program comes some 12 clocks after the deadline, so it can be 8 clocks before that."""
+    return bits * bit - sync + min(bit - START, 3 * bit // 4 - 8)
 
 
 def bit_time(hz, rate):
@@ -78,18 +78,21 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0",), h
     bit, before, rest = bit_time(hz, rate)
     page = isa.data_address(thread)
 
-    # Two words, and the clocks from the start of the second one to the second bit of the intermission. The program also takes its -1
-    # from the data of `good`.
-    good = _word(7, STRICT) + _word(3, STRICT) + [_intermission(3, bit)]
+    # Two words, and the clocks from the start of the second one to the second bit of the intermission
+    good = _word(7, STRICT) + _word(3, STRICT) + [_intermission(3, bit, 49)]
     damaged = _word(2, STRICT | NEED_ACK)                           # its first bit is an error in any case
-    delimiter = _word(5, STRICT) + _word(3, STRICT) + [_intermission(3, bit)]
+    delimiter = _word(5, STRICT) + _word(3, STRICT) + [_intermission(3, bit, 49)]
     lists = page + P_LISTS
     ring = [page + P_RING + SLOT_WORDS * i for i in range(SLOTS)]
-    # The times of a flag are measured from where the program is then, some 54 clocks after the error and 30 after a change.
-    constants = [OFF, _listen(13), SEND, TRAILER, _listen(5), _listen(8), _listen(9), _listen(15), _listen(16),
-                 bit - 16, 5 * bit + bit // 2 - 33, 8 * bit, 11 * bit,
-                 page + TEC, page + REC, page + P_LIST, lists, 10 * bit + bit // 2 - 12, lists + len(good + damaged), ZEROS,
-                 7 * bit + 23, 6 * bit + bit // 2 - 54]
+    # The program sees the end of a flag 5 to 20 clocks late, and starts its times 8 clocks after that. With bit - 12 it looks 5 to
+    # 21 clocks after the next sample point. In a longer bit it looks later, because an edge can move that point by `rest`. The deadline
+    # after 8 more bits has to come behind a look at the last one, which is up to 16 clocks old: at 1 Mbit/s 8 to 16 clocks are right there.
+    # BIT: in a passive flag the program looks every 24 clocks, and its deadline comes up to 24 clocks after the next sample point.
+    # With 5 to 8 clocks less it can come before that point.
+    # 12 - bit: for a receiver that deadline is due at once, and the next ones are 8 bits apart.
+    constants = [OFF, _listen(13), SEND, TRAILER, _listen(5), _listen(8), _listen(9), _listen(15), _listen(16), ZEROS,
+                 bit + 2 + min(rest + 2, (bit - 60) // 2), 8 * bit, 12 - bit & 0xFFFF, 10 * bit + bit // 2 - 12, 11 * bit,
+                 page + P_LIST, lists, lists + len(good + damaged), ONES, 7 * bit + 12, bit - 12 + min(rest + 2, bit - 60), ZEROS | 0x20]
     data = dict.fromkeys(range(256), 0)         # the whole page, because the host reads slots that were not filled up
     data.update({GROUPS: JOIN, HEAD: ring[0], TAIL: ring[-1]})
     data.update(enumerate(constants, CONSTANTS))
@@ -126,7 +129,7 @@ def encode(frame, bit):
     words = arbitration + [_word(2, 0, 0)] + body
     # Acknowledge, its delimiter and end of frame, intermission. The program looks at bit 7 of the last two: see `alone`.
     words += [_word(1, NEED_ACK), _word(8, STRICT), _word(2, STRICT, 0b11)]
-    return len(body), len(arbitration) + 1, sum(words, []) + [_intermission(2, bit)]
+    return len(body) - 1, len(arbitration) + 1, sum(words, []) + [_intermission(2, bit, 53)]
 
 
 def decode(slot):
@@ -155,7 +158,7 @@ class Can:
 
     def start(self, identifier, data=b"", extended=False, remote=False, dlc=None):
         """Gives a frame to the chip, which repeats it until somebody acknowledges it."""
-        if self._read(REQUEST)[0]:
+        if self._read(REQUEST)[0] == 1:
             raise CanError("the last frame is still waiting")
         body, arbitration, words = encode(Frame(identifier, bytes(data), extended, remote, len(data) if dlc is None else dlc), self.bit)
         self._write(P_LIST, words)
@@ -163,7 +166,7 @@ class Can:
         self._write(REQUEST, 1)
 
     def waiting(self):
-        return bool(self._read(REQUEST)[0])
+        return self._read(REQUEST)[0] == 1
 
     def cancel(self):
         """No more attempts. One that has already started goes on, so leave it the time of a frame before the next `start`."""
@@ -192,7 +195,8 @@ class Can:
     def status(self):
         """`last_error` is what the chip was doing at the last error: "acknowledge" means from the acknowledge slot of its frame on."""
         transmit, receive = self._read(TEC, 2)
-        dropped, errors, last = self._read(DROPPED, 3)
+        dropped, errors = self._read(DROPPED, 2)
+        last, = self._read(LAST_ERROR)
         state = "bus-off" if transmit > 255 else "passive" if max(transmit, receive) > 127 else "active"
         return Status(state, transmit, receive, errors, _kind(last) if errors else None, bool(dropped))
 
@@ -208,8 +212,7 @@ class Can:
 
 
 def _kind(last):
-    if 0 < last < 8:                    # the words that were left
+    last &= 0x3F
+    if 0 < last < 7:                    # the words that were left
         return "arbitration"
-    if last & 0x08:
-        return "acknowledge" if last & 0x22 == 0x22 else "sending"
-    return {K_RECEIVER: "receiving", K_RECEIVER + 1: "CRC"}.get(last & 0x3F, "delimiter")
+    return {0: "sending", 7: "sending", 0x37: "acknowledge", K_RECEIVER: "receiving", 0x18: "CRC"}.get(last, "delimiter")

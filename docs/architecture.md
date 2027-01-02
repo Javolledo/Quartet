@@ -74,7 +74,7 @@ we wrote 52 functions of real and invented protocols and tried them on many stru
 | 24 LUTs without the counter | 52 of 52 | 51,220 µm² |
 
 **What it gives** is measured in [`verif/without`](../verif/without): the fastest programs that we found for seven jobs with its logic and without it, against the same devices. With it a line unit receives a UART at 20 Mbaud instead of 7.5, and an SPI target takes
-any clock up to 5.1 MHz instead of 2.6. In 10BASE-T it adds the CRC. During a USB transfer it leaves the thread 67 % of its time instead of 33 %, and on a full CAN bus 32 % instead of 8 %. To send a UART, to receive I2S, and for the rate of CAN and 10BASE-T it gives nothing: there an eFPGA that only joins wires is as fast.
+any clock up to 5.1 MHz instead of 2.6. In 10BASE-T it adds the CRC. During a USB transfer it leaves the thread 67 % of its time instead of 33 %, and on a full CAN bus 35 % instead of 8 %. To send a UART, to receive I2S, and for the rate of CAN and 10BASE-T it gives nothing: there an eFPGA that only joins wires is as fast.
 
 **No configuration can break it.** The elements form two levels, and a signal crosses at most two LUTs between flip-flops. A loop cannot be written. So one timing analysis covers every
 function that anybody will ever load, and the user needs no timing tools. In an ordinary FPGA both things depend on the design.

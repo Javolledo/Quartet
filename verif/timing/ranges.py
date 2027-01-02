@@ -314,7 +314,15 @@ def jobs(names, chip):
     return [chip[names[job]["value"]] & 0xFF for job in ("J_END", "J_ACKED", "J_ARM", "J_SETUP")]
 
 
+def ends_of_frames(page):
+    """The word behind each list of can.s: of the frame that waits, of a good frame, of an error delimiter."""
+    own = [32 + 2 * (page[62] + page[63] + 4)] if page[62] else []
+    return [page[i] for i in own + [64 + 4, 64 + 11]]
+
+
 PLACES = {                              # (file, code): values, from the page of the thread, the memory and the names of the program
+    ("can/can.s", "ld r1, [r2]"): lambda page, partner, names, chip: ends_of_frames(page),
+    ("can/can.s", "ld r1, [r1+FIRST]"): lambda page, partner, names, chip: [page[names["FIRST"]["value"] + 8]],   # + 1 is due on purpose
     (PULSE, "ld r6, [BIT0]"): lambda page, partner, names, chip: low_bits(page[0:1]),
     (PULSE, "ld r6, [BIT0+1]"): lambda page, partner, names, chip: low_bits(page[1:2]),
     (PULSE, "ld r6, [BIT1]"): lambda page, partner, names, chip: low_bits(page[2:3]),
@@ -421,6 +429,10 @@ def planted(file):
 WITH_PIN = range(6, 10)                 # operations with the number of a pin in bits 11:8
 
 
+# Cases with a change that is only for the proof, to follow another way. The driver loads the program without it, and the notes are the same
+ONLY_PROOF = ["can/can.s:flag"]
+
+
 def same_program(words, others):
     return len(words) == len(others) and all(a == b or (a ^ b) & 0xF0FF == 0 and a >> 12 in WITH_PIN for a, b in zip(words, others))
 
@@ -459,10 +471,11 @@ def main():
                         if not fit:
                             others.setdefault(name, what)
                             continue
-                        for chip in looks:
-                            problem = files[fit[0]].wrong(files[fit[0]].look(chip, thread))
-                            if problem:
-                                faults.setdefault(fit[0], {}).setdefault(what, problem)
+                        for key in [fit[0]] + [key for key in ONLY_PROOF if key.partition(":")[0] == name]:
+                            for chip in looks:
+                                problem = files[key].wrong(files[key].look(chip, thread))
+                                if problem:
+                                    faults.setdefault(key, {}).setdefault(what, problem)
     print("seeds %d to %d: %d boards, and %d settings that the driver refuses" % (args.seed, args.seed + args.runs - 1, built, refused))
     notes, missed = 0, []
     for name, file in sorted(files.items()):

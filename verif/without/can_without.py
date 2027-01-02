@@ -152,35 +152,37 @@ def pack(bits):
     return [*words, 0, 0]
 
 
-def example_with_work(source, between=2, steps=3, bit=60):
+def example_with_work(source, between=4, steps=5, bit=60):
     """examples/can/can.s with work in it, for the measure of its free time. In a word the next one cannot be complete before some bits,
     but there can be an error in each of them, and its flag has to follow within the bit. So until then the thread only looks for
     errors, with `between` instructions of work from one look to the next."""
     def early(name, bits, spent, then, error="error"):
         """`spent`: instructions from the last word to here."""
         lines = loop(f"early_{name}", "teste LU.EV1", error, between, "r0", steps)
-        clocks = int(bits * bit * .985) - 4 * (spent + len(lines))
-        return [f"li r0, {clocks}", "sync r0", *lines, f"jmp {then}"]
+        clocks = int(bits * bit * .985) - 4 * (spent + len(lines) + 2)
+        return [f"li r0, {clocks}", "sync r0", *lines, "teste LU.EV1", f"bnz {error}", f"jmp {then}"]
 
     def change(old, new):
         nonlocal source
         assert source.count(old) == 1, old
         source = source.replace(old, new)
-    change("bytes:  call  word\n", "bytes:  call  word8\n")
-    change("call  word                  ; 11 bits of identifier, RTR or SRR, IDE", "call  word13")
-    change("call  resize                ; 16 bits of identifier", "call  resize16")
-    change("call  resize                ; 2 bits of identifier, RTR, r1, r0, DLC", "call  resize9")
-    change("        waite LU.RXF | LU.EV1\n", "\n".join([*early("crc", 15, 15, "crc_end"), "crc_end: waite LU.RXF | LU.EV1", ""]))
+    change("        call  next\n", "        call  next8\n")
+    change("call  enter                 ; 11 bits of identifier, RTR or SRR, IDE", "call  first13")
+    change("call  first                 ; 16 bits of identifier", "call  first16")
+    change("        jmp   last\n", "        call  resize9\n        jmp   dlc\n")
+    change("        ld    r2, LU.RXS\n", "dlc:    ld    r2, LU.RXS\n")
+    change("        waite LU.RXF | LU.EV1\n        waitp", "        jmp   wait_crc\ncrc_end: waite LU.RXF | LU.EV1\n        waitp")
     alone = ["cmpi osr, K_SENDER", "bn {}"]                 # in the arbitration of our frame there is more to do
-    change("        call  count                 ; adds 0.", "        call  near_count            ; adds 0.")
-    change("bnz   join\n", "bnz near_join\n")
-    change("bnz   overload\n", "bnz near_overload\n")
-    change("settled: jr   r1\n", "\n".join([              # here, because a jump reaches 256 words
-        "settled: jr r1", "near_count: jmp count", "near_overload: jmp overload", "near_join: jmp join",
-        "word8:", *early("8", 8, 14, "word"),
-        "word13:", alone[0], alone[1].format("word"), *early("13", 10, 20, "word"),
-        "resize16:", alone[0], alone[1].format("resize"), "st r0, LU.CTRL", *early("16", 16, 14, "word"),
-        "resize9:", alone[0], alone[1].format("resize"), "st r0, LU.CTRL", *early("9", 9, 14, "word"), ""]))
-    change("        jal   r1, settle\n        ld    r0, [REQUEST]\n; From", "\n".join([    # nobody sends. A frame has 13 bits for us to come
-        "jal r1, settle", *[line.format("r0") for line in STEP] * 8, "ld r0, [REQUEST]", "; From"]))
-    return source
+    ours = ["ldi osr, K_RECEIVER", "or osr, r3"]            # as at `lost`
+    change("        jal   r1, settle\n        ld    r0, [REQUEST]\n        jmp   look\n", "        jal   r1, settle\n        jmp   quiet_bus\n")
+    change("        ld    r4, [GROUPS]\n", "\n".join([           # one piece before the program and the others behind, because a jump reaches 256 words
+        "jmp begin_here", "first13:", alone[0], alone[1].format("enter"), *ours, *early("13", 10, 24, "next"), "begin_here: ld r4, [GROUPS]", ""]))
+    return source + "\n".join([
+        "", *[f"near_{label}: jmp {label}" for label in ("next", "first", "resize", "crc_end")],
+        "first16:", alone[0], alone[1].format("near_first"), *ours, *early("16", 16, 20, "near_next"),
+        "near_others: jmp others", "near_look: jmp look",
+        "resize9: st r0, LU.CTRL", alone[0], alone[1].format("near_resize"), *ours, *early("9", 9, 20, "near_next"),
+        "next8:", *early("8", 8, 17, "near_next"),
+        "wait_crc:", *early("crc", 15, 21, "near_crc_end"),
+        "quiet_bus:", *["teste LU.EV0", "bnz near_others", *[line.format("r0") for line in STEP] * 8] * 3,     # a frame has 13 bits for us to come
+        "ld r0, [REQUEST]", "jmp near_look", ""])

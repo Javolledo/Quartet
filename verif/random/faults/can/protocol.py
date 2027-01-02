@@ -378,24 +378,30 @@ async def start_in_a_late_delimiter(dut, extra, rate, third):
         assert not wrong, wrong
 
 
+# What is left of CAN-11, in bits after the flag: the header of can.s tells it
+SHORT = {1_000_000: (9.45, 9.75), 800_000: (9.6, 9.8), 666_667: (9.65, 9.8)}
+
+
 @cocotb.test()
 @cocotb.parametrize(extra=(0, 1, 8), rate=(500_000, 666_667, 800_000, 1_000_000))
 async def flag_of_one_bit(dut, extra, rate):
-    """After an error flag that others make longer by `extra` bits, somebody pulls the bus down for 8 bits. It begins at any moment from bit 9 of the
-    delimiter to bit 3 of the intermission. The chip answers with an overload flag of 6 bits, or takes it for a start bit and sends nothing."""
+    """After an error flag that others make longer by `extra` bits, somebody pulls the bus down for 5 bits. It begins at any moment from bit 1 to
+    bit 4 behind the delimiter. The chip answers with an overload flag of 6 bits, or takes it for a start bit and sends nothing."""
     async with Rig(dut, rate) as rig:
         frame = list(device.encode(FRAME, "CRC")[0])[:-7]           # up to the acknowledge delimiter, and then the chip sends its flag
         wrong = []
         for place in range(8 * 40, 12 * 40):                        # fortieths of a bit
+            await rig.counters(0, 0)                                # a passive node has other flags
             cocotb.start_soon(rig.play(frame + [1] * 6 + [0] * extra))
             await delay((len(frame) + 6 + extra + place / 40) * rig.bit)
-            cocotb.start_soon(rig.play([0] * 8))
+            cocotb.start_soon(rig.play([0] * 5))                 # the 6th one would be an error for who takes the first for a start bit
             low = 0
             for _ in range(200):
                 await delay(rig.bit / 20)
                 low += not tx(rig)
             await delay(40 * rig.bit)
-            if 0 < low < 100:                                       # the flag starts up to 0.6 bits late, which the header of can.s tells
+            first, last = SHORT.get(rate, (0, 0))
+            if 0 < low < 100 and not first <= place / 40 <= last:   # the flag starts up to 0.6 bits late, which the header of can.s tells
                 wrong.append((place / 40, low / 20))
         assert not wrong, wrong
 
