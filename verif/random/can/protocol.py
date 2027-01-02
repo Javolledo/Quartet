@@ -578,7 +578,7 @@ async def bus_off(rig):
     while await rig.take():
         pass
     rig.watch.cancel()
-    rig.ref.__init__(KNOWN)
+    rig.ref.__init__(KNOWN, passive_from=rig.ref.passive_from)
     rig.monitor = Monitor(rig, rig.ref)
     rig.watch = rig.spawn(rig.monitor.run())
     rig.off = rig.hold = False

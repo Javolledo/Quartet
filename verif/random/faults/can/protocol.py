@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import cocotb
+from cocotb.triggers import Event, First
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "examples/can"))
@@ -21,7 +22,7 @@ from quartet.board import Board
 
 import can
 
-FIRST = Frame(0x123, b"a")
+FRAME = Frame(0x123, b"a")
 
 
 class Rig:
@@ -101,13 +102,78 @@ async def overload_when_alone(dut, length):
         await rig.host("start", 0x123, b"a")
         await fall
         cancel = cocotb.start_soon(rig.host("cancel"))
-        end = len(device.encode(FIRST)[0]) - 8          # the acknowledge delimiter, where the flag begins
+        end = len(device.encode(FRAME)[0]) - 8          # the acknowledge delimiter, where the flag begins
         await delay((end + 6 + 8 + .02) * rig.bit)      # flag, delimiter
         await rig.play([0] * length)
         await cancel
         await delay(60 * rig.bit)
         status = await rig.host("status")
         assert status[:3] == ("passive", 128, 0), status
+
+
+def tx(rig):
+    """What the chip sends on the shared wire."""
+    return int(not int(rig.wire.used.value) >> 4)
+
+
+@cocotb.test()
+@cocotb.parametrize(bit=range(8, 11), rate=(500_000, 1_000_000), passive=(False, True))
+async def overload_after_a_silent_flag(dut, bit, rate, passive):
+    """The chip receives a frame with a wrong CRC, and nobody else complains. In bit 8 of its error delimiter, or in one of the first two of
+    the intermission, somebody begins an overload flag. The chip sends one too, of 6 bits, from the next bit on: 7.1, point 3, and 3.2.4."""
+    async with Rig(dut, rate) as rig:
+        await rig.counters(130 if passive else 0, 0)
+        await rig.play(device.encode(FRAME)[0] + [1] * 30)           # a good frame, after which the program looks at the counters
+        frame = list(device.encode(FRAME, "CRC")[0])[:-7]           # up to the acknowledge delimiter
+        cocotb.start_soon(rig.play(frame + [1] * (6 + bit - 1) + [0] * 7))
+        await delay((len(frame) + 6 + bit - 1 + .02) * rig.bit)     # the first dominant bit begins
+        start = 0
+        while tx(rig) and start < 20:
+            await delay(.1 * rig.bit)
+            start += 1
+        await delay(40 * rig.bit)
+        status = await rig.host("status")
+        assert start <= 16 and status.receive_errors == status.errors == 1, (start / 10, status)
+
+
+@cocotb.test()
+@cocotb.parametrize(first=(4, 5, 6), size=(1, 2), rate=(500_000, 1_000_000))
+async def own_flag_not_seen(dut, first, size, rate):
+    """The chip is alone with a transceiver. Nobody gives the acknowledge, and in its error flag it sees a recessive level in bits that it
+    sends dominant. Then it has to leave 8 bits of delimiter and 3 of intermission before it repeats the frame: 3.2.3.2, and 7.1, point 6."""
+    chip, board, bit = Chip(dut, {"ui3": 0, "uio5": 1}), Board(), 1e9 / rate
+    port = can.add(board, rate=rate, pins=("ui3", "uio5"))
+    chip.pull("uio5", rise_ns=20)
+    async with chip:
+        out, back = chip.wire("uio5"), chip.wire("ui3", 0)
+        hidden = False
+
+        async def echo():
+            while True:
+                back.drive(1 if hidden else out.read())
+                await First(out.change(), change.wait())
+                change.clear()
+        change = Event()
+        cocotb.start_soon(echo())
+        await chip.load(board, {0: assemble_file(can.HERE / "can.s")})
+        await delay(40 * bit)
+        fall = cocotb.start_soon(out.falling())
+        await chip.host(lambda link: can.Can(link, port).start(FRAME.identifier, FRAME.data))
+        await fall
+        await delay((len(device.encode(FRAME)[0]) - 8 + first - 1) * bit)   # the flag begins in the acknowledge delimiter
+        hidden = True
+        change.set()
+        await delay(size * bit)
+        hidden = False
+        change.set()
+        await delay(.5 * bit)
+        levels = []
+        for _ in range(40):
+            levels.append(out.read())
+            await delay(bit / 2)
+        text = "".join(map(str, levels))
+        free = len(text[text.index("1"):].split("0")[0]) / 2
+        assert free >= 11, free
 
 
 async def falling(wire):
