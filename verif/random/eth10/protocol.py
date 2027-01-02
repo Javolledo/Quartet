@@ -70,8 +70,9 @@ NOISE = sessions.Group("eth10.noise", {"what": ["pulse under 60 ns", "pulse of 6
                                        "before": BEFORE}, crosses=[("what", "before")])
 SENT = sessions.Group("eth10.frame out", {
     "given": {"0 to 13": (0, 13), "14 to 59": (14, 59), "60": 60, "61 to 1513": (61, 1513), "1514": 1514}, "rest": [0, 1, 2, 3],
-    "pause": {"at once": (0, 97), "later": (97.01, 1e9)}, "line": PARTS, "content": CONTENT[:-1]},
-    crosses=[("given", "pause"), ("rest", "pause")])
+    "pause": {"under 200 bits": (0, 200), "later": (200.01, 1e9)}, "line": PARTS, "content": CONTENT[:-1],
+    "after": ["another", "the same", "a part of it is the same"]},
+    crosses=[("given", "pause"), ("rest", "pause"), ("given", "after"), ("after", "pause")])
 ROOM = sessions.Group("eth10.room", {"what": ["buffer free", "maybe", "no room, not given"]})
 LINK = sessions.Group("eth10.link", {"what": ["no link at the start", "by a frame", "by pulses", "kept", "lost", "pulses too close", "pulse of ours"]})
 HOST = sessions.Group("eth10.host", {"what": ["frame too long for send", "receive, nothing there", "receive", "status"]})
@@ -186,6 +187,7 @@ class Rig:
         self.waiting = []                       # [frame, must it come] of the line, in their order
         self.freed = 0                          # when the host freed a buffer the last time
         self.out, self.last_out = [], -1e9      # frames that the chip has to send: (bytes with CRC, what the coverage wants)
+        self.given = b"", None                  # the last one of them, without padding and CRC
         self.damaged = [0, 0]                   # how many the chip has to count: at least, at most
         self.before, self.linked = "nothing", False     # linked: None when both are right
         self.up = -1e9                          # when the link came
@@ -356,8 +358,17 @@ class Rig:
         size = size if given is None else min(given, longest)
         content = rng.choice(CONTENT[:-1])
         frame = body(rng, size, content, rng.randbytes(12) + b"\x88\xb5")       # a type that the checker does not look into
+        # The driver only writes the words that are not in the chip yet, so a frame that is like the one before is a case of its own.
+        # It is also the only one that follows quickly: the others have to come through SPI first.
+        after, (old, old_content) = "another", self.given
+        if given is None and old and rng.random() < .4:
+            frame, size, content, after = old, len(old), old_content, "the same"
+            if rng.random() < .5:
+                at = rng.choice((0, rng.randrange(size), size - 1))
+                frame, after = old[:at] + bytes([old[at] ^ 1 << rng.randrange(8)]) + old[at + 1:], "a part of it is the same"
+        self.given = frame, content
         raw = frame.ljust(60, b"\0")
-        self.out.append((raw + device.fcs(raw), dict(given=size, rest=len(raw) % 4, content=content)))
+        self.out.append((raw + device.fcs(raw), dict(given=size, rest=len(raw) % 4, content=content, after=after)))
         self.s.note(f"{ns():.0f} the user sends {size} bytes")
         await self.host(lambda net: net.send(frame))
 

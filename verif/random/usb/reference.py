@@ -146,7 +146,7 @@ class Device:
     # ---- everything that is not a packet
     def keep_alive(self):
         self.frames += 1
-        self.due |= self.idle and self.frames - self.since >= 4 * self.idle
+        self.due |= bool(self.idle) and self.frames + self.slack - self.since >= 4 * self.idle
         self.token, self.open, self.held, self.deaf = None, None, None, False
         return self
 
@@ -371,6 +371,7 @@ class Device:
         elif (kind, request) == (2, 3):
             self.halted = True
         elif (kind, request) == (0x21, 10):
+            self.due |= bool(self.idle) and self.frames + self.slack - self.since >= 4 * self.idle
             self.idle, self.changed = value >> 8, self.frames
         elif (kind, request) == (0x21, 11):
             self.protocol = value

@@ -44,7 +44,7 @@ GOOD = ["none", "one bit more before the end"]
 DAMAGE = ["PID", "CRC", "stuffing", "byte missing", "byte more", "part of a byte", "cut, then idle", "cut, then end"]
 ANSWERS = ["silence", "data", "empty data", "ACK", "NAK", "STALL"]
 SETTINGS = sessions.Group("usb.settings", {
-    "thread": [0, 1, 2, 3], "neighbours": [0, 1, 2, 3], "chip_ppm": {"-14900": -14900, "slower": (-14899, -1), "0": 0, "faster": (1, 14900), "14900": 14900}, "host_ppm": [-500, 0, 500],
+    "thread": [0, 1, 2, 3], "neighbours": [0, 1, 2, 3], "chip_ppm": {"-14900": -14900, "slower": (-14899, -1), "0": 0, "faster": (1, 14899), "14900": 14900}, "host_ppm": [-500, 0, 500],
     "jitter": ["none", "half", "full"], "hz": {"60 MHz": 60_000_000, "to 58.5 MHz": (58_400_000, 60_000_000), "to 51 MHz": (50_900_000, 58_400_000)}, "pins": ["next to each other", "apart"], "turn": sessions.TURN,
     "part": sessions.PART}, crosses=[("chip_ppm", "jitter"), ("neighbours", "thread"), ("jitter", "turn")])
 PACKET = sessions.Group("usb.packet", {
@@ -191,6 +191,7 @@ class Rig:
         others = [n for n in range(4) if n != c["thread"]]
         sessions.busy_neighbours(board, assemble, others[:c["neighbours"]])
         self.refs = [Device(Answers(report=usb.REPORT_DESCRIPTOR, **words))]
+        self.refs[0].slack = 1                                      # the program counts its own start
         self.address, self.due, self.listening = 0, 0, False
         self.given, self.driver, self.damaged, self.closing = 0, None, 0, False
         # A packet had no end: more bytes than the program has room for, so one can be lost. Or it ended 7 bits after a byte: the end itself makes
@@ -423,7 +424,7 @@ class Rig:
             if time > 2500:
                 other = ref.copy()
                 other.reset()
-                other.slack += 1
+                other.slack += 2        # the reset, and the end of it. That is not too early: more time has passed
                 refs.append(other)
         self.keep(refs)
         if time > 2500:
@@ -582,8 +583,11 @@ class Rig:
             return *rng.choice(orders), 0, b""
         if style < .8:
             return 0x21, 9, 0x0200, 0, 1, bytes([rng.randrange(32)])
-        if style < .95:
+        if style < .92:
             return *rng.choice(odd), max(1, length), b""
+        if style < .98:                                             # the device does not have them, and the host has data for it: STALL after the data
+            payload = rng.choice((bytes([rng.randrange(1, 32)]), setup_bytes(*rng.choice(reads), 18)))
+            return *rng.choice(((0, 7, 0x0100, 0), (0x21, 9, 0x0300, 0), (0x21, 9, 0x0200, 1), (0x40, rng.randrange(256), 0, 0))), len(payload), payload
         return rng.choice((0x40, 0x41, 0x43, 0x60, 0x23)), rng.randrange(256), rng.randrange(65536), rng.randrange(65536), 0, b""
 
     async def foreign(self, when):
@@ -758,7 +762,7 @@ async def leave(rig):
     elif then == "suspend":
         await rig.idle()
     else:
-        time = rng.choice((rng.uniform(1_500, 2_400), rng.uniform(2_600, 10_000), rng.uniform(10_000, 200_000), 1e7))
+        time = rng.choice((rng.uniform(1_500, 2_400), rng.uniform(1_500, 2_400), rng.uniform(2_600, 10_000), rng.uniform(10_000, 200_000), 1e7))
         where = rng.choice(("idle", "in a packet of the host", "before the data", "before the ACK"))
         if where == "before the data":
             await rig.say(rng.choice((SETUP, OUT)), rig.ref.address)

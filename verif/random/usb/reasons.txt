@@ -30,7 +30,6 @@ usb.request.name x answer | set configuration 0 x refused | the device has to kn
 usb.request.name x answer | set configuration 1 x refused | the device has to know this request, in each state that the chip accepts it in
 usb.request.name x answer | get configuration x refused | the device has to know this request, in each state that the chip accepts it in
 usb.request.name x answer | get lights x refused | the device has to know this request, in each state that the chip accepts it in
-usb.request.name x answer | set lights x refused | the device has to know this request, in each state that the chip accepts it in
 usb.request.name x answer | get idle x refused | the device has to know this request, in each state that the chip accepts it in
 usb.request.name x answer | get protocol x refused | the device has to know this request, in each state that the chip accepts it in
 usb.request.name x answer | set protocol x refused | the device has to know this request, in each state that the chip accepts it in
@@ -39,7 +38,6 @@ usb.request.name x answer | set configuration, other x taken | the device does n
 usb.request.name x answer | unknown x taken | the device does not have it, so it answers STALL
 usb.answer.stage x answer | none x data | before the first request the chip answers STALL at endpoint 0, and endpoint 1 is not there
 usb.answer.stage x answer | none x empty data | before the first request the chip answers STALL at endpoint 0, and endpoint 1 is not there
-usb.answer.stage x answer | none x ACK | before the first request the chip answers STALL at endpoint 0, and endpoint 1 is not there
 usb.answer.stage x answer | none x NAK | before the first request the chip answers STALL at endpoint 0, and endpoint 1 is not there
 usb.answer.stage x answer | out x empty data | the data stage goes the other way
 usb.answer.stage x answer | refused x empty data | a request that is refused has no data and no status
@@ -48,6 +46,8 @@ usb.answer.state x answer | address x NAK | only endpoint 1 has NAK, and it is n
 usb.answer.to x answer | DATA0 x data | the answer to data is a handshake
 usb.answer.to x answer | DATA0 x empty data | the answer to data is a handshake
 usb.answer.to x answer | DATA0 x NAK | endpoint 0 takes its data at once
+usb.answer.to x answer | DATA0 x STALL | the program gives ACK to DATA0 after OUT, also in a request that is refused: 8.6.4 takes it for the same data again
+usb.answer.stage x answer | out x STALL | the one request with data for the device is taken. In the others this stage has the name refused
 usb.answer.to x answer | DATA1 x data | the answer to data is a handshake
 usb.answer.to x answer | DATA1 x empty data | the answer to data is a handshake
 usb.answer.to x answer | DATA1 x NAK | endpoint 0 takes its data at once
@@ -63,7 +63,6 @@ usb.both lines low.where x state | in our packet x address | the same
 usb.both lines low.where x state | in our packet x configured | the same
 usb.turn-around.bits x answer | 2 to 4 x NAK | the program finds out that there is nothing new after 4 bits at the earliest
 usb.turn-around.bits x answer | 6 to 6.5 x empty data | only a report is so late
-usb.turn-around.bits x answer | 6 to 6.5 x STALL | only a report is so late
 usb.turn-around.bits x answer | over 6.5, fixed cable x empty data | only a report is so late
 usb.turn-around.bits x answer | over 6.5, fixed cable x STALL | only a report is so late
 usb.handshake that is lost.whose x stage | device x in | there the host sends the ACK
