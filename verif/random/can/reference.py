@@ -193,7 +193,7 @@ class Reference:
         self.flag_bits = []
 
         self.errors = self.received = 0
-        self.doubt = False
+        self.doubt, self.blamed = False, 0
         self.before, self.age = None, 0     # the counters, and for how many bits they have been the same
         self.allowed, self.fast = allowed, fast     # names of OPEN, and the rate if it is 800 kbit/s or more
         self.script, self.asked, self.tolerated = (), [], ()
@@ -237,7 +237,7 @@ class Reference:
         if self.state not in ("delimiter", "intermission"):
             skip += ("tardy",)
         if self.state != "unsure":
-            skip += ("doubt", "was_free")
+            skip += ("doubt", "was_free", "blamed")
         if self.state not in ("flag", "passive_flag", "after"):         # what only the flags need
             skip += ("kind", "exempt", "was", "first", "extra", "flag_bits", "late_blame", "lost_at", "again", "longer")
         a, b = ({k: v for k, v in vars(r).items() if k not in skip} for r in (self, other))
@@ -460,11 +460,11 @@ class Reference:
         us the counters of the chip."""
         self.count, self.out = self.count + 1 if rx else 0, None
         free, self.was_free = self.was_free, self.count
-        if free >= 10 and not rx and not (self.mode == "passive" and free < 18 and tx and self.doubt and self.maybe("CAN-6")):
+        if free >= 10 and not rx and not (self.mode == "passive" and free < 18 and tx and (self.doubt or self.errors > self.blamed) and self.maybe("CAN-6")):
             self.was_free = 0
             return self.begin(rx, not tx)
         if free >= 10 and not rx:
-            self.doubt = False                              # only once, or this one would go on for ever
+            self.doubt, self.blamed = False, self.errors    # again only if the chip has counted one more error, or this one would go on for ever
         if self.count == (18 if self.mode == "passive" else 11):
             self.state, self.count, self.out, self.quiet, self.was_free = "intermission", 2, None, 0, 0
             self._intermission(rx, tx)
