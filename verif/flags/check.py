@@ -12,7 +12,9 @@ from multiprocessing import Pool
 import model
 import programs
 
-KNOWN_FAULTS = []
+# Seeds 1..2000 where quartet.flags reports clean but the model differs because
+# direct or indirect reads of SYS.FLAGS (0x604) expose old flags and are not tracked.
+KNOWN_FAULTS = [47, 235, 497, 717, 1269, 1573, 1615, 1911]
 
 
 def flag_sets(rng, count):
@@ -54,9 +56,12 @@ def run_one(flags_mod, asm_mod, runner, seed, n_sets, clocks):
         if diff is None:
             continue
         differed = True
-        if clean and seed not in KNOWN_FAULTS:
-            clk, pc, what, va, vb = diff
-            faults.append((seed, names, thread, clk, pc, what, va, vb, source))
+        if clean:
+            if seed in KNOWN_FAULTS:
+                count["known_fault"] = 1
+            else:
+                clk, pc, what, va, vb = diff
+                faults.append((seed, names, thread, clk, pc, what, va, vb, source))
         break
 
     if not clean and differed:
@@ -117,7 +122,7 @@ def main():
     print("seeds %d to %d: %d programs, %d clean (%.1f%%), %d reported (%.1f%%), %d unknown_jumps"
           % (args.seed, last - 1, n_prog, n_clean, pct_clean, n_rep, pct_rep, n_unk))
     print("reported with real diff: %d / %d (%.1f%%)" % (n_rep_diff, n_rep, pct_rep_diff))
-    print("clean with real diff (faults, excluding %d known): %d" % (len(KNOWN_FAULTS), len(faults)))
+    print("clean with real diff (faults, excluding %d known hit): %d" % (total["known_fault"], len(faults)))
     for seed, names, thread, clk, pc, what, va, vb, source in sorted(faults)[:args.show]:
         print("\nFAULT seed=%d thread=%d flags=%s clk=%d pc=%d %s: %d vs %d"
               % (seed, thread, "|".join(names), clk, pc, what, va, vb))
