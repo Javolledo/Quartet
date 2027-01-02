@@ -247,7 +247,7 @@ async def play_spi(dut, case, data):
     async with Chip(dut, {"ui5": 0, "ui3": 1, "ui4": 2, "uio0": 3}) as chip:
         clean(chip)
         wires = Playback(chip, data, pins, gap_ns=50_000)
-        wires.idle()
+        wires.idle(data["first"] | 1 << cs)     # a recording can begin inside a select, and the chip needs to see it fall
         board = Board()
         sources = spi_lib.add(board, mode=mode)
         await chip.load(board, sources)
