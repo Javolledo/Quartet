@@ -40,7 +40,7 @@ clean:  ld    r0, LU.STAT  ; let it send what it has: a clock pulse that is cut 
 done:   ldi   r0, 0
         st    r0, [OP]
 
-main:   waite MAIL0        ; it can come without a job
+main:   waite MAIL0        ;! old MAIL0: start clears OP, so early wake loops back to main
         ld    r4, [OP]
         cmpi  r4, 0
         bz    main
