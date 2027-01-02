@@ -116,12 +116,14 @@ class Device:
         self.repeats = False                            # what was sent is the last report again
         self.tolerated = ()                             # names of OPEN
         self.slack = 0                                  # things since then that look like one
+        self.changed = 0                                # how many keep-alives there were at the last SET_IDLE
         self.idle = 0
         self.reset()
 
     def reset(self):
         self.due |= bool(self.idle) and self.frames + self.slack - self.since >= 4 * self.idle
         self.address = self.config = 0
+        self.held = None                                # the token before a packet without an end
         self.token = self.open = None                   # a token that waits for its data; our data that wait for their ACK
         self.stage, self.key, self.rest, self.toggle = "none", None, b"", 1
         self.ended = self.loose = False
@@ -143,7 +145,7 @@ class Device:
     def keep_alive(self):
         self.frames += 1
         self.due |= self.idle and self.frames - self.since >= 4 * self.idle
-        self.token, self.open, self.deaf = None, None, False
+        self.token, self.open, self.held, self.deaf = None, None, None, False
         return self
 
     def arrived(self):
@@ -156,7 +158,15 @@ class Device:
             return self.understand(p)
         lost, me = self.copy(), self.copy()
         lost.open, lost.token, lost.deaf, me.deaf = None, None, p.endless, False
-        found = [(None, lost)] + me.understand(p)
+        me.held = None
+        found = [(None, lost)]
+        if self.held and not p.damaged:                         # both packets can be one for the device, and then the token before them is open
+            old = me.copy()
+            old.token = self.held
+            found += old.understand(p)
+        if p.endless:
+            me.token = self.held
+        found += me.understand(p)
         if "USB-3" in OPEN:
             gone = lost.copy()
             gone.reset()
@@ -169,7 +179,7 @@ class Device:
         me = self.copy()
         me.open = me.token = None
         if p.damaged:
-            me.deaf = p.endless
+            me.deaf, me.held = p.endless, token if p.endless else None
             return [(None, me)]
         if p.pid in (SETUP, IN, OUT):
             if p.address != self.address or p.endpoint > 1 or p.endpoint == 1 and p.pid != IN:
@@ -263,8 +273,8 @@ class Device:
     def control_in(self):
         if self.stage == "refused":
             return self.refuse()
-        if self.loose or self.stage in ("none", "out") or self.ended:
-            # No correct host does this: an IN without a request, before the data of a request, or after the last data.
+        if self.loose or self.stage in ("none", "out", "done") or self.ended:
+            # No correct host does this: an IN without a request, before the data of a request, after the last data or after the status.
             me = self.copy()
             me.loose = True
             return [(..., me)]
@@ -314,8 +324,9 @@ class Device:
             me.arrived()
             found += me.interrupt()
         # HID 7.2.4: nothing changes and the idle time is over, so the last one comes again. If there is a new one too, either may be first
-        over = self.idle and self.frames - self.since >= 4 * self.idle
-        maybe = over or self.due or self.idle and self.frames + self.slack - self.since >= 4 * self.idle
+        # It may wait for the next keep-alive, because that is the clock of the device.
+        over = self.idle and self.frames - self.since >= 4 * self.idle and self.frames > self.changed
+        maybe = self.due or self.idle and self.frames + self.slack - self.since >= 4 * self.idle
         if self.reports:
             found += send(self.reports[0], False)
         if maybe:
@@ -358,7 +369,7 @@ class Device:
         elif (kind, request) == (2, 3):
             self.halted = True
         elif (kind, request) == (0x21, 10):
-            self.idle = value >> 8
+            self.idle, self.changed = value >> 8, self.frames
         elif (kind, request) == (0x21, 11):
             self.protocol = value
 

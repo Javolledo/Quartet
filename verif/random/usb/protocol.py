@@ -192,7 +192,9 @@ class Rig:
         self.refs = [Device(Answers(report=usb.REPORT_DESCRIPTOR, **words))]
         self.address, self.due, self.listening = 0, 0, False
         self.given, self.driver, self.damaged, self.closing = 0, None, 0, False
-        self.endless = False                                        # a packet had no end: more bytes than the program has room for, so one can be lost
+        # A packet had no end: more bytes than the program has room for, so one can be lost. Or it ended 7 bits after a byte: the end itself makes
+        # the last bit of one more, which nobody reads, and the unit counts it as lost when the next packet comes. No good data are lost.
+        self.endless = False
         self.failure, self.failed, self.flights = None, Event(), 0
 
     async def __aenter__(self):
@@ -292,12 +294,15 @@ class Rig:
         gap = min(rng.choice((0, 50, 100, 209, rng.uniform(1, 209))), widest(c)) if c["edges"] else 0
         if "more" in how:
             how["more"] = min(how["more"], .95 - gap / 2 / BIT)     # the end begins with an edge too
+            if clock_error(c) < -5000:
+                width = max(width, 680)                             # USB-4: an end of 670 ns can fall between two samples
         if pause is None:
             pause = rng.choice((2, 2, 3, rng.uniform(2, 7), 7.4, rng.uniform(8, 17), 18, 40, rng.uniform(18, 200)))
         await wire.until(wire.end + pause * BIT)
         pause = (ns() - wire.end) / BIT
         real = Packet(pid, address, endpoint, payload, late=pause > 15.9)
         broken = Packet(damaged=damage, endless=damage == "cut, then idle")
+        self.endless |= damage in ("cut, then idle", "cut, then end", "part of a byte")
         if damage in GOOD:
             heard = [real]
         elif damage == "part of a byte":
@@ -305,7 +310,6 @@ class Rig:
         else:
             heard = [broken]
             self.damaged += data
-            self.endless |= broken.endless
         found = [answer for ref in self.refs for p in heard for answer in ref.hear(p)]
         if damage.startswith("cut") or damage == "part of a byte":
             for _, ref in found:
@@ -658,11 +662,15 @@ async def alone(rig):
             await rig.foreign("in place of the data")
 
 
+def clock_error(c):
+    """The bit of the chip against the one of the host, in ppm: the crystal and what the division of the clock leaves."""
+    return c["chip_ppm"] + (c["hz"] / round(c["hz"] / 1.5e6) / 1.5e6 - 1) * 1e6 - c["host_ppm"]
+
+
 def widest(c):
     """How long both lines can be low in an edge, in ns. Table 7-10 has 210 ns. The chip takes its bits from D- alone, so this moves its edges, and
     beside the largest jitter and a clock at its limit there is less room for it. Measured in verif/random/limits/usb."""
-    clock = c["chip_ppm"] + (c["hz"] / round(c["hz"] / 1.5e6) / 1.5e6 - 1) * 1e6 - c["host_ppm"]
-    if abs(clock) < 5000:
+    if abs(clock_error(c)) < 5000:
         return 209
     return {"none": 209, "half": 180, "full": 150}[c["jitter"]]
 

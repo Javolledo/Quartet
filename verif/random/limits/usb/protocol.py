@@ -62,3 +62,27 @@ async def both_low_in_the_edges(dut, ppm, jitter, hz):
                 break
             good = gap
         print(f"RESULT {hz} Hz, clock {ppm} ppm, jitter {jitter}: all understood with both lines low for {good} ns; with {gap} ns {missed} of 60 are lost")
+
+
+def ends_in_k(bits):
+    return usb.stuffed(bits)[0].count(0) % 2 == 0           # SYNC has 7 edges
+
+
+BODY = next(body for body in (bytes([0x80, 6, 0, 1, 0, 0, n, 0]) for n in range(8, 64)) if ends_in_k(usb.data_bits(usb.DATA0, body)))
+
+
+@cocotb.test()
+@cocotb.parametrize(ppm=[-14900, -10000, 0, 14900])
+async def shortest_end_after_one_bit_more(dut, ppm):
+    """A hub may stretch the last bit by up to one more (7.1.9.1), so the end can come at any place between two samples of the chip. The receiver
+    has to take both lines low for 670 ns as an end (table 7-10), and with a slow clock a bit of the chip is longer than that. Only after K:
+    after J the fall of D- starts the bit of the chip again. So these are data that end in K."""
+    rng, lost = random.Random(7), {}
+    async with rig(dut, chip_ppm=ppm) as r:
+        await faults.reset(r)
+        for width in (670, 680, 690):
+            for _ in range(500):
+                raw, _ = await answer(r, usb.token_bits(usb.SETUP, 0, 0), 18 + rng.random())
+                raw, _ = await answer(r, usb.data_bits(usb.DATA0, BODY), 3, width=width, more=rng.uniform(.3, .95))
+                lost[width] = lost.get(width, 0) + (raw is None)
+    print(f"RESULT clock {ppm} ppm: of 500 ends after a stretched bit are lost, by their length in ns: {lost}")
