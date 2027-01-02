@@ -33,7 +33,7 @@ print(head.receive(3))                                  # [(("position", 0), ("p
 
 **Limits at 60 MHz, measured on the model:**
 - Controller: 2 MHz without a pause as long as the host sends, and 72,000 frames per second if it also reads each status (host SPI at 8 MHz). Above, CLK waits high between frames. Bursts of 62 frames have no pause up to 7.5 MHz. At 10 MHz CLK waits high 0.5 µs after each frame. The status may come up to one period less 67 ns after the falling edge, 89 with pads: 411 ns at 2 MHz.
-- Head: 2 MHz for as long as the host reads. 4 MHz with its clock 1 % off and 10 ns of jitter, 5 MHz without jitter. Data right from 1 ns before the falling edge to 34 ns after it, without pads (Newson: 50 and 100). Status 50 to 83 ns after the edge.
+- Head: 2 MHz for as long as the host reads. 4 MHz with its clock 1 % off and 10 ns of jitter, 5 MHz without jitter. Data right from 1 ns before the falling edge to 34 ns after it, without pads (Newson: 50 and 100). Status 50 to 85 ns after the edge with the delays of the layout, without pads.
 - After a frame of any other length the next good frame is right, and the status one frame later. A few bad ones in a row can take one good frame more. If CLK already runs at the load, the first status can be wrong.
 - The ring to send holds 62 frames, the one to receive 63. Stop and start the two threads together.
 
