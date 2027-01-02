@@ -26,6 +26,11 @@ QUARTET_PLANT=ring QUARTET_RANDOM=100:40 .venv/bin/python -B verif/bench/run.py 
   not in the repository, and `report.py` adds them up. It ends with 1 if a bin is empty and has no reason.
 - **`QUARTET_PLANT=name`** runs the sessions with an error planted in the program, in the eFPGA or in the device model.
   The run is then good only if a session fails.
+- **Open faults.** A fault that the sessions found has its smallest case in `<protocol>/faults/protocol.py`, a test
+  that fails while the fault is there. Until it is corrected its name is in `OPEN_FAULTS` of the protocol, and the
+  sessions stay away from it, so that they can look for the next one. `QUARTET_CLOSED=name` takes a name out for one
+  run, to see the fault in a session again or to try its correction. `QUARTET_TRACE=1` prints all that a failed
+  session did.
 - Each line `seed ok` has a digest of every edge of every wire. The same seed gives the same digest alone or after other
   seeds. If it ever does not, repeat the whole run: the models of the devices count time in nanoseconds with fractions,
   and a rounding can depend on how late in the simulation a session starts.
