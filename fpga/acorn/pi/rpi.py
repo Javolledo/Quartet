@@ -4,16 +4,22 @@ Standard library only. The chip is reached through acorn.py and OpenOCD."""
 import contextlib
 import fcntl
 import glob
+import json
 import os
 import platform
 import select
 import shutil
 import struct
 import subprocess
+import sys
 import termios
 import time
+from pathlib import Path
 
 import acorn
+
+sys.path.append(str(Path(__file__).resolve().parents[2] / "arty/pi"))
+import look  # noqa: E402 - the path above: the same rule for the window of the site
 
 TIOCGICOUNT = 0x545D                            # struct serial_icounter_struct, 20 ints
 I2C_SLAVE = 0x0703
@@ -27,6 +33,37 @@ def busy(name, argv):
     if name in ("openocd", "openFPGALoader", "picocom"):
         return name
     return next((tool for tool in (os.path.basename(word) for word in argv) if tool == "fpgas-acorn-flash"), None)
+
+
+class Recorder:
+    """w1_record.py beside the test. Without it the test goes on, and `problem` says why there is no recording."""
+    now = staticmethod(time.monotonic_ns)
+
+    def __init__(self, gpio, seconds, *device):
+        self.problem = None
+        self.process = subprocess.Popen([sys.executable, "-B", str(Path(__file__).with_name("w1_record.py")), str(gpio), str(seconds), *device],
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if not select.select([self.process.stdout], [], [], 5)[0]:
+            self.process.kill()
+            self.problem = "it does not start in 5 s"
+        elif self.process.stdout.readline().strip() != "ready":
+            self.problem = "it does not start: %s" % self.process.communicate()[0].strip()[-200:]
+
+    def stop(self):
+        """(edges, blind) for w1_log.py."""
+        if self.problem:
+            return [], []
+        try:
+            self.process.terminate()
+            return json.loads(self.process.communicate(timeout=20)[0])
+        except (ValueError, subprocess.TimeoutExpired) as error:
+            self.problem = "%s: %s" % (type(error).__name__, str(error)[:200])
+            return [], []
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.communicate()
 
 
 class Tty:
@@ -131,8 +168,10 @@ class Pi:
                 for number in (0, 1, 2):
                     with contextlib.suppress(OSError):
                         ours.add(os.readlink("/proc/%d/fd/%d" % (pid, number)))
+            who = self.run(["who"])[1]
+            windows = set(look.terminals(who)) - set(look.terminals(who, self.nobody_attached()))
             found += ["who: %s (--ignore-who if this is you)" % line
-                      for line in self.run(["who"])[1].splitlines() if "/dev/" + line.split()[1] not in ours]
+                      for line in who.splitlines() if line not in windows and "/dev/" + line.split()[1] not in ours]
         for folder, _, names in os.walk(self.UPLOADS):
             for name in names:
                 path = os.path.join(folder, name)
@@ -142,6 +181,16 @@ class Pi:
                     if fresh and not top.startswith("quartet") and os.path.realpath(path) not in own:
                         found.append("a file of the last hour that is not ours: %s" % path)
         return found
+
+    SOCKETS = "/tmp/tmux-*/*"
+
+    def nobody_attached(self):
+        """Whether every tmux of this Pi says that nobody looks at it. Then its windows in `who` are nobody: the site opens one by itself."""
+        for path in glob.glob(self.SOCKETS):
+            status, text = self.run(["tmux", "-S", path, "list-sessions", "-F", "#{session_attached}"])
+            if status and "no server running" not in text or not status and any(line.strip() != "0" for line in text.splitlines()):
+                return False
+        return True
 
     def holders(self, path):
         """Programs that have this device open."""
@@ -155,6 +204,9 @@ class Pi:
     # -- devices --------------------------------------------------------------
     def tty(self, baud):
         return Tty(self.TTY, baud)
+
+    def w1_recorder(self, gpio, seconds):
+        return Recorder(gpio, seconds)
 
     def i2c_read(self, bus, address, write=b"", count=1):
         """Writes `write`, then reads count bytes. OSError if nobody answers."""

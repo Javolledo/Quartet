@@ -47,6 +47,8 @@ One difference with the plan: `openFPGALoader --device` names the GPIO chip, ins
 | `python3 fpga/acorn/pi/linux_check.py` (Linux) | the parts of `rpi.py` that need no hardware |
 | `OPENOCD=1 .venv/bin/python -B fpga/acorn/sim/run.py test_cli` | `acorn.py id` and `selftest host`, `acorn.link()` and 1,024 words, with a real OpenOCD on the simulation of `top.sv` |
 | `.venv/bin/python -B verif/bench/run.py fpga/acorn/sim/at30` | the programs of T7 built for 30 MHz work with models of the drivers; with `BUILT_HZ=60000000` they fail. With `HZ=60000000` the chip is the one of 60 MHz, and `BUILT_HZ=30000000` fails |
+| `HZ=60000000 .venv/bin/python -B verif/bench/run.py fpga/acorn/sim/onewire` | the thermometer carries out every good Convert T of Linux, and what each length of an interrupt does to one. 5 minutes; `COCOTB_TEST_FILTER=turn=0` and so on for a part |
+| `.venv/bin/python -B fpga/acorn/sim/onewire/recorder.py` | the recording of the 1-Wire bus in T8a never takes a good order for a spoiled one, nor the other way round |
 
 The fake runs no program of the chip. Its times, its TCK (600 kHz) and its pull resistors are assumptions.
 

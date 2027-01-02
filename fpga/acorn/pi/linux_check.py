@@ -3,6 +3,7 @@
     python3 fpga/acorn/pi/linux_check.py            on Linux, as root for others() and holders()
 
 Not here: the counters of a serial port, I2C, MTD erase and lirc_open, which need the hardware."""
+import mmap
 import os
 import pty
 import shutil
@@ -19,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "sw"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import rpi  # noqa: E402 - the paths above
+import w1_log  # noqa: E402
+import w1_record  # noqa: E402
 
 bad = []
 
@@ -26,6 +29,52 @@ bad = []
 def check(ok, what):
     print("%-4s %s" % ("ok" if ok else "FAIL", what))
     bad.extend([] if ok else [what])
+
+
+def recorder(folder):
+    """w1_record.py in its own process, on a file whose word a loop here changes as Linux changes the wire. This loop may be late too, so
+    what it did is taken from its own times."""
+    device, now = folder / "levels", time.monotonic_ns
+    device.write_bytes(bytes(w1_record.SIZE))
+    with open(device, "r+b") as handle:
+        levels = memoryview(mmap.mmap(handle.fileno(), w1_record.SIZE)).cast("I")
+    drawn, orders, rom = [], [], bytes(range(1, 9))
+
+    def pulse(low, high):
+        for level, us in ((0, low), (1, high)):
+            before = now()
+            levels[w1_record.LEVELS] = level << 3
+            drawn.append((before, now(), level))
+            while now() < before + 1000 * us:
+                pass
+    levels[w1_record.LEVELS] = 1 << 3
+    wire = rpi.Recorder(3, 20, str(device))
+    time.sleep(0.05)                            # its first look comes after "ready"
+    for late in (False, True) * 8:
+        start = now()
+        pulse(500, 30)
+        pulse(144, 900)
+        for n, one in enumerate(w1_log.order(rom, w1_log.CONVERT)):
+            pulse(45 if late and n == 2 else 6 if one == "1" else 60, 64 if one == "1" else 10)
+        time.sleep(0.002)
+        orders.append((start, now()))
+    edges, blind = wire.stop()
+    wire.close()
+    wrong, right = [], []
+    for start, end in orders:
+        true, seen = ({what for what, _ in w1_log.converts([e for e in one if start < e[1] and e[0] < end], dark, rom)} for one, dark in ((drawn, []), (edges, blind)))
+        if seen == {w1_log.SPOILED} and w1_log.GOOD in true or w1_log.GOOD in seen and w1_log.GOOD not in true:
+            wrong.append((true, seen))
+        right += seen if seen == true else ()
+    check(wire.problem is None and not wrong and min(right.count(w1_log.GOOD), right.count(w1_log.SPOILED)) >= 3,
+          "the recorder of the 1-Wire bus: of 16 orders it sees %d good and %d spoiled ones, and none wrong: %s" % (
+              right.count(w1_log.GOOD), right.count(w1_log.SPOILED), wrong))
+    wire = rpi.Recorder(3, 20, str(folder / "nothing"))
+    check("No such file" in wire.problem and wire.stop() == ([], []), "the recorder says why there is no recording")
+    wire.close()
+    wire = rpi.Recorder(3, 20, str(device))
+    wire.close()
+    check(wire.process.poll() is not None, "a recorder that is closed has ended")
 
 
 def main():
@@ -64,6 +113,8 @@ def main():
         check(len(found) == 2 and "openocd runs" in found[0] and "theirs/new.bit" in found[1],
               "others: another openocd and a fresh file of theirs, not ours nor an old one: %s" % found)
         check(pi.others(True, {os.path.realpath(folder / "Uploads/theirs/new.bit")}) == [], "others: the file we name")
+
+        recorder(folder)
 
         held = folder / "file"
         process = subprocess.Popen(["tail", "-f", str(held)], stdout=subprocess.DEVNULL)

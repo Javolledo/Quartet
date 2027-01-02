@@ -166,11 +166,12 @@ counts in clocks. LED 0 beats at 0.9 Hz and not at 0.45. `CLK_DIV = 40` stays th
 | What | 30 MHz | 60 MHz |
 |---|---|---|
 | `proof/guard.py`: nine rules, 52,450 runs at each clock, 16 spoiled copies | passes | passes |
-| `pi/dry.py --mhz`: T0 to T12 on the fake Pi, and 42 planted faults | passes, all noticed | passes, all noticed |
+| `pi/dry.py --mhz`: T0 to T12 on the fake Pi, and 47 planted faults | passes, all noticed | passes, all noticed |
 | `sim/run.py`: the 13 tests on `top.sv` | 13 pass | 13 pass |
 | The `CAP` part of stage `efpga`, over JTAG, in the four line units | passes, window of 7,123 clocks of 65,536 with a TCK of 1.5 MHz | passes, window of 14,248 |
 | `sim/at30`: the programs of T7 with models of the drivers | passes | passes |
-| The same, with programs built for the other clock | fails, as it has to | fails, as it has to |
+| `sim/onewire`: the first Convert T of `w1_therm`, good and with one bit too long | passes | passes |
+| `sim/at30` with programs built for the other clock | fails, as it has to | fails, as it has to |
 
 `proof/built.py` still passes on a netlist of Yosys too: nine rules, the comparison, the ports and the clock with eight changes rejected, and 60 of 60 copies with a LUT inverted. With the new order of the two reads
 in `sw/demo_board/selftest.py`, its tests pass on the model and, for stage `efpga`, on the RTL, and `cover.py` notices every planted error.
