@@ -18,7 +18,7 @@ KNOWN = {"third": "a start bit in the third bit of the intermission makes us a r
 # Faults of the program that are open: see verif/random/faults. Each one is allowed beside what is right, and nothing else is. When one is
 # corrected, take out its line here: every place that asks for it then only takes what is right.
 OPEN = {"CAN-3": "over 800 kbit/s and error passive: the delimiter is one bit longer after a flag in which others were dominant",
-        "CAN-6": "over 600 kbit/s, when the chip does not see its own start bit, 5 of the 6 bits of its flag come one or two bits late",
+        "CAN-6": "over 600 kbit/s, when the chip does not see its own start bit, 5 of the 6 bits of its flag come one or two bits late. Error passive the delimiter is one bit late",
         "CAN-11": "over 600 kbit/s and error active: the start bit of another node in the late part of the intermission gets an overload flag of one bit",
         "CAN-13": "over 900 kbit/s and error active: when somebody else is dominant in bit 1 of the flag after a wrong CRC, the rest of it comes one bit late, or only its last bit"}
 
@@ -193,7 +193,7 @@ class Reference:
         self.doubt, self.blamed, self.guessed = False, 0, False
         self.before, self.age = None, 0     # the counters, and for how many bits they have been the same
         self.past = (0,) * 7                # the errors of the last bits, the oldest first
-        self.holes = 0                      # bits that are missing in our flag
+        self.holes = self.skip = 0          # bits that are missing in our flag, and bits before a passive one begins
         self.allowed, self.fast = allowed, fast     # names of OPEN, and the rate if it is 800 kbit/s or more
         self.script, self.asked, self.tolerated = (), [], ()
         self.lost_at, self.alone, self.late_blame, self.longer, self.grace, self.again, self.tardy, self.was_free = None, False, False, 0, 0, False, False, 0
@@ -425,7 +425,10 @@ class Reference:
             self.state, self.out = "passive_flag", 1
         if self.sender and kind == "bit" and level and not self.at and self.was == "active" and self.maybe("CAN-6"):
             self.state, self.out, self.was_free = "unsure", None, 0
-            self.doubt = True                               # error passive one more bit of the frame goes out
+            self.doubt = True
+        self.skip = 0
+        if self.sender and kind == "bit" and level and not self.at and self.was == "passive" and self.maybe("CAN-6"):
+            self.skip = 1                                   # nobody sees that the flag begins late, but the delimiter is late too
         if not self.sender:
             self.blame(1)
         elif not exempt and not (kind == "ack" and self.was == "passive"):
@@ -495,6 +498,9 @@ class Reference:
 
     def _passive_flag(self, rx, tx):
         b = self.flag_bits
+        if self.skip:
+            self.skip = 0
+            return
         b.append(rx)
         if not rx and self.late_blame:
             self.late_blame = False
