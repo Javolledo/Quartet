@@ -239,7 +239,9 @@ class Reference:
         if self.state != "unsure":
             skip += ("doubt", "was_free", "blamed")
         if self.state not in ("flag", "passive_flag", "after"):         # what only the flags need
-            skip += ("kind", "exempt", "was", "first", "extra", "flag_bits", "late_blame", "lost_at", "again", "longer")
+            skip += ("kind", "exempt", "was", "first", "flag_bits", "late_blame", "lost_at", "again", "longer")
+            if self.state != "delimiter" or self.count > 1:
+                skip += ("extra",)
         a, b = ({k: v for k, v in vars(r).items() if k not in skip} for r in (self, other))
         for r in (a, b):                                                # the end of a passive flag only looks at its last bits
             if "flag_bits" in r:
@@ -518,8 +520,11 @@ class Reference:
 
     def _delimiter(self, rx, tx):
         self.count += 1
-        if self.count <= 1:
-            return                          # CAN-3: the delimiter of the chip has not begun, and it does not look at these bits
+        if self.count <= 1:                 # CAN-3: the delimiter of the chip has not begun, and it does not look at these bits
+            if not rx and self.maybe("CAN-3"):      # or it has not seen the recessive bit at all, and still counts the bits after the flag
+                self.state, self.count, self.tardy = "after", 0, False
+                self._after(rx, tx)
+            return
         if not rx:
             if self.count == 8:
                 self.tell("overload", why="delimiter", role=self.role, mode=self.mode)
