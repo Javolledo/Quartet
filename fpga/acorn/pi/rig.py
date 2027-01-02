@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 for folder in ("sw", "sw/demo_board", "fpga/acorn", "examples/uart", "examples/i2c", "examples/spi", "examples/spi_flash",
-               "examples/linux_board"):
+               "examples/linux_board", "examples/external_clock"):
     sys.path.insert(0, str(ROOT / folder))
 
 from acorn import C_ON, C_SEL, GPIO, PINS, WIRES  # noqa: E402 - the path above

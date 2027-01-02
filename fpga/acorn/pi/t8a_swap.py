@@ -1,17 +1,20 @@
 """T8a: DHT11 and infrared receiver replaced 10 times while Linux reads the other drivers.
 Negative control (not in PLAN.md): with H5 released the infrared receiver gets nothing.
 
-The thermometer gets a new temperature before each read, and a recording of its wire says whether Linux sent a good Convert T."""
-import bisect
+The thermometer gets a new temperature before each read, and our own chip records the edges of its wire: they say whether Linux sent a good Convert T,
+and whether the chip did what they say (w1_edges.py, w1_log.py)."""
+import json
 import random
 import threading
 
 import board as lb
 import linux_board
+import w1_edges
 import w1_log
 from rig import Failed
 
 LIMIT = 240
+MIDDLE_S = 0.3                                  # after the begin of a read: Convert T takes some 20 ms, and then Linux waits 750
 RC, LIRC = "/sys/class/rc/rc*", "/dev/lirc*"
 
 
@@ -57,50 +60,78 @@ def take_turns(card):
 class Thermometer:
     """A read of Linux with a temperature that the chip did not have before, and everything that says what became of it."""
 
-    def __init__(self, rig, host, folder, recorder, rng):
-        self.rig, self.host, self.folder, self.recorder = rig, host, folder, recorder
+    def __init__(self, rig, host, folder, tap, rng):
+        self.rig, self.host, self.folder, self.tap = rig, host, folder, tap
         self.quarters, self.rows = rng.sample(range(-80, 320), 400), []     # -20 to 80 degrees, all different
         self.start = rig.pi.now()
+
+    def take(self, row):
+        """Ends a recording, in a pause of the bus: the edges and how much the counters of the thermometer grew."""
+        recording, now = self.tap.stop(), self.host.stats()
+        row["halves"].append((recording, tuple(b - a & 0xFFFF for a, b in zip(row["counters"], now))))
+        row["counters"] = now
+
+    def middle(self, row):
+        self.take(row)
+        self.tap.start()
 
     def read(self):
         """Whether the chip could be asked. The value itself is judged at the end, with the recording."""
         want = self.quarters[len(self.rows) % len(self.quarters)]
         self.host.set_temp(want / 4)
-        row = {"want": 250 * want, "from": self.recorder.now(), "before": self.host.stats(), "start": self.rig.pi.now() - self.start}
+        row = {"want": 250 * want, "counters": self.host.stats(), "halves": [], "start": self.rig.pi.now() - self.start}
+        self.tap.start()
+        middle = self.rig.pi.later(MIDDLE_S, lambda: self.middle(row))
         row["value"] = linux_board.read_w1(self.rig, self.folder)
-        row.update({"end": self.rig.pi.now() - self.start, "after": self.host.stats(), "to": self.recorder.now()})
+        row["end"] = self.rig.pi.now() - self.start
+        middle.join()
+        self.rig.pi.sleep(0.01)                 # the bus has to be quiet at the end of a recording
+        self.take(row)
         self.rows.append(row)
         return True
 
 
-def judge(rows, edges, blind, rom):
-    """Adds to each row what the wire shows and what follows: "right", "lost" (Linux spoiled the order, and the chip did not carry it out),
-    "missed" (the chip did not carry out a good order) or "wrong" (everything else, also if the recording cannot tell).
+def judge(rows, rom):
+    """Adds to each row what the edges say and what follows: "right", "lost" (Linux spoiled the order, and the chip did with it what the edges say),
+    "missed" (the edges say that a counter had to grow, and it did not) or "wrong" (everything else, also if the edges cannot tell).
 
-    The recording is an excuse only if it is right about the other reads: of those with the right temperature it has to show three good orders at
-    least, and more good than spoiled ones. One that sees every order spoiled would excuse a deaf chip."""
-    begins, ends = [edge[0] for edge in edges], [edge[1] for edge in edges]
+    A lost order is excused only if the recorder is right about the good ones: three reads at least with the right temperature whose Convert T
+    the edges show whole, and more of them than lost ones."""
     for row in rows:
-        part = edges[bisect.bisect_left(ends, row["from"]):bisect.bisect_right(begins, row["to"])]
-        row["wire"] = w1_log.converts(part, [b for b in blind if b[1] >= row["from"] and b[0] <= row["to"]], rom)
-    good, spoiled = (sum(row["value"] == row["want"] and what in dict(row["wire"]) for row in rows) for what in (w1_log.GOOD, w1_log.SPOILED))
-    works = good >= 3 and good > spoiled
+        row["says"] = [w1_log.judge(recording, grown, rom) for recording, grown in row["halves"]]
+    good = sum(row["value"] == row["want"] and row["says"][:1] == [(w1_log.AGREES, [])] for row in rows)
     for row in rows:
-        seen = [what for what, _ in row["wire"]]
-        carried = row["after"][1] - row["before"][1] & 0xFFFF
-        if seen.count(w1_log.GOOD) > carried:
-            row["verdict"] = "missed"
+        says = row["says"]
+        if any(what == w1_log.DIFFERS for what, _ in says):
+            row["verdict"] = "missed" if any(missing(half, rom) for half in row["halves"]) else "wrong"
         elif row["value"] == row["want"]:
             row["verdict"] = "right"
         else:
-            row["verdict"] = "lost" if works and not carried and seen and set(seen) == {w1_log.SPOILED} else "wrong"
+            # An old temperature comes from the first half, and no temperature from the second one.
+            first, last = says[:1], says[1:2]
+            guilty = first if first and not row["halves"][0][1][1] else last
+            row["verdict"] = "lost" if guilty and guilty[0][0] == w1_log.AGREES and guilty[0][1] else "wrong"
+    if good < 3 or good <= sum(row["verdict"] == "lost" for row in rows):
+        for row in rows:
+            row["verdict"] = "wrong" if row["verdict"] == "lost" else row["verdict"]
+
+
+def missing(half, rom):
+    """Whether a counter grew less than any way in which the edges can be read."""
+    recording, grown = half
+    lows = [low for part, _ in w1_log.orders(recording) for low in part]
+    return any(now < min(way[n] for way in w1_log.predict(lows, rom)) for n, now in enumerate(grown))
 
 
 def report(rig, rows):
-    for row in rows:
-        rig.info("thermometer, %.3f to %.3f s: %s, set %s, read %s; CNT_RESET, CNT_CONV, CNT_READ %s, then %s; Convert T on the wire: %s" % (
-            row["start"], row["end"], row.get("verdict", "not judged"), row["want"], row["value"], row["before"], row["after"],
-            ", ".join(" ".join(filter(None, one)) for one in row.get("wire", ())) or "none seen"))
+    for number, row in enumerate(rows, 1):
+        rig.info("thermometer, read %d, %.3f to %.3f s: %s, set %s, read %s" % (number, row["start"], row["end"], row.get("verdict", "not judged"), row["want"], row["value"]))
+        for half, (recording, grown) in enumerate(row["halves"]):
+            says = row["says"][half] if "says" in row else ("not judged", [])
+            rig.info("  %s: CNT_RESET, CNT_CONV, CNT_READ grew %s, %s. %s" % (("before the pause", "after it")[half > 0], grown, says[0],
+                     "; ".join(says[1] + [recording.problem] * bool(recording.problem)) or "No excuse"))
+            rig.info("  its lows, [fall, rise] in clocks of %d Hz, and [n, how many were only counted before low n]" % recording.hz,
+                     json.dumps([recording.lows, recording.left_out], separators=(",", ":")))
     del rows[:]
 
 
@@ -125,7 +156,7 @@ def scancode(rig, setup, fd, address, command):
 def test(rig):
     rig.uart_pins_free()
     rig.inputs(3, 4)
-    setup = linux_board.load(rig, ("i2c", "ds18b20", "dht11"))
+    setup = linux_board.load(rig, ("i2c", "ds18b20", "dht11"), w1_edges.add)
     link = rig.card.link
     rng, rng_w1 = random.Random(8001), random.Random(8004)
     memory = rng.randbytes(256)
@@ -136,10 +167,10 @@ def test(rig):
     rig.pi.write(eeprom, memory)
     rig.modprobe("gpio-ir-recv", "ir-nec-decoder")
 
+    linux_board.no_search(rig)
+
     take_turns(rig.card)
-    recorder = rig.pi.w1_recorder(3, LIMIT)
-    rig.undo(recorder.close)
-    thermometer = Thermometer(rig, setup.ds18b20(link), folder, recorder, rng_w1)
+    thermometer = Thermometer(rig, setup.ds18b20(link), folder, w1_edges.Tap(link, rig.card.hz), rng_w1)
     rig.undo(report, rig, thermometer.rows)     # if the test stops before the end
     others = [Reader("memory", lambda: rig.pi.read(eeprom), memory),
               Reader("temperature", lambda: rig.number(hwmon + "/temp1_input"), 26500),
@@ -195,16 +226,16 @@ def test(rig):
     for reader in others[:2]:
         rig.check(reader.count >= swaps and not reader.bad, "no read of the %s fails or is wrong" % reader.name,
                   "%d reads, bad %s" % (reader.count, reader.bad[:3]))
-    edges, blind = recorder.stop()
     rows = list(thermometer.rows)
-    judge(rows, edges, blind, lb.ds18b20_rom())
-    rig.info("the recording of the 1-Wire bus", recorder.problem or "%d edges, %d moments without a look" % (len(edges), len(blind)))
+    judge(rows, lb.ds18b20_rom())
     report(rig, thermometer.rows)
     counts = {what: sum(row["verdict"] == what for row in rows) for what in ("right", "lost", "missed", "wrong")}
     rig.check(len(rows) >= swaps and not others[2].bad and not counts["missed"] and not counts["wrong"],
-              "every read of the thermometer has the temperature set before it, or the wire shows that Linux spoiled the order and CNT_CONV is the same",
+              "every read of the thermometer has the temperature set before it, or the edges show the bit that Linux spoiled",
               "%d reads: %s %s" % (len(rows), counts, others[2].bad[:3]))
-    rig.check(not counts["missed"], "the chip carried out every good Convert T on the wire", "%d missed" % counts["missed"])
+    halves = [what for row in rows for what, _ in row["says"]]
+    rig.check(w1_log.DIFFERS not in halves, "the chip did with every order what its edges say",
+              "%d of %d recordings agree with the counters, %d cannot tell" % (halves.count(w1_log.AGREES), len(halves), halves.count(w1_log.UNKNOWN)))
 
     rig.overlay_remove("dht11")
     other = lb.replace(setup, "ir")

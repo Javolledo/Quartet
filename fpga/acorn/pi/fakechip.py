@@ -76,6 +76,7 @@ class FakeChip:
         self.flash_closed, self.selection = 0, b""     # the guard, and what the flash of the card got since CS fell
         self.flash_orders = []                  # all that it got
         self.flash_scans = 0                    # scans with the flash in hand
+        self.taken = 0                          # words that the listener has of this capture
 
     # -- JTAG ---------------------------------------------------------------------------
     def scan(self, ir, data, bits):
@@ -92,6 +93,9 @@ class FakeChip:
             answer = self.status()
             if data >> REG_W - 1 & 1:
                 self.control = data & (1 << 62) - 1
+                if self.fault("wire-held") and self.world.pio_open and self.control >> C_ON & 1:    # J2 goes to uio0, which the chip drives
+                    self.control &= ~(31 << C_SEL)
+                    self.pin_words["uio0"] = ENABLE | LEVEL
                 if not self.control >> C_FLASH and self.fault("guard-forgets"):
                     self.flash_closed = 0
                 if self.control & 1:
@@ -165,6 +169,11 @@ class FakeChip:
         if address in (isa.sys_address("ERR"), isa.sys_address("ERR2")):
             word = self.get(cluster, address) & ~word       # write 1 to clear
         self.put(cluster, address, word)
+        if self.kind("spi-listen") and address == isa.sys_address("MAIL"):
+            self.taken = 0
+            self.put(0, isa.data_address(1), isa.data_address(1) + 13)
+        if address == isa.sys_address("HEV"):
+            self.put(cluster, address, 0)
         if self.kind("card-flash") and address == isa.sys_address("MAIL") and self.get(0, 0):
             self.card_flash()
         if "ir" in self.kinds and cluster == lb.SLOT_CLUSTER and address == isa.data_address(lb.SLOT_THREAD, lb.NEC_GO):
@@ -314,6 +323,34 @@ class FakeChip:
         if self.fault("card-flash-far") and start <= 0x1F0000 < start + count:
             data[0x1F0000 - start] ^= 1
         return bytes(data)
+
+    def outside_clock(self, first, second, rate):
+        """What the two programs of examples/external_clock make of these bits. Nothing without a clock."""
+        if not self.connected(H5="ui3") and not self.fault("pio-deaf"):
+            return
+        line = self.kind("spi-listen") or self.kind("i2s")
+        page, second_page = isa.data_address(0), isa.data_address(1)
+        where, room = self.get(0, page), self.get(0, page + 1)
+        wrong = self.fault("pio-bit") and rate == 10e6 or self.fault("pio-25") and rate == 25e6
+        if line == "i2s":
+            words = [int("".join(map(str, second[at:at + 16])), 2) for at in range(0, len(second), 16)]
+            sides = [0] + first
+            begin = next(n for n in range(2, len(words)) if sides[16 * n - 1] and not sides[16 * n])
+            taken = words[begin:begin + room]
+            for n, word in enumerate(taken):
+                self.put(0, where + n, word ^ (4 if wrong and n == 9 else 0))
+            if len(taken) == room:
+                self.put(0, isa.sys_address("HEV"), 1)
+            return
+        if not self.connected(J5="ui5") and not self.fault("pio-deaf"):
+            return
+        entry = self.get(0, second_page) if self.taken else second_page + 13
+        for at in range(0, len(first), 8):
+            self.put(0, where + self.taken, sum(a << 2 * (7 - n) | b << 2 * (7 - n) + 1 for n, (a, b) in enumerate(zip(first[at:at + 8], second[at:at + 8]))) ^ 4 * (wrong and at == 8))
+            self.taken += 1
+        for n, word in enumerate((0, 0, where + self.taken), entry + 3):
+            self.put(0, n, word)
+        self.put(0, second_page, entry + 3)
 
     def send_infrared(self, sequence):
         page = isa.data_address(lb.SLOT_THREAD)

@@ -28,6 +28,7 @@ The output of each run is in [`results/`](results), also of those that fail.
 | 5 | `688bc3f` | The flash of the card, with its own bitstream: **T0 to T2 and T9 to T12 passed, 7 of 7**, with every negative control noticed. The flash is the same before and after |
 | 6 | `bcb866d` | The same RTL at **60 MHz**, all tests after one load, on another board than run 5: **13 of 14, so the run has not passed.** T8a failed: one of 11 reads of the thermometer gave an old value. The flash is the same before and after. [Result](#result-run-6) |
 | 7 | `c881a05` | Run 6 again on the same board, with more for the thermometer in T8a: **13 of 14, so the run has not passed.** T8a failed: 3 of 11 orders Convert T were not carried out, and the recording of the wire could not tell why. The flash is the same before and after. [Result](#result-run-7) |
+| 8 | not run yet | 60 MHz again, with the edges of the 1-Wire bus recorded by the chip itself in T8a, and a new test, T13: a clock from outside at up to 25 MHz. [Plan](#run-8-planned) |
 
 Between runs 2 and 3 each test was tried alone on the loaded card ([`trials.txt`](results/trials.txt)). The chip passed. What
 was corrected, all of it outside the chip:
@@ -137,6 +138,7 @@ script for the Pi. All of them are in [`pi/`](pi): `run.py` runs T0 to T8b in or
 | T6 1-Wire thermometer, T7 six drivers | yes (`examples/linux_board`) |
 | T8a DHT11 replaced by an infrared receiver | yes (`examples/linux_board`) |
 | T8b sensor replaced under a UART | no |
+| T13 a clock from outside ([run 8](#run-8-planned)) | no (`examples/external_clock`) |
 
 ### T0: load and host port
 
@@ -572,7 +574,7 @@ knows that window, had found nobody one second before. Since then `run.py` knows
 ### The first Convert T, simulated
 
 After run 6, with no board: [`sim/onewire`](sim/onewire/protocol.py), the C++ model at 60 MHz. Linux has the times of `w1_io.c` of its kernel and sends Match ROM and the 8 bytes of the ROM, as
-`w1_therm` does. The wire is judged by [`pi/w1_log.py`](pi/w1_log.py), which knows only the data sheet of the DS18B20.
+`w1_therm` does. The wire was judged by the [`pi/w1_log.py`](pi/w1_log.py) of then, which knew only the data sheet of the DS18B20.
 
 **The chip missed no good order.** Of 144 good orders, each in a start of its own, it carried out 144. They come as the first order after a load, or after the search and the questions of the driver. In the four turns
 of the threads, in four parts of a clock, and with the clock of the chip 100 ppm faster or slower, which takes each order through about ten turns. Meanwhile the DHT11 and the infrared
@@ -605,7 +607,7 @@ likely, and still not proved.
 
 - The host sets a new temperature before each read of the thermometer, one that the chip has not had before. In run 6 only the first read could show a lost order.
 - The log has for each read: its two times, the value set and the value read, and `CNT_RESET`, `CNT_CONV` and `CNT_READ` of the program before and after it.
-- [`pi/w1_record.py`](pi/w1_record.py) records the wire: a process that reads the levels of the GPIOs from `/dev/gpiomem0`, the only thing that it opens, and only for reading. No driver, overlay or pin
+- `pi/w1_record.py` (gone since run 8) records the wire: a process that reads the levels of the GPIOs from `/dev/gpiomem0`, the only thing that it opens, and only for reading. No driver, overlay or pin
   changes, and it needs no more rights than `run.py` has. Each edge has the time of the last look before it and of the first one after it. A moment of more than 5 µs without a look is in the recording as blind.
 
 **Pass,** for the thermometer: each read has the temperature set before it, **or** `CNT_CONV` did not grow in that read and the recording shows an order that was not a good Convert T. **A good order on the
@@ -673,9 +675,106 @@ With 6 the lengths come out right in six of the seven cuts, and the seventh is o
 the chip carried out does the recording show such a cut. The Pi and the chip, each on its own side of the wire, agree on the number of resets in 10 of the 11 reads. **So the three orders were lost by Linux, as far as this log can say it.** A
 recording that also recognises a good order is still missing, and with it the proof that the chip never misses one on this board.
 
-There is no run 8 planned.
-
 **One difference with the commands above:** after the Reset the site checks its board by itself. The second dump waited until that had ended and `look.py` found nobody.
+
+### Run 8, planned
+
+**Written on 2 January 2027, before the run.** The bitstream, the rules and the commands of [run 6](#the-run-at-60-mhz), with T13 added to the list of tests. T8a has another recorder, and T13 is new. T0 to T7, T8b
+and T9 to T12 have the conditions of before. They use the programs of `examples/` of this commit: UART, I2C and SPI flash have been corrected since run 7.
+
+**Pass:** 15 of 15, each with its negative control noticed, the end as planned, and the flash the same before and after.
+
+#### T8a: the chip records the wire
+
+In run 7 a program of the Pi looked at the wire, too seldom, and kept a core busy. Now a free thread and a free line unit of our chip ([`pi/w1_edges.s`](pi/w1_edges.s)) keep the time of each edge, to one clock (16.7 ns).
+They are in the other cluster than the thermometer, and drive nothing. The host takes the recording over JTAG when the bus is quiet: in the 750 ms in which Linux waits for the temperature, and after the read. So each read has two
+recordings, each with the growth of `CNT_RESET`, `CNT_CONV` and `CNT_READ`. The presence and the 80 bits of an order are kept, and of the answer only the number of lows. All edges go to the log. The search that Linux repeats every 10 s is off in T8a,
+as it would fill the memory.
+
+**It is the same chip that is under test.** A recorder on the same die shares the clock and the input pin with the thermometer: a fault of those two would be in both. T0 measures the clock, and the edges have to fit the times that Linux uses.
+
+Two things are kept apart in [`pi/w1_log.py`](pi/w1_log.py):
+
+**1. The prediction, frozen with this commit.** From the edges alone, how much each counter has to grow. Its constants are those in the source of the program (`examples/linux_board`), not results of run 6 or 7:
+
+| What the program does | Constant |
+|---|---|
+| looks at the wire this long after a fall: low is a 0, high a 1 | 30 µs |
+| is deaf to another fall for this long after the one of a bit | 48 µs |
+| takes a low for a reset, from | 384 µs (8 x 48) |
+| answers a reset after 30 µs, for | 144 µs (3 x 48) |
+| after a reset, carries out an order if all its 80 bits are right | Match ROM, the ROM, `44` or `BE` |
+
+Closer than 1 µs to a limit both answers are right. For a reset that begins while the program is still in the bit before, the limit may be up to 48 µs lower.
+
+**2. The excuse, from the data sheet of the DS18B20.** A 1 may be low for at most 15 µs, and a 0 for 120. Linux asks for 6 and 60.
+
+**Pass,** for each read of the thermometer: the temperature set before it, **or** all of this:
+
+- the three counters grew as the edges predict, in both recordings;
+- the order was not carried out, and the first bit that the program read as something else than Linux had to send was low for longer than the data sheet allows. The log names the bit and its time.
+
+**Nothing is excused** if the recording was full, damaged or cut, or if fewer than three reads have the right temperature and a whole Convert T in their edges, or if there are not more of those than lost ones.
+**Any counter that differs from its prediction fails T8a,** also in a read with the right temperature: "the chip did with every order what its edges say". An order that is good by its edges and not carried out is a fault of the chip, and the log says "missed".
+If a read is excused, the result says it in its first lines. The other conditions of T8a are as before.
+
+**A low between 15 and 30 µs in a 1** is outside the data sheet, and our program still takes the order. That is no error and needs no excuse: the temperature is right.
+
+#### T13: a clock from outside
+
+The RP1 of a Pi 5 has a PIO, a small state machine with a clock of 200 MHz. [`pi/pio.py`](pi/pio.py) makes it a serial controller, and our chip only listens, with the programs of
+[`examples/external_clock`](../../examples/external_clock/README.md). Linux fills a FIFO and does not make the edges. If it is late the clock waits low, which is allowed.
+
+| Wire | GPIO | SPI listen | I2S receive |
+|---|---|---|---|
+| H5 | 4 | clock | clock |
+| J5 | 3, with the pull-up of 1.8 kΩ | select | not connected |
+| J2 | 14 | MOSI | WS |
+| K2 | 15 | MISO | data |
+
+For each program and rate there are 20 captures of random data, seeds 13001 and 13002: for SPI 510 bytes on each of the two lines, in four transfers, and for I2S 896 words of 16 bits without a gap. Each is compared word by word, with the length of each transfer, and by its CRC-32.
+
+| Rate | Half of the clock | |
+|---|---|---|
+| 1, 5, 10 MHz | 500, 100, 50 ns | **has to pass** |
+| 14.3 MHz | 35 ns | **has to pass.** At 15 MHz the halves could not be equal |
+| 20 MHz | 25 ns | **has to pass** |
+| 25 MHz | 20 ns | only measured. The chip has to see each half, and needs 17.5 ns of it: 2.5 are left for the pads, the wires and the jitter |
+
+**Pass:** not one word wrong in the 20 captures of both programs at each rate up to 20 MHz, both negative controls noticed in both programs, and the four GPIOs as before. At 25 MHz the log has the number of wrong words, and that is the result.
+
+**Negative controls:** one bit changed on its way has to give a wrong word and another CRC. With the clock wire released nothing arrives.
+
+**A rate that fails** is sent once more with data that change only once in 8 or 32 bits. If that fails too, the clock is not seen, and if it does not, the data come too late. This tells more about the error and does not change the result.
+
+**Who drives the wires.** T13 loads its program, connects the four wires to pins of the chip that are only inputs, and reads that back from the card. Only then the PIO takes them. In the end, also after an error, the PIO is stopped and its state machine is freed, the GPIOs get
+back their function, direction and pull, and they are read again and logged. If another process has `/dev/pio0` open, or a state machine is taken, T13 does not run, and that is a fail.
+
+For another program or another chip: one more class in [`pi/t13_outside_clock.py`](pi/t13_outside_clock.py), in `PROGRAMS`.
+
+#### Trials
+
+A trial is not a run and does not count for one. Each is here, also if it fails.
+
+| Trial | When | What | What it showed | Changed after it |
+|---|---|---|---|---|
+| 1 | 2 January 2027, 09:29:11 to 09:29:21 UTC | `pi/pio.py` alone: a state machine, no pin taken, no file written, no root. Nobody was there | 262,144 bits need 262,079 µs at 1 MHz and 10,616 at 25 MHz, where 262,144 and 10,486 are computed. So the clock of the PIO is 200 MHz, and the kernel fills the FIFO without a gap that can be seen in these times | nothing |
+| 2 | 2 January 2027, 10:01:31 to 10:01:37 UTC | The same again, as the way in which `pi/pio.py` opens the PIO had changed | The same times, within 5 µs | nothing |
+
+#### Checked without the board
+
+At 30 and at 60 MHz, if nothing else is said:
+
+- **The recorder and the prediction** ([`sim/onewire`](sim/onewire/protocol.py), the C++ model). 144 good orders at each clock, all carried out, with every edge of the wire in the recording. Each of the 80 bits made too long, one after the other: the recording names the bit. Orders near each
+  limit, on both sides: the low of a 1, the low of a 0 and the one of the reset, in Convert T and in the read. In all of them the counters are what the edges predict. With the recorder and without it the thermometer pulls the wire at the same clocks.
+  A chip that misses a good order, and a full memory, excuse nothing. One good order on the RTL at 60 MHz.
+- **T13** ([`sim/pio`](sim/pio/protocol.py)), with the words and the configuration that the PIO gets, run clock by clock at 200 MHz. At 60 MHz both programs receive every word at all six rates, with the chip 100 ppm slow, and with it 100 ppm fast and each rising edge 1 ns late. Once each on the RTL.
+  At 25 MHz they still do with the rising edges up to 3 ns early or late, and lose words at 4 ns late, and with halves of 15 ns. A chip that still drives a wire is noticed before the PIO takes it. At 30 MHz the chip has to hear up to 10 MHz, and does.
+- **`pi/dry.py`**: the 15 tests on the fake Pi, and 54 planted faults, each noticed. For T8a, among others: an order that the chip misses, one that Linux spoils (that one passes, and is in the log as lost), a full memory, no recording, one reset more, no answer. For T13: the PIO open or taken by
+  another process, a wire that the chip drives, a wrong bit, a clock that is not needed, an error of the kernel in the middle, and a GPIO that does not come back. After an error and after a Ctrl-C the Pi is as before.
+- **Found by these checks and corrected before any run:** the recorder counted the first reset as a bit, or not, as `TIME` happened to be, and then kept one low less. And an interrupt between the opening of the PIO and the note that it has to be closed left it open.
+
+**Not checked before the run:** the PIO with its pins, and so the shape of its edges on these wires; the recorder on a real order of Linux; how many orders Linux spoils when nothing else keeps a core busy.
 
 ### Checked without the board
 
@@ -694,7 +793,7 @@ All of it with the scripts and the RTL of this commit, at 30 and at 60 MHz:
 - An error and a Ctrl-C after every fifth change of the Pi: it is left as before.
 - **New for run 7.** T8a tells the two causes apart: with one good order that the chip does not carry out it fails, and says that the chip missed it; with one order that Linux spoils it passes, and says that
   it was lost. It fails too if the recording was blind in that order, if there is none, if it shows every order spoiled, or if the chip counts an order and keeps the old temperature.
-  [`sim/onewire/recorder.py`](sim/onewire/recorder.py): of 2,000 drawn orders, with breaks of the recorder of up to 1 ms, no good one is taken for a spoiled one and no spoiled one for a good one. Without
+  `sim/onewire/recorder.py` (gone since run 8): of 2,000 drawn orders, with breaks of the recorder of up to 1 ms, no good one is taken for a spoiled one and no spoiled one for a good one. Without
   the blind moments some are. [`pi/linux_check.py`](pi/linux_check.py), in a container: the recorder in its own process, against a loop that plays 16 orders. It
   found that a 0 of 59.9 µs counted as spoiled, hence the 55 above.
 - **`run.py` knows the window of the site by itself,** with the rule of `look.py`: a window of tmux in `who` is nobody if no session is attached. With one attached, a tmux that does not answer, or a person at a

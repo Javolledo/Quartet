@@ -1,6 +1,6 @@
 # The tests of PLAN.md, on the Pi
 
-`run.py` runs T0 to T8b of [`../PLAN.md`](../PLAN.md), with their negative controls, and writes `run.jsonl` and
+`run.py` runs T0 to T8b and T13 of [`../PLAN.md`](../PLAN.md), with their negative controls, and writes `run.jsonl` and
 `run.txt`. It needs Python 3.11 and the standard library. What it gave on the boards is in
 [`../results/`](../results).
 
@@ -17,6 +17,8 @@ somebody else seems to be on the board. T0, T1 and T2 run first; later ones can 
 Afterwards: `PYTHONPATH=sw python3 fpga/acorn/acorn.py release`, and if it ends with 0, Reset on the board page. **Not before:** a Reset or a load
 while the chip has the flash of the card would cut an order off in the middle.
 
+`python3 fpga/acorn/pi/pio.py` alone is a trial of the PIO of the Pi without a pin: how fast the kernel feeds it. T13 needs a Pi 5 with `/dev/pio0`.
+
 The pack brings `words.json`, the eFPGA words: the Pi has no Yosys and no python-sat.
 
 The tests take the clock from the card. Which bitstreams they know, with the SHA-256 and the clock of each, is in
@@ -28,7 +30,7 @@ what another tool has read from it. The commands are in [`../PLAN.md`](../PLAN.m
 ## Time
 
 Guesses, from the waits in the scripts and an assumed JTAG speed. T0 2 min, T1 1, T2 10 s, T3 30 s, T4 2.5 min,
-T5 20 s, T6 1.5 min, T7 2.5 min, T8a 1 min, T8b 1 min: about 13 minutes. Each test has its own limit (`LIMIT`).
+T5 20 s, T6 1.5 min, T7 2.5 min, T8a 1 min, T8b 1 min, T13 1 min: about 14 minutes. Each test has its own limit (`LIMIT`).
 
 One difference with the plan: `openFPGALoader --device` names the GPIO chip, instead of a link to `gpiochip0`.
 
@@ -47,8 +49,8 @@ One difference with the plan: `openFPGALoader --device` names the GPIO chip, ins
 | `python3 fpga/acorn/pi/linux_check.py` (Linux) | the parts of `rpi.py` that need no hardware |
 | `OPENOCD=1 .venv/bin/python -B fpga/acorn/sim/run.py test_cli` | `acorn.py id` and `selftest host`, `acorn.link()` and 1,024 words, with a real OpenOCD on the simulation of `top.sv` |
 | `.venv/bin/python -B verif/bench/run.py fpga/acorn/sim/at30` | the programs of T7 built for 30 MHz work with models of the drivers; with `BUILT_HZ=60000000` they fail. With `HZ=60000000` the chip is the one of 60 MHz, and `BUILT_HZ=30000000` fails |
-| `HZ=60000000 .venv/bin/python -B verif/bench/run.py fpga/acorn/sim/onewire` | the thermometer carries out every good Convert T of Linux, and what each length of an interrupt does to one. 5 minutes; `COCOTB_TEST_FILTER=turn=0` and so on for a part |
-| `.venv/bin/python -B fpga/acorn/sim/onewire/recorder.py` | the recording of the 1-Wire bus in T8a never takes a good order for a spoiled one, nor the other way round |
+| `HZ=60000000 .venv/bin/python -B verif/bench/run.py fpga/acorn/sim/onewire` | the thermometer carries out every good Convert T of Linux, what each length of an interrupt does to one, and that the recorder of T8a tells them apart and changes nothing. Some minutes; `COCOTB_TEST_FILTER=turn=0` and so on for a part |
+| `HZ=60000000 .venv/bin/python -B verif/bench/run.py fpga/acorn/sim/pio -j 4` | T13: the chip listens to the clock of the PIO, clock by clock, at each of its rates, and a clock that is too fast is noticed |
 
 The fake runs no program of the chip. Its times, its TCK (600 kHz) and its pull resistors are assumptions.
 

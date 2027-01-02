@@ -134,6 +134,16 @@ def spoiled_order(bad):
         check(bad, "%-14s %s T8a, which says: %s" % (name, "passes" if passes else "fails", want), problems + ["it says %s" % said] * (want not in "".join(said)))
 
 
+def slow_pads(bad):
+    """Wrong words at 25 MHz are a measurement: T13 passes and says so. And the guard of the wires is needed: without it both ends drive one."""
+    result = Result(list(run.FIRST) + ["T13"], faults=[fake.SLOW_PADS])
+    said = [e for e in result.log.entries if e["test"] == "T13" and "only measured" in e["text"] and "NO" in e["text"]]
+    check(bad, "%-14s passes T13, which says that 25 MHz fails" % fake.SLOW_PADS, result.wrong() + [] if result.ok and len(said) == 2 else ["%s, %s" % (result.ends, said)] + result.failures[:3])
+    with mock.patch.object(run.TESTS["T13"], "only_inputs", lambda rig: None):
+        result = Result(list(run.FIRST) + ["T13"], faults=["wire-held"])
+    check(bad, "               and without its look at the card the fake notices two drivers", ["not noticed"] * (not any("two drivers" in one for one in result.wrong())))
+
+
 def site_window(bad):
     """Who counts as somebody in `who`: not the window of the tmux that the site opens, unless a session is attached."""
     window, person = "pi pts/1 1970-01-07 04:35 (tmux(6172).%0)\n", "pi pts/2 2027-01-02 01:00 (192.0.2.4)\n"
@@ -320,6 +330,8 @@ def main():
         if not args.tests or "T8a" in args.tests:
             spoiled_order(bad)
             site_window(bad)
+        if not args.tests or "T13" in args.tests:
+            slow_pads(bad)
         if not args.tests or set(args.tests) & set(run.FLASH):
             without_t9(bad)
             other_cards(bad)
