@@ -435,17 +435,21 @@ class Nmea:
         self.line.flush()
 
     def read(self):
-        """The sentences with a good checksum, from their $ or ! to the checksum. The others are counted in .bad."""
+        """The good sentences, from their $ or ! to the checksum. Those with a wrong checksum, character or length of
+        the address, or without CR LF, are counted in .bad (IEC 61162-1, 7.4)."""
         found = []
         for message in self.line.receive():
             text = message.data
             text = text[max(text.rfind(b"$"), text.rfind(b"!"), 0):]
             body, star, check = text[1:-2].rpartition(b"*")
+            address = body.split(b",")[0]
+            right = len(address) >= 4 if address[:1] == b"P" else len(address) == 5      # P: of a manufacturer
             if (text[:1] not in (b"$", b"!") or not star or message.framing or message.lost
+                    or not right or not text.endswith(b"\r\n") or not all(0x20 <= byte <= 0x7E for byte in body)
                     or check.upper() != b"%02X" % nmea_checksum(body)):
                 self.bad += 1
                 continue
-            found.append(text[:-2].decode("ascii", "replace"))
+            found.append(text[:-2].decode("ascii"))
         return found
 
 

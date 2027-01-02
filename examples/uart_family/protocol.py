@@ -615,14 +615,33 @@ async def nmea_listener_pynmea2(dut, baud):
     await nmea_listener_run(dut, baud, judged=True)
 
 
+@cocotb.test(skip=RTL)
+async def nmea_listener_strict(dut):
+    """What IEC 61162-1, 7.4, wants a listener to find, each with the right checksum: a character that is not allowed, a
+    wrong length of the address, and no CR LF. Before them, good ones: of a manufacturer, and one of 82 characters."""
+    async with chip_for(dut) as chip:
+        bench = await nmea_bench(chip, 38_400, ppm=0)
+        fine = [sentence("PGRMZ,93,f,3"), sentence("GPTXT," + "~" * 70), sentence("HCHDG,1^F8,,,,")]
+        longest = sentence("PGRM," + "A" * 71)
+        wrong = [longest[:-2] + b"xx", sentence("GPHDG,12\0.0,,,,"), sentence("GPHDG,12\x7F,,,,"),
+                 sentence("GHDG,120.0,,,,"), sentence("GPSHDG,120.0,,,,"), sentence("PGR,1")]
+        assert len(longest) == len(fine[1]) == 82
+        for line in fine + wrong + fine[:1]:
+            await bench.peer.send_bytes(line)
+        await delay(1_000_000)
+        got = await bench.run(lambda nmea: (nmea.read(), nmea.bad))
+        assert got == ([line[:-2].decode() for line in fine + fine[:1]], len(wrong)), got
+        chip.report.clean()
+
+
 @cocotb.test()
 async def slow_fabric(dut):
     """uart_slow.v both ways, one after the other, in a short run that also suits the RTL: 7,200 baud."""
     async with chip_for(dut) as chip:
         bench = await nmea_bench(chip, 7_200, ppm=20_000)
-        want = sentence("PX,1")
+        want = sentence("PXYZ,1")
         heard = bench.hear(len(want))
-        await bench.run(lambda nmea: nmea.send("PX,1"))
+        await bench.run(lambda nmea: nmea.send("PXYZ,1"))
         good(await heard, want)
         await delay(2_000_000)
         await bench.peer.send_bytes(want)
