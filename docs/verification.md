@@ -148,7 +148,7 @@ orders were cut in two by a long low, and the others were not, but the recording
 The run has failed all the same, because one condition was not met: for the way back, the pause bit that the chip read from the PHY is not the one that Linux gives for its own adapter. [The result](../fpga/arty/RESULT.md) has the log, and what we know of the cause.
 
 **Never late.** The thread of a program always runs at the same speed, so the time of each path can be counted. [`quartet.timing`](../verif/timing) follows all of them and says how many clocks are left at each deadline, or gives an
-input with which the program is late. Nearly all the deadlines depend on values that the host writes, such as the length of a bit, so the tool needs their range in [a note](../verif/timing/examples.txt). The examples have 197 deadlines. 167 are proved and the other 30 may be late on purpose: each note
+input with which the program is late. Nearly all the deadlines depend on values that the host writes, such as the length of a bit, so the tool needs their range in [a note](../verif/timing/examples.txt). The examples have 198 deadlines. 168 are proved and the other 30 may be late on purpose: each note
 says why. Without the notes 24 are proved. [A second check](../verif/timing/ranges.py) builds each driver with extreme and random settings and compares what it writes with
 the notes. It found settings that the drivers accepted and that made the program late, and notes that were not true. Is the tool right? 1,450 random programs ran on the
 C++ model: none that was proved was ever late, and with one clock less than the tool asks for, the tool refuses all of them. 31 broken copies of the tool are all caught.

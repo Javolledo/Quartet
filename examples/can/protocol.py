@@ -1123,6 +1123,34 @@ async def good_frame_when_passive(dut, rate, turn):
 
 
 @cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(TURNS)
+async def taken_back_in_the_pause(dut, rate, turn):
+    """A frame waits behind one of another node. The host takes it back after the intermission, in the 8 bits that an error passive node leaves
+    to the others. So it does not go out, and the next one that the host gives is not mixed with it."""
+    async with Rig(dut, rate=rate, turn=turn, **TWO) as rig:
+        transmit, ready = rig.chip.wire(rig.pins[1]), 0
+        for place in range(1, 9):
+            await counters(rig, transmit=140)
+            wire = device.encode(SAMPLES[0])[0]
+            player = rig.chip.spawn(play(rig, wire))
+            await rig.give(Frame(0x555))
+            await player
+            end = get_sim_time("ns")
+            await delay((3 + place) * rig.bit)
+            await rig.host("cancel")
+            if get_sim_time("ns") < end + 10 * rig.bit:             # the host needs some time for it
+                ready += 1
+                for _ in range(40 * 4):
+                    await delay(rig.bit / 4)
+                    assert transmit.read(), (place, get_sim_time("ns") - end)
+            else:
+                await rig.idle(60)
+            await rig.expect(SAMPLES[0])
+        assert ready
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
 @cocotb.parametrize(rate=(1_000_000, 500_000, 125_000))
 async def broken_receiver(dut, rate):
     """The chip sees nothing of what it sends, so it does not see its flag either. The flag ends after some bits more, and the next error

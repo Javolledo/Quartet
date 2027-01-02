@@ -152,7 +152,7 @@ def pack(bits):
     return [*words, 0, 0]
 
 
-def example_with_work(source, between=2, steps=3, bit=60):
+def example_with_work(source, between=4, steps=5, bit=60):
     """examples/can/can.s with work in it, for the measure of its free time. In a word the next one cannot be complete before some bits,
     but there can be an error in each of them, and its flag has to follow within the bit. So until then the thread only looks for
     errors, with `between` instructions of work from one look to the next."""
@@ -171,21 +171,18 @@ def example_with_work(source, between=2, steps=3, bit=60):
     change("call  first                 ; 16 bits of identifier", "call  first16")
     change("        jmp   last\n", "        call  resize9\n        jmp   dlc\n")
     change("        ld    r2, LU.RXS\n", "dlc:    ld    r2, LU.RXS\n")
-    change("        waite LU.RXF | LU.EV1\n        waitp", "\n".join([*early("crc", 15, 19, "crc_end"), "crc_end: waite LU.RXF | LU.EV1", "waitp"]))
+    change("        waite LU.RXF | LU.EV1\n        waitp", "        jmp   wait_crc\ncrc_end: waite LU.RXF | LU.EV1\n        waitp")
     alone = ["cmpi osr, K_SENDER", "bn {}"]                 # in the arbitration of our frame there is more to do
     ours = ["ldi osr, K_RECEIVER", "or osr, r3"]            # as at `lost`
-    change("bnz   join\n", "bnz near_join\n")
-    change("bnz   overload\n", "bnz near_overload\n")
-    change("low:    call  mix\n        jr    r1\n", "\n".join([              # here, because a jump reaches 256 words
-        "low: call mix", "jr r1", "near_overload: jmp overload", ""]))
-    change("        jmp   ending\n", "        jmp   ending\nnear_join: jmp join\nnear_error: jmp error\n")
-    change("        bnz   error\n        ld    r4, [BODY] ", "        bnz   near_error\n        ld    r4, [BODY] ")
-    change("        addi  r2, 2\n        jr    r0\n", "\n".join([
-        "addi r2, 2", "jr r0",
-        "next8:", *early("8", 8, 16, "next"),
-        "first13:", alone[0], alone[1].format("enter"), *ours, *early("13", 10, 24, "next"),
-        "first16:", alone[0], alone[1].format("first"), *ours, *early("16", 16, 19, "next"),
-        "resize9: st r0, LU.CTRL", alone[0], alone[1].format("resize"), *ours, *early("9", 9, 19, "next"), ""]))
-    change("        jal   r1, settle\n        ld    r0, [REQUEST]\n        jmp   look\n", "\n".join([    # nobody sends. A frame has 13 bits for us to come
-        "jal r1, settle", *["teste LU.EV0", "bnz others", *[line.format("r0") for line in STEP] * 8] * 3, "ld r0, [REQUEST]", "jmp look", ""]))
-    return source
+    change("        jal   r1, settle\n        ld    r0, [REQUEST]\n        jmp   look\n", "        jal   r1, settle\n        jmp   quiet_bus\n")
+    change("        ld    r4, [GROUPS]\n", "\n".join([           # one piece before the program and the others behind, because a jump reaches 256 words
+        "jmp begin_here", "first13:", alone[0], alone[1].format("enter"), *ours, *early("13", 10, 24, "next"), "begin_here: ld r4, [GROUPS]", ""]))
+    return source + "\n".join([
+        "", *[f"near_{label}: jmp {label}" for label in ("next", "first", "resize", "crc_end")],
+        "first16:", alone[0], alone[1].format("near_first"), *ours, *early("16", 16, 20, "near_next"),
+        "near_others: jmp others", "near_look: jmp look",
+        "resize9: st r0, LU.CTRL", alone[0], alone[1].format("near_resize"), *ours, *early("9", 9, 20, "near_next"),
+        "next8:", *early("8", 8, 17, "near_next"),
+        "wait_crc:", *early("crc", 15, 21, "near_crc_end"),
+        "quiet_bus:", *["teste LU.EV0", "bnz near_others", *[line.format("r0") for line in STEP] * 8] * 3,     # a frame has 13 bits for us to come
+        "ld r0, [REQUEST]", "jmp near_look", ""])

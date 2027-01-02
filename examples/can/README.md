@@ -19,7 +19,7 @@ frame = bus.receive(reads=1000)
 print(frame, bus.status())
 ```
 
-**Resources**: 1 thread, 1 line unit, 16 LUTs, 255 program words, 256 data words.
+**Resources**: 1 thread, 1 line unit, 16 LUTs, 256 program words, 256 data words.
 **Limits (60 MHz)**: 21,061 bit/s to 1 Mbit/s (60 clocks per bit, for the error flag). Other nodes at ±6250 ppm with the chip at ∓100 ppm.
 **Standard**: CAN 2.0 parts A and B. `can.s` lists the differences. No filters.
 

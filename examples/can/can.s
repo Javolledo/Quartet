@@ -160,9 +160,8 @@ gap:    st    r3, LU.TXC            ; the tags while nothing is sent
         ld    r0, LU.RXD            ; nobody has read it if the thread was stopped, or after an acknowledge. Clears RXF too
         ld    r2, [P_LIST]
         tsti  r3, PASSIVE
-        bz    ready
-        add   r1, r4                ; error passive: leave 8 bits to the others
-ready:  sync  r1                    ; after `join` that is not a time, but a short one
+        bnz   later
+        sync  r1                    ; after `join` that is not a time, but a short one
         ld    r0, [REQUEST]
         waite LU.EV0, to
         bnz   others
@@ -274,6 +273,9 @@ low:    call  mix
 
 ; Nobody has sent anything yet, and neither do we. In this loop the deadline is always due. The first look at the events is soon
 ; after that deadline, because a late edge in the second bit of the intermission moves the end of that bit behind it.
+; An error passive node leaves 8 bits more to the others. It comes in here, so the host can take its frame back until then.
+later:  add   r1, r4
+        sync  r1
 calm:   waite LU.EV0, to
         bnz   others
         jal   r1, settle

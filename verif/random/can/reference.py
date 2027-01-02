@@ -17,7 +17,7 @@ KNOWN = {"third": "a start bit in the third bit of the intermission makes us a r
 
 # Faults of the program that are open: see verif/random/faults. Each one is allowed beside what is right, and nothing else is. When one is
 # corrected, take out its line here: every place that asks for it then only takes what is right.
-OPEN = {}
+OPEN = {"CAN-6": "over 600 kbit/s, when the chip does not see its own start bit, 5 of the 6 bits of its flag come one or two bits late"}
 
 
 @dataclass(frozen=True)
@@ -411,7 +411,7 @@ class Reference:
             self.state, self.out = "flag", 0
         else:
             self.state, self.out = "passive_flag", 1
-        if self.sender and kind == "bit" and level and self.maybe("CAN-6"):
+        if self.sender and kind == "bit" and level and not self.at and self.was == "active" and self.maybe("CAN-6"):
             self.state, self.out, self.was_free = "unsure", None, 0
             self.doubt = True                               # error passive one more bit of the frame goes out
         if not self.sender:

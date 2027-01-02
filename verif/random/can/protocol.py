@@ -469,7 +469,7 @@ class Rig:
         await self.chip.__aexit__(*error)
 
     def reference(self, tec=0, rec=0):
-        rate, above = self.c["rate"], {"CAN-6": 500_000, "CAN-7": 700_000, "CAN-9": 600_000, "CAN-10": 600_000, "CAN-11": 600_000}
+        rate, above = self.c["rate"], {"CAN-6": 600_000}
         return Reference(KNOWN, tec, rec, allowed=[name for name in OPEN if rate > above.get(name, 0)], fast=rate if rate >= 800_000 else 0)
 
     @property
