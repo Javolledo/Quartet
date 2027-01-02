@@ -1,0 +1,16 @@
+swd.transfer.data x read | none x False | a write always has data
+swd.transfer.event x port x read | bad read parity x * x False | the target gives a parity only in a read
+swd.transfer.event x port x read | bad write parity x * x True | the host gives a parity of data only in a write
+swd.transfer.event x port x read | bit of the data x * x True | the bit that arrives wrong at the host is the bad read parity: the driver cannot tell which of the 33 it was
+swd.transfer.rate x turn x read | 2 x 0 x True | the thread starts the clock in its own turn, and the first edge comes DIV - MID clocks later: 1 to DIV - 1
+swd.transfer.rate x turn x read | 2 x 0 x False | the thread starts the clock in its own turn, and the first edge comes DIV - MID clocks later: 1 to DIV - 1
+swd.transfer.rate x turn x read | 2 x 2 x True | the thread starts the clock in its own turn, and the first edge comes DIV - MID clocks later: 1 to DIV - 1
+swd.transfer.rate x turn x read | 2 x 2 x False | the thread starts the clock in its own turn, and the first edge comes DIV - MID clocks later: 1 to DIV - 1
+swd.transfer.rate x turn x read | 2 x 3 x True | the thread starts the clock in its own turn, and the first edge comes DIV - MID clocks later: 1 to DIV - 1
+swd.transfer.rate x turn x read | 2 x 3 x False | the thread starts the clock in its own turn, and the first edge comes DIV - MID clocks later: 1 to DIV - 1
+swd.transfer.rate x turn x read | 3 x 0 x True | the thread starts the clock in its own turn, and the first edge comes DIV - MID clocks later: 1 to DIV - 1
+swd.transfer.rate x turn x read | 3 x 0 x False | the thread starts the clock in its own turn, and the first edge comes DIV - MID clocks later: 1 to DIV - 1
+swd.transfer.rate x turn x read | 3 x 3 x True | the thread starts the clock in its own turn, and the first edge comes DIV - MID clocks later: 1 to DIV - 1
+swd.transfer.rate x turn x read | 3 x 3 x False | the thread starts the clock in its own turn, and the first edge comes DIV - MID clocks later: 1 to DIV - 1
+swd.transfer.rate x turn x read | 4 x 0 x True | the thread starts the clock in its own turn, and the first edge comes DIV - MID clocks later: 1 to DIV - 1
+swd.transfer.rate x turn x read | 4 x 0 x False | the thread starts the clock in its own turn, and the first edge comes DIV - MID clocks later: 1 to DIV - 1

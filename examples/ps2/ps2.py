@@ -8,7 +8,7 @@ from quartet.asm import assemble_file
 HERE = Path(__file__).parent
 
 # Words of the page of the thread, as in host.s and keyboard.s
-SEND, SENT, COMMAND, RESULT, RX_HEAD, RX_TAIL, PHASE, FILTER, INHIBIT, SETUP, ANSWER = range(11)
+SEND, SENT, COMMAND, RESULT, RX_HEAD, RX_TAIL, PHASE, FILTER, INHIBIT, SETUP, ANSWER, SENT_RX = range(12)
 TX_HEAD, TX_TAIL, KB_RX_HEAD, KB_RX_TAIL, REPLY, EXPECT = range(6)
 KB_SETUP, LOW, LOOK, HIGH, GAP, KB_ANSWER, SAMPLE, REST, CHECKED = range(11, 20)
 ACK_LIST, RESEND_LIST, ECHO_LIST, ID_LIST, LAST_LIST, TABLE = 20, 22, 24, 26, 30, 32
@@ -77,7 +77,7 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui
     if any(not 0 < clocks <= 32767 for clocks in data.values()):
         raise ValueError("these times do not fit at %d Hz" % hz)
     if role == "host":
-        data.update({word: 0 for word in (SEND, SENT, COMMAND, RESULT, RX_HEAD, RX_TAIL)})
+        data.update({word: 0 for word in (SEND, SENT, COMMAND, RESULT, RX_HEAD, RX_TAIL, SENT_RX)})
         data[ANSWER] = round(ANSWER_MS * 1000 / us[PHASE])
     else:
         data.update({word: 0 for word in (TX_HEAD, TX_TAIL, KB_RX_HEAD, KB_RX_TAIL, REPLY, EXPECT)})
@@ -125,6 +125,7 @@ class _Page:
             if written > SIZE:
                 words[:written - SIZE] = [None]
             self._put(tail_word, tail)                      # only now may a thread that waits for room go on
+        self._tail = tail
         return words
 
 
@@ -137,13 +138,16 @@ class Ps2Host(_Page):
         self.pending = []
 
     def _fetch(self):
-        for word in self._take(RX_HEAD, RX_TAIL, HOST_RING):
+        words = self._take(RX_HEAD, RX_TAIL, HOST_RING)
+        start = (self._tail - len(words)) & 0xFFFF
+        for i, word in enumerate(words):
+            pos = (start + i) & 0xFFFF
             if word & 1:                                        # the clock stopped half way
-                self.pending.append(Code(None, False))
+                self.pending.append((pos, Code(None, False)))
                 continue
             data = word >> 6 & 0xFF
             good = not word >> 5 & 1 and word >> 14 & 1 == odd_parity(data) and bool(word >> 15)
-            self.pending.append(Code(data, good))
+            self.pending.append((pos, Code(data, good)))
 
     def receive(self, count=None):
         """List of Code(data, ok): what has arrived, or `count` of them. data is None for a frame that stopped."""
@@ -155,7 +159,7 @@ class Ps2Host(_Page):
                 self._fetch()
                 return len(self.pending) >= count
             self._wait(ready, "the keyboard sends nothing")
-        result, self.pending = self.pending[:count], self.pending[count:]
+        result, self.pending = [code for _, code in self.pending[:count]], self.pending[count:]
         return result
 
     def send(self, byte):
@@ -168,28 +172,44 @@ class Ps2Host(_Page):
         if result != ACKED:
             raise Ps2Error("the keyboard gives no clock" if result == NO_CLOCK else "no acknowledge")
 
-    def _acknowledged(self, byte):
+    @staticmethod
+    def _at_or_after(pos, mark):
+        return (pos - mark) & 0xFFFF < 0x8000
+
+    def _acknowledged(self, byte, started=None):
         """Sends a byte and takes the reply of the keyboard: False if that is RESEND, or a bad frame. Codes of keys
         that arrive meanwhile are kept for receive()."""
-        self._fetch()
-        seen = len(self.pending)
         self.send(byte)
+        after = self._get(SENT_RX)
         found = []
 
         def answered():
             self._fetch()
-            found[:] = [i for i in range(seen, len(self.pending))
-                        if self.pending[i].data in (ACK, RESEND) or not self.pending[i].ok]
+            if started is not None:
+                # A broken reply from an earlier try may arrive whole before the next byte goes out
+                self.pending[:] = [(pos, code) for pos, code in self.pending
+                                   if not (self._at_or_after(pos, started) and not self._at_or_after(pos, after)
+                                           and (code.data in (ACK, RESEND) or code == Code(None, False)))]
+            found[:] = [i for i, (pos, code) in enumerate(self.pending)
+                        if self._at_or_after(pos, after) and (code.data in (ACK, RESEND) or not code.ok)]
             return found
         self._wait(answered, "no reply to 0x%02X" % byte)
-        return self.pending.pop(found[0]) == Code(ACK, True)
+        return self.pending.pop(found[0])[1] == Code(ACK, True), after
 
     def command(self, byte, value=None, tries=3):
         """Sends a command, and its value byte if it has one, each to be acknowledged. If the keyboard asks for one
         again, or its answer is bad, both are sent again."""
         parts = (byte,) if value is None else (byte, value)
+        started = None
         for _ in range(tries):
-            if all(self._acknowledged(part) for part in parts):
+            ok = True
+            for part in parts:
+                ok, after = self._acknowledged(part, started)
+                if started is None:
+                    started = after
+                if not ok:
+                    break
+            if ok:
                 return
         raise Ps2Error("0x%02X is not accepted" % byte)
 

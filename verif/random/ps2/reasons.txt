@@ -1,0 +1,19 @@
+ps2.kbd.inhibit.at x half | idle x low | between two frames the clock is high
+ps2.kbd.inhibit.at x half | 11 x high | after the eleventh clock the frame has ended: that is idle
+ps2.host.collision.at x result | 1 x first ours | the program sends only between two frames: one that arrives is received first. IBM allows it at every clock
+ps2.host.collision.at x result | 2 x first ours | the program sends only between two frames: one that arrives is received first. IBM allows it at every clock
+ps2.host.collision.at x result | 3 x first ours | the program sends only between two frames: one that arrives is received first. IBM allows it at every clock
+ps2.host.collision.at x result | 4 x first ours | the program sends only between two frames: one that arrives is received first. IBM allows it at every clock
+ps2.host.collision.at x result | 5 x first ours | the program sends only between two frames: one that arrives is received first. IBM allows it at every clock
+ps2.host.collision.at x result | 6 x first ours | the program sends only between two frames: one that arrives is received first. IBM allows it at every clock
+ps2.host.collision.at x result | 7 x first ours | the program sends only between two frames: one that arrives is received first. IBM allows it at every clock
+ps2.host.collision.at x result | 8 x first ours | the program sends only between two frames: one that arrives is received first. IBM allows it at every clock
+ps2.host.collision.at x result | 9 x first ours | the program sends only between two frames: one that arrives is received first. IBM allows it at every clock
+ps2.host.collision.at x result | 10 x first ours | the program sends only between two frames: one that arrives is received first. IBM allows it at every clock
+ps2.host.collision.at x result | 11 x first ours | the program sends only between two frames: one that arrives is received first. IBM allows it at every clock
+ps2.host.collision.at x result | idle x first the keyboard's | no frame arrives
+ps2.host.stall.at x level x long x direction | 1 x high x patience x in | that is a late start: ps2.host.send
+ps2.host.stall.at x level x long x direction | 1 x high x broken x in | that is a late start: ps2.host.send
+ps2.host.send.result x late | good x never | without clocks there is no good end
+ps2.host.send.result x late | no acknowledge x never | the acknowledge needs the eleven clocks
+ps2.host.command.byte | 238 | the answer to EE is EE, and command() waits for FA. The byte goes with send()

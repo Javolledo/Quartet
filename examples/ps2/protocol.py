@@ -198,7 +198,7 @@ async def fastest(dut):
 def sizes(role):
     """(program words, data words) of a role."""
     words = len(lib.add(Board(), role=role).words)
-    return words, 11 + lib.SIZE if role == "host" else lib.KEYBOARD_WORDS + 2 * lib.SIZE
+    return words, 12 + lib.SIZE if role == "host" else lib.KEYBOARD_WORDS + 2 * lib.SIZE
 
 
 def readme_text():
@@ -632,3 +632,89 @@ async def led_retry(dut, fault):
         await bench.load()
         await bench.host("set_leds", caps=True)
         assert [f.data for f in keyboard.received] == [0xED, 0x04, 0xED, 0x04]
+
+
+@cocotb.test(skip=model_only)
+async def host_early_answer(dut):
+    """A broken first reply that comes again before the retry is not taken as the answer to the retry."""
+    async with Chip(dut, {DATA: 0, CLK: 1}, host_hz=500_000) as chip:
+        bench = Bench(chip, check=False)
+        keyboard = bench.keyboard()
+        await bench.load()
+        other = chip.wire(CLK, 2)
+
+        async def break_first_reply():
+            while not keyboard.received:
+                await delay(20_000)
+            await chip.wire(CLK).falling()
+            await delay(300_000)
+            other.drive(0)
+            await delay(600_000)
+            other.release()
+        chip.spawn(break_first_reply())
+        await bench.host("set_leds", caps=True)
+        await delay(5_000_000)
+        assert [f.data for f in keyboard.received] == [0xED, 0xED, 0x04]
+        assert await bench.host("receive") == []
+
+
+@cocotb.test(skip=model_only)
+async def keyboard_late_give_up(dut):
+    """The host holds CLK low 15 us after the tenth clock: the keyboard discards the byte."""
+    async with Chip(dut, {DATA: 0, CLK: 1}) as chip:
+        bench = Bench(chip, role="keyboard", check=False)
+        await bench.load()
+        data, clk = chip.wire(DATA, 0), chip.wire(CLK, 0)
+        clk.open_drain(0)
+        await delay(100_000)
+        data.open_drain(0)
+        await delay(5_000)
+        clk.release()
+        for bit in [*(0xF4 >> i & 1 for i in range(8)), device.odd_parity(0xF4), 1]:
+            await clk.falling()
+            await delay(5_000)
+            data.open_drain(bit)
+            await clk.rising()
+        await delay(15_000)
+        clk.open_drain(0)
+        data.release()
+        await delay(150_000)
+        clk.release()
+        await delay(1_000)
+        assert not await clk.wait_level(0, 5_000_000)
+        assert await bench.host("commands") == []
+
+
+@cocotb.test(skip=model_only)
+@cocotb.parametrize(role=["host", "keyboard"])
+async def run_again(dut, role):
+    """Stopping and starting a thread keeps its ring counters and does not resend old traffic."""
+    async with Chip(dut, {DATA: 0, CLK: 1}) as chip:
+        bench = Bench(chip, role=role)
+        other = bench.keyboard() if role == "host" else bench.host_model()
+        await bench.load()
+        if role == "host":
+            await bench.host("send", 0xF4)
+            other.queue += [0x1C]
+            assert await bench.host("receive", 2) == good([0xFA, 0x1C])
+            await chip.stop(0)
+            await chip.start(0)
+            await delay(2_000_000)
+            other.queue += [0x21]
+            assert [f.data for f in other.received] == [0xF4]
+            assert await bench.host("receive", 1) == good([0x21])
+        else:
+            first = chip.spawn(other.receive())
+            await bench.host("type", [0x1C])
+            assert (await first).data == 0x1C
+            assert await answers(other, 0xF4) == [0xFA]
+            assert await bench.host("commands") == good([0xF4])
+            await chip.stop(0)
+            await chip.start(0)
+            assert not await chip.wire(CLK).wait_level(0, 3_000_000)
+            nxt = chip.spawn(other.receive())
+            await bench.host("type", [0x21])
+            assert (await nxt).data == 0x21
+            assert await answers(other, 0xEE) == [0xEE]
+            assert await bench.host("commands") == good([0xEE])
+        chip.report.clean()
