@@ -46,6 +46,7 @@ class Keyboard:
                         await self.give(self.queue[0])
                         await self.time.wait(5_000)             # a stop bit at 0 ends, and it is not a request of the host
             self.let_go()
+            self.hangs = False
             await self.time.wait(3_000)                         # the slow pull-up
 
     async def held(self, ns):
@@ -59,6 +60,7 @@ class Keyboard:
     async def pulse(self, stall):
         """One clock. "host": it holds the clock low. "stall": we were so long low that we begin again."""
         self.edge += 1
+        self.hangs = bool(stall and stall > 200_000)
         self.clk.open_drain(0)
         await self.time.wait(self.low + (stall or 0))
         self.clk.release()
@@ -143,4 +145,4 @@ class Keyboard:
         self.queue[:0] = plan.replies
         await self.clk.wait_level(0, self.reply_ns * self.time.scale)
 
-    reply_ns = 200_000
+    reply_ns, hangs = 200_000, False

@@ -18,7 +18,7 @@ from quartet.board import Board
 from reference import FAULT, OK, READOK, STICKYERR, WAIT, Port, host_clocks, parity
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
-from planted import cut, driver, raises, sessions     # noqa: E402
+from planted import clear_memory, cut, driver, raises, sessions     # noqa: E402
 
 PLANTS = {
     "no_data_after_fault": ("swd.s", "        tsti  r0, FLAG_OVERRUN\n        bz    idle8\n", "        jmp   idle8\n"),
@@ -564,6 +564,7 @@ class Talk:
             except swd.SwdError:
                 return None
 
+        may_wait = self.target.waits > 0
         job = self.chip.spawn(self.chip.host(attempt))
         await delay(s.rng.uniform(1_000, 60_000 + 60 * self.div * 1000 / 60))
         await self.chip.stop(self.thread, self.cluster)
@@ -576,7 +577,7 @@ class Talk:
             again = await self.chip.host(lambda link: raises(swd.SwdError, self.linked(link).read_dp, 0))
             assert again, "a transfer before connect() after one that was cut"
         else:
-            assert got.ack in (OK, FAULT) and got.parity_ok, got
+            assert got.ack in (OK, FAULT, *[WAIT] * may_wait) and got.parity_ok, got
         self.only()
         self.adopt()
         await self.connect("thread stopped", "connect" if got is None else None)
@@ -610,6 +611,7 @@ class Talk:
             if dirty:                                                   # somebody has used it before
                 self.target.ctrl, self.target.select = s.choice((0xF0000001, 0xF0000000)), s.choice((0, 1, 0xF1))
                 self.target.turn, self.target.sticky = s.rng.randint(1, 4), s.choice((0, 2, 32, 128, 0xA2))
+            await clear_memory(chip, self.clusters)
             await chip.load(board, {(self.cluster, self.thread): program})
             chip.spawn(self.target.run())
             chip.spawn(self.record())

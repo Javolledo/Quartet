@@ -72,3 +72,11 @@ def cut(link, after, function, *args, **kw):
         return raises(KeyboardInterrupt, function, *args, **kw)
     finally:
         link.transfer = real
+
+
+async def clear_memory(chip, clusters):
+    """Only for the RTL: its memory has no value before somebody writes it, and the host of the sessions reads at any address."""
+    if os.getenv("CHIP") == "rtl":
+        for cluster in range(clusters):
+            for address in range(0, 0x400, 64):
+                await chip.write(cluster, address, [0] * 64)

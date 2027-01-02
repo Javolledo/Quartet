@@ -53,7 +53,7 @@ class HostRole:
         # The slow pull-up makes the low part longer and the high one shorter. 0.1 us of margin for the jitter of the keyboard
         low, high = limits(s, 30_100, 49_900 - self.rise), limits(s, 30_100 + self.rise, 49_900)
         setup = limits(s, 5_100 + self.rise, min(24_900, high - 7_000))
-        sample = s.rng.randint(5_000, 25_000)
+        sample = s.rng.randint(5_100, 25_000)
         self.keyboard = Keyboard(chip.wire(data, 0), chip.wire(clk, 0), Timebase(ppm=s.choice((-500, 0, 500)), jitter_ns=20, seed=s.seed), low, high,
                                  setup, s.choice((51_000, 55_000, 200_000)), sample, s.choice((10_000, 100_000, 1_000_000)))
         self.keyboard.reply_ns = s.choice((1_000, 200_000, 3_000_000, 19_000_000 if s.chance(0.2) else 50_000))
@@ -120,7 +120,9 @@ class HostRole:
 
     def stall(self, first=1):
         s = self.s
-        at, level = s.rng.randint(first, 11), s.choice(("low", "high"))
+        at, level = s.rng.randint(1, 11), s.choice(("low", "high"))
+        if at < first:
+            level = "low"                                       # before the first clock of our byte it is a late start, see SEND
         long = s.choice((s.rng.randint(10_000, 120_000), s.rng.randint(260_000, 2_000_000)))
         return at, level, long
 
@@ -152,6 +154,8 @@ class HostRole:
     async def do_send(self):
         """One byte, while the keyboard may be sending."""
         s, keyboard = self.s, self.keyboard
+        while keyboard.hangs:                                   # it holds the clock since the last byte, and then send() has to fail
+            await delay(20_000)
         byte = s.rng.randrange(256)
         for _ in range(s.choice((0, 1, 2))):
             keyboard.queue.append(self.key())
@@ -160,13 +164,12 @@ class HostRole:
             await delay(s.rng.uniform(0, 1_500_000))
         kind = s.choice(("good", "good", "good", "no acknowledge", "late", "never", "stall"))
         replies = [Frame(s.choice((0xFA, 0xEE, 0xAA)), kind="raw reply")]
-        late = keyboard.answer
+        late = s.choice((14_900_000, s.rng.randint(1_000_000, 14_900_000))) if kind == "late" or s.chance(0.2) else keyboard.answer
         if kind == "late":
-            late = s.choice((14_900_000, s.rng.randint(1_000_000, 14_900_000)))
             keyboard.takes.append(Take(replies, late=late))
         elif kind == "stall":
             stall = self.stall(2)
-            keyboard.takes.append(Take(replies, stall=stall))
+            keyboard.takes.append(Take(replies, stall=stall, late=late))
             self.may_stall()
             s.cover(STALL, at=stall[0], level=stall[1], long=stall[2], direction="in")
             kind = f"stall {stall}"
@@ -175,9 +178,10 @@ class HostRole:
             self.may_stall()
             late = 2e7
         else:
-            keyboard.takes.append(Take(replies, acknowledge=kind == "good"))
+            keyboard.takes.append(Take(replies, acknowledge=kind == "good", late=late))
             self.allowed |= {"PS2-ACK"} if kind != "good" else set()
         self.allowed.add("PS2-REPLY")                           # a key can come before the reply
+        arriving = keyboard.queue[0] if keyboard.queue else None
         count, at = len(keyboard.received), keyboard.edge if keyboard.direction == "out" else 0
         s.note(f"send {byte:02x}, {kind}, late {late}, the keyboard is at clock {at} of a frame")
         bad = await self.fails("send", byte)
@@ -188,7 +192,7 @@ class HostRole:
         assert bad == broken, f"send() {'raises' if bad else 'does not raise'}, and the keyboard: {kind}"
         if kind in ("good", "late", "no acknowledge") or not broken:
             assert keyboard.received[count:] == [(byte, True)], f"the keyboard has {keyboard.received[count:]}, and we sent {byte:02x}"
-        s.cover(COLLIDE, at=at or "idle", result="first ours" if not at or keyboard.overridden else "first the keyboard's")
+        s.cover(COLLIDE, at=at or "idle", result="first ours" if not at or any(f is arriving for f in keyboard.queue) else "first the keyboard's")
         keyboard.overridden.clear()
         s.cover(SEND, result="good" if not bad else "no acknowledge" if kind == "no acknowledge" else "no clock", late=late // 1000)
 

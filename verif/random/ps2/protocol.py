@@ -13,12 +13,14 @@ from quartet.asm import assemble
 from quartet.board import Board
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
-from planted import driver, sessions     # noqa: E402
+from planted import clear_memory, driver, sessions     # noqa: E402
 from host_role import HostRole, known    # noqa: E402
 from keyboard_outside import Frame, Keyboard, Take, odd     # noqa: E402
 from keyboard_role import KeyboardRole, known as known_keyboard     # noqa: E402
 
 PLANTS = {
+    "parity_taken": ("keyboard.s", "        cmpi r1, 1              ; odd parity\n        bnz bad\n", ""),
+    "sent_too_early": ("keyboard.s", "        cmpi r2, 2\n", "        cmpi r2, 3\n"),
     "parity_not_told": ("ps2.py", "word >> 14 & 1 == odd_parity(data) and bool(word >> 15)\n            self.pending", "bool(word >> 15)\n            self.pending"),
 }
 ps2 = driver("ps2", PLANTS)
@@ -52,6 +54,7 @@ async def session(dut, s):
         for name in pins:
             chip.pull(name, 1, rise)
         chip.spawn(s.watch(chip))
+        await clear_memory(chip, clusters)
         await chip.load(board, {(cluster, thread): program})
         if reading:
             chip.spawn(sessions.host_reads(chip, s, cluster))
@@ -124,3 +127,34 @@ async def late_give_up(dut):
         await delay(1_000)
         assert not await clk.wait_level(0, 20e6), "the keyboard answers a byte that it did not get"
     await smallest(dut, "keyboard", body)
+
+
+@cocotb.test(skip=not os.getenv("FOUND"))
+async def run_again(dut):
+    """RUN 0 and 1 of the host program, with the bus idle. Nobody has asked for anything, so nothing may go to the keyboard."""
+    async def body(chip, data, clk):
+        keyboard = Keyboard(data, clk, Timebase(), 40_000, 40_000, 20_000, 55_000, 6_000, 100_000)
+        chip.spawn(keyboard.run())
+        host = await chip.host(ps2.Ps2Host)
+
+        def call(link, name, *args):
+            host.link = link
+            return getattr(host, name)(*args)
+        await chip.host(call, "send", 0xF4)
+        await delay(3_000_000)
+        keyboard.queue += [Frame(0x1C), Frame(0x32)]
+        await delay(5_000_000)
+        before = await chip.host(call, "receive")
+        await chip.stop(0)
+        await chip.start(0)
+        await delay(5_000_000)
+        keyboard.queue.append(Frame(0x21))
+        await delay(3_000_000)
+        assert len(before) == 3, before
+        try:
+            after = [tuple(code) for code in await chip.host(call, "receive")]
+        except TypeError as error:                              # the numbers of the ring do not fit any more
+            after = repr(error)
+        text = f"the keyboard has received {keyboard.received}, and receive() gives {after}"
+        assert keyboard.received == [(0xF4, True)] and after == [(0x21, True)], text
+    await smallest(dut, "host", body)

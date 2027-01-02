@@ -18,7 +18,7 @@ from quartet.asm import assemble
 from quartet.board import Board, BoardError
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
-from planted import driver, load, sessions     # noqa: E402
+from planted import clear_memory, driver, load, sessions     # noqa: E402
 
 PLANTS = {
     "one_bit_late": (None, None, None),                 # the chain of the test has one bit more in the chip
@@ -44,7 +44,7 @@ RESET = sessions.Group("jtag_target.reset", {"how": ["five ones", "TRST", "power
 STOP = sessions.Group("jtag_target.tck_stop", {"state": list(chain.STATES), "level": ["low", "high"], "moving": [True, False]},
                       crosses=[("state", "level"), ("level", "moving")])
 RATE = sessions.Group("jtag_target.rate", {"clocks": {"limit": (34, 36), "near": (36.001, 60), "middle": (60.001, 300), "slow": (300.001, 5000)},
-                      "duty": {"30 %": (0, 0.35), "50 %": (0.351, 0.649), "70 %": (0.65, 1)}, "window": [True, False], "turn": sessions.TURN},
+                      "duty": {"30 %": (0, 35), "50 %": (36, 64), "70 %": (65, 100)}, "window": [True, False], "turn": sessions.TURN},
                       crosses=[("clocks", "duty"), ("clocks", "turn"), ("clocks", "window")])
 HOST = sessions.Group("jtag_target.host", {"call": ["write", "read", "send", "receive"], "state": list(chain.STATES)}, crosses=[("call", "state")])
 WRITTEN = sessions.Group("jtag_target.capture", {"value": ["old", "new", "the only one"], "width": WIDTHS}, crosses=[("value", "width")])
@@ -556,7 +556,7 @@ class Talk:
                f"phase {s.phase:.3f}, neighbours {neighbours}")
         s.cover(SETTINGS, ir_width=tap.ir_width, thread=self.cluster * 4 + self.thread, trst=trst, long=tap.long is not None, box=self.box,
                 neighbours=neighbours, turn=int(s.phase), part=s.phase % 1)
-        s.cover(RATE, clocks=clocks, duty=duty, window=self.window, turn=int(s.phase))
+        s.cover(RATE, clocks=clocks, duty=round(duty * 100), window=self.window, turn=int(s.phase))
 
         others = []
         for _ in range(before + after):
@@ -595,6 +595,7 @@ class Talk:
             if running:                                         # TCK runs while the chip gets its program
                 clock = chip.spawn(self.free_clock())
             self.changed = self.rise = self.fall = -1e9
+            await clear_memory(chip, self.clusters)
             await chip.load(board, {(self.cluster, t): p for t, p in programs.items()})
             await delay(s.rng.uniform(6_000, 10_000))
             if running:
