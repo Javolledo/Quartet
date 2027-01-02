@@ -25,6 +25,12 @@ def rig(dut, **changes):
     return usb.Rig(dut, s, {**settings, **changes})
 
 
+async def reset(r):
+    """Short, for the RTL: the chip takes both lines low as a reset from 2.5 us on."""
+    await r.wire.low(20_000)
+    await usb.delay(20_000)
+
+
 async def answer(r, bits, pause=2, **how):
     """Sends these bits, and gives (our answer, bits from the end of the packet to it)."""
     wire = r.wire
@@ -46,7 +52,7 @@ async def turn_around(dut, width, hz, ppm):
     has to take it: 670 ns (table 7-9)."""
     worst = {}
     async with rig(dut, hz=hz, chip_ppm=ppm, neighbours=3) as r:
-        await r.reset()
+        await reset(r)
         for bits in (usb.token_bits(usb.SETUP, 0, 0), usb.data_bits(usb.DATA0, usb.setup_bytes(0, 9, 1, 0, 0)), usb.token_bits(usb.IN, 0, 0), usb.octets([usb.ACK])):
             await answer(r, bits, 2 if len(bits) < 9 or len(bits) > 24 else 18)
         for given in (False, True):
@@ -66,7 +72,7 @@ async def report_at_the_end_of_the_page(dut, name):
     """The host asks for the report with a longer length than its 8 bytes. After them comes an empty packet (8.5.3.2), wherever the driver has
     put the report."""
     async with rig(dut, name=name) as r:
-        await r.reset()
+        await reset(r)
         where = [block & 0xFF for block in r.device.reports]
         for bits in (usb.token_bits(usb.SETUP, 0, 0), usb.data_bits(usb.DATA0, usb.setup_bytes(0, 9, 1, 0, 0)), usb.token_bits(usb.IN, 0, 0), usb.octets([usb.ACK])):
             await answer(r, bits, 2 if len(bits) < 9 or len(bits) > 24 else 18)
