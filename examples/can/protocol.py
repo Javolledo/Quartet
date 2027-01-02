@@ -1123,6 +1123,26 @@ async def good_frame_when_passive(dut, rate, turn):
 
 
 @cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 800_000, 666_667, 500_000, 250_000), ppm=(6250, -6250))
+async def long_passive_flag(dut, rate, ppm):
+    """Another node sends on while the chip, error passive, waits for its six equal bits. Its clock is fast or slow, and the edges of each of its
+    bits move with it. Then six dominant bits end the flag, and the next one is recessive: one error for the receiver, and not 8 more."""
+    good = device.encode(SAMPLES[0])[0]
+    async with Rig(dut, rate=rate, node_ppm=(ppm,)) as rig:
+        wrong = []
+        for others in range(4, 125, 4):
+            await counters(rig, transmit=140)
+            await play(rig, good + [1] * 30)
+            await rig.expect(SAMPLES[0])
+            await play(rig, good[:15] + [0] * 6 + [1, 1, 0, 0] * (others // 4) + [1] + [0] * 6 + [1] * 30)
+            count = (await rig.host("status")).receive_errors
+            if count != 1:
+                wrong.append((others, count))
+        assert not wrong, wrong
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
 @cocotb.parametrize(TURNS)
 async def taken_back_in_the_pause(dut, rate, turn):
     """A frame waits behind one of another node. The host takes it back after the intermission, in the 8 bits that an error passive node leaves
@@ -1164,12 +1184,12 @@ async def broken_receiver(dut, rate):
         edge = rig.chip.spawn(first_edge(transmit))
         await rig.give(SAMPLES[0])
         await edge
-        for held in range(400):
+        for held in range(440):
             await delay(rig.bit)
             if transmit.read():
                 break
         status = await rig.host("status")
-        assert held < 360 and status.state == "passive", (held, status)
+        assert held < 410 and status.state == "passive", (held, status)
         for _ in range(100):
             await rig.idle(20)
             if (await rig.host("status")).state == "bus-off":

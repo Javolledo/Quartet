@@ -19,7 +19,7 @@
 ;   667 kbit/s: the overload flag of an error active node is then one bit and no more. At 500 kbit/s and below it always has its 6 bits.
 ;   That of an error passive node begins up to 0.7 of a bit later than it should.
 ; - Bits of our own dominant flag that stay recessive are not errors. The flag goes on until its last bit is on the bus, and only if that
-;   takes more than 16 bits it is an error.
+;   takes more than some 20 bits it is an error.
 
 ; Shared with the host: words of the page of the thread
 .equ REQUEST, 0             ; 1: send the frame of LIST. Anything else when it was acknowledged
@@ -43,7 +43,7 @@
 .equ C_RX15, 17
 .equ C_RX16, 18
 .equ C_ZEROS, 19            ; TXC of 5 dominant bits
-.equ BIT, 20                ; clocks
+.equ BIT, 20                ; clocks. From a look at a bit to the next look, behind the sample point of the next one
 .equ BITS8, 21
 .equ FIRST, 21               ; from the place of a counter + 1 or + 8 to BITS7 - BITS8 or to BITS7: see `six`
 .equ BITS10, 23             ; from the program's last look at a dominant bit to half a bit after the 11th recessive one
@@ -299,6 +299,36 @@ check:  ld    r0, LU.STAT
         bnz   error
         ret
 
+; The flag is over when the shifter is empty, which is in the sample point of its last bit. If that bit was not on the bus, the
+; eFPGA sends one more. If our receiver is broken that never comes, so the loop has an end. After it that bit is an error in the
+; delimiter, and some of those make us passive.
+over:   own   r1, r4                ; 1: a receiver after its error flag. Else 8
+        ld    r1, [r1+FIRST]        ; for `six`
+        ldi   r4, 8                 ; for `up`
+        ld    r0, [BIT]
+; The way to this loop decides in which of its 4 instructions the flag ends. At 1 Mbit/s that counts for an error passive node, so a
+; change of its length, or of BITS1, has to be measured: see `every_clock` in protocol.py.
+going:  ld    isr, LU.STAT
+        tsti  isr, S_FLAG
+        bz    gone
+        djnz  r0, going
+gone:   ld    isr, [BITS1]
+        sync  isr                   ; around the next sample point
+        teste LU.TXE | LU.EV1       ; what the flag left behind
+        ret
+
+; An error passive node that is alone on the bus does not go to bus-off, unless somebody moves the bus during its flag. The last word
+; from `pump` has PASSIVE set only during the acknowledge slot.
+alone:  and   isr, r3
+        bz    blame
+        call  over
+        teste LU.EV0
+        bz    known
+; and `count` returns to the `teste`
+; Adds r4 to the error counter of our role, but not below 0. Of what we were doing only the role is left
+count:  andi  osr, ROLE
+        jmp   up
+
 ; The eFPGA sends the first bit of the flag. The other 5 go to the shifter within the bit.
 ; No `call`: an error has no time for it.
 overload: ld  r2, [C_OVERLOAD]
@@ -333,44 +363,15 @@ flagged: jal  r1, settle            ; the frame before an overload flag. And a n
         call  over
 known:  tsti  r2, PASSIVE           ; of this flag. An overload flag has it never, and the error can be what made us passive
         bz    six
-; A passive flag ends after 6 equal bits. RXS has the last bits of the bus
-same:   ld    isr, LU.RXS
+; A passive flag ends after 6 equal bits. RXS has the last bits of the bus. Somebody else can be sending meanwhile, so each look sets the
+; deadline again: the first one behind the next sample point counts, and the clock of who sends does not move it away
+        jmp   last6
+same:   ld    r0, [BIT]
+        sync  r0
+last6:  ld    isr, LU.RXS
         addi  isr, 1                ; 6 zeros become 1, and 6 ones become 0
         andi  isr, 0x3E
-        bz    six
-        ld    isr, [BIT]
-        waitt isr
-        jmp   same
-
-; The flag is over when the shifter is empty, which is in the sample point of its last bit. If that bit was not on the bus, the
-; eFPGA sends one more. If our receiver is broken that never comes, so the loop has an end. After it that bit is an error in the
-; delimiter, and some of those make us passive.
-over:   own   r1, r4                ; 1: a receiver after its error flag. Else 8
-        ld    r1, [r1+FIRST]        ; for `six`
-        ldi   r4, 8                 ; for `up`
-        ld    r0, [BIT]
-; The way to this loop decides in which of its 4 instructions the flag ends. At 1 Mbit/s that counts for an error passive node, so a
-; change of its length, or of BITS1, has to be measured: see `every_clock` in protocol.py.
-going:  ld    isr, LU.STAT
-        tsti  isr, S_FLAG
-        bz    gone
-        djnz  r0, going
-gone:   ld    isr, [BITS1]
-        sync  isr                   ; around the next sample point
-        teste LU.TXE | LU.EV1       ; what the flag left behind
-        ret
-
-; An error passive node that is alone on the bus does not go to bus-off, unless somebody moves the bus during its flag. The last word
-; from `pump` has PASSIVE set only during the acknowledge slot.
-alone:  and   isr, r3
-        bz    blame
-        call  over
-        teste LU.EV0
-        bz    known
-; and `count` returns to the `teste`
-; Adds r4 to the error counter of our role, but not below 0. Of what we were doing only the role is left
-count:  andi  osr, ROLE
-        jmp   up
+        bnz   same
 
 ; The first bit after the flag. If it is dominant, a receiver was the first to see the error
 six:    ld    r2, [P_DELIMITER]

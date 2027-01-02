@@ -42,4 +42,18 @@ The last row is short because an edge more than a quarter of a bit away from its
 | 667 kbit/s | Somebody asks for an overload frame in the second bit of the intermission, more than 0.7 of a bit late (0.6 at 800 kbit/s, 0.5 at 1 Mbit/s): the overload flag of the chip has one bit, not six. If that was the start of a good frame, it is lost. Only while the chip is error active |
 | 667 kbit/s | The chip does not see its own start bit: the other five bits of its error flag come one bit late, or two right after a good frame. Others can answer that with flags of their own, and then one start bit costs more than one error: 4 errors and 32 in TEC in one measured case, not 8 |
 | 1 Mbit/s | The chip is error passive: the first bit after its error flag can be taken for a recessive one, if its edge is more than 0.1 of a bit late |
-| 1 Mbit/s | The chip is error passive: in some phases between the clocks its error delimiter has one bit more when others hold the bus for 1 or 8 bits after its flag |
+| 1 Mbit/s | The chip is error passive: in some phases between the clocks its error delimiter has one bit more when others are dominant during its flag, or hold the bus for 1 or 8 bits after it. A dominant bit at the start of the intermission is then an error, and not an overload flag |
+
+How often: 300 random sessions with new seeds and the final program, with disturbed bits in the frames and flags, clocks up to 6250 ppm away and
+late edges. 2 of them met a line of this table.
+
+| Rate | Sessions | Met one |
+|---|---|---|
+| 1 Mbit/s | 88 | 2 |
+| 800 kbit/s | 55 | 0 |
+| 500 kbit/s | 49 | 0 |
+| 250 kbit/s | 71 | 0 |
+| 125 kbit/s | 37 | 0 |
+
+In the 300 before, with the same program, it was 4 of 107 at 1 Mbit/s, 2 of 41 at 800 kbit/s and none of 152 at 500 kbit/s and below. No session
+has 667 kbit/s: what the table says of that rate comes from tests of their own. The third line has no entry in `OPEN`, so a session that meets it fails. None did.

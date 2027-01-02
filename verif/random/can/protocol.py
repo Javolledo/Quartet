@@ -31,15 +31,17 @@ from quartet.asm import assemble, assemble_file
 from quartet.board import Board
 
 import can
-from reference import KNOWN, OPEN, Message, Parser, Reference, wire_of
+from reference import KNOWN, OPEN, Message, Parser, Reference, raw_bits, wire_of
 
 ERR = isa.sys_address("ERR")
 UNSURE = .08                            # of a bit: an edge so near to the sample point can fall on both sides of it
 
 # Errors planted in the program or in the eFPGA: what is there, what is put in its place
-PLANTS = {"short_suspend": ("can.s", "        ld    r0, [BITS8]           ; error passive", "        ld    r0, [BITS7]           ; error passive"),
+PLANTS = {"short_suspend": ("can.s", "        ld    r4, [BITS8]\n", "        ld    r4, [BIT]\n"),
           "no_late_edge": ("can.v", "wire near  = tx_half | rx_hunt | rx_end;", "wire near  = rx_hunt | rx_end;"),
-          "first_bit": ("can.s", "        ldi   r4, 8\n        waitt r0\n        bnz   wait\n", "        ldi   r4, 8\n        waitt r0\n        jmp   wait\n")}
+          "first_bit": ("can.s", "        bndue wait\n        ld    r1, [BITS8]\n", "        jmp   wait\n        ld    r1, [BITS8]\n"),
+          # CAN-3 at every rate: seven equal bits end a passive flag, so its delimiter is one bit late
+          "late_delimiter": ("can.s", "        andi  isr, 0x3E\n        bnz   same\n", "        andi  isr, 0x7E\n        bnz   same\n")}
 
 
 def ns():
@@ -81,7 +83,7 @@ FLAG = sessions.Group("can.flag", {"kind": ["active", "passive", "overload"], "r
 SILENT = sessions.Group("can.passive flag", {
     "role": ROLES, "others": ["silent", "dominant", "mixed"], "bits": {"6": 6, "7 to 12": (7, 12), "13 or more": 13}},
     crosses=[("role", "others"), ("role", "bits")])
-LATE = sessions.Group("can.overload flag that starts late", {"state": STATES, "tenths": [2, 3, 4, 5, 6]})
+LATE = sessions.Group("can.overload flag that starts late", {"state": STATES, "tenths": [2, 3, 4, 5, 6, 7]})
 LOST = {"standard": list(range(1, 13)), "extended": [n for n in range(1, 33)]}
 ARBITRATION = sessions.Group("can.arbitration", {
     "lost": [f"{kind} {n}" for kind, bits in LOST.items() for n in bits], "ours": ["standard", "extended"], "then": ["standard", "extended", "error"]},
@@ -214,6 +216,8 @@ class Monitor:
             late = (phase + .3 * bit) % bit - .3 * bit
             if ref.state == "flag" and late > .2 * bit:
                 if ref.was == "overload":
+                    if late > .65 * bit and ref.mode != "passive":      # the head of can.s says it for a passive node only
+                        self.fail(f"an overload flag starts {late / bit:.2f} bits late")
                     rig.cover(LATE, state=ref.mode, tenths=round(late / bit * 10))
                 return due
             return ns() + .75 * bit if late < .26 * bit else due
@@ -263,6 +267,8 @@ class Monitor:
                 f"{r.place()} {r.count} {r.tec},{r.rec},{r.errors} {'S' if r.sender else 'R'} next {r.out}{' ' + w if w else ''}" for r, w in found[:10]), flush=True)
         if not good:
             self.fail(found[0][1])
+        if len(good) > 64:
+            good = self.fewer(good)
         self.refs = good + list(besides)
         if len(good) > 1000:
             self.fail("too many ways to understand this")
@@ -340,6 +346,17 @@ class Monitor:
             ref.received = self.ref.received
         self.base = None
         self.tell()
+
+    def fewer(self, refs):
+        """Some samples can be read both ways, and then each one doubles the references of a frame. Only those with the bits of a frame that
+        somebody gave can end well. Of the others one of each kind is enough: what their bits were no longer counts."""
+        kept, lost = [], []
+        for ref in refs:
+            if ref.state != "frame" or any(raw[:len(ref.parser.raw)] == ref.parser.raw for raw in self.rig.raws):
+                kept.append(ref)
+            elif not any(ref.same(old, lost=True) for old in lost):
+                lost.append(ref)
+        return [ref for ref in refs if any(ref is one for one in kept + lost)]
 
     def counted(self, *chip):
         """These are TEC, REC and the errors of the chip. On the hardware they are the first news after the bits that nobody knows."""
@@ -446,6 +463,7 @@ class Rig:
         self.one = Lock()                     # one call of `receive` at a time
         self.failure, self.failed, self.stop, self.using = None, Event(), False, 0
         self.all = set()                    # every message that anybody wanted to send
+        self.raws = []                      # and its bits
 
     async def __aenter__(self):
         chip, c = self.chip, self.c
@@ -474,7 +492,7 @@ class Rig:
         await self.chip.__aexit__(*error)
 
     def reference(self, tec=0, rec=0):
-        rate, above = self.c["rate"], {"CAN-6": 600_000}
+        rate, above = self.c["rate"], {"CAN-3": 800_000, "CAN-6": 600_000, "CAN-11": 600_000}
         return Reference(KNOWN, tec, rec, allowed=[name for name in OPEN if rate > above.get(name, 0)], fast=rate if rate >= 800_000 else 0)
 
     @property
@@ -662,6 +680,7 @@ class Rig:
         odd = {} if ours or rng.random() < .7 else dict(srr=rng.getrandbits(1) if extended else 1, reserved=rng.getrandbits(2 if extended else 1))
         m = Message(ident, data, extended, remote, dlc, **odd)
         self.all.add(m.plain())
+        self.raws.append(raw_bits(m))
         return m
 
     last = None
