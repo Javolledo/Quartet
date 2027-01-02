@@ -1394,6 +1394,48 @@ async def silent_in_bus_off(dut, rate):
         assert status[:2] == ("bus-off", 258) and not moved.done(), status
 
 
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 800_000, 500_000, 250_000, 125_000))
+async def late_silence_is_hidden(dut, rate):
+    """What is left of CAN-14 in verif/random/faults. Dominant bits after the flag of the chip take it to bus-off, and then another node begins an
+    overload flag. The chip can still be dominant then, but only while that node holds the bus: nobody can see it. The other node begins at any
+    quarter of a bit from bit 1 of the delimiter to bit 3 of the intermission."""
+    frame = Frame(0x100, b"\x55")
+    wire = device.encode(frame)[0]
+    at = next(i for i in range(25, 60) if wire[i - 1:i + 1] == [0, 1])
+    longest, seen = 0, []
+    for place in range(4, 4 * 11 + 1):
+        async with Rig(dut, rate=rate, **TWO) as rig:
+            bus, transmit = rig.chip.wire(rig.pins[0], 2), rig.chip.wire(rig.pins[1])
+            await counters(rig, transmit=240)
+            assert await rig.nodes[0].attempt(SAMPLES[1]) == "sent"
+            await rig.idle(20)
+            edge = rig.chip.spawn(first_edge(transmit))
+            await rig.give(frame)
+            await edge
+            await delay(at * rig.bit)
+            bus.drive(0)
+            await delay(15 * rig.bit)                           # the wrong bit, the flag of the chip, and 8 more: TEC is 256
+            bus.release()
+            await delay((place / 4 - 1) * rig.bit)
+            bus.drive(0)
+            begin = get_sim_time("ns")
+            step, low = rig.bit / 50, []
+            for _ in range(300):                                # six bits
+                await delay(step)
+                if not transmit.read():
+                    low.append(get_sim_time("ns") - begin)
+            bus.release()
+            after = rig.chip.spawn(first_edge(transmit))
+            await delay(60 * rig.bit)
+            status = await rig.host("status")
+            assert status.state == "bus-off" and transmit.read() and not after.done(), (place / 4, low[-1:], status)
+            longest = max(longest, len(low) * step)
+            seen.append((place / 4, round(low[-1] / rig.bit, 2) if low else 0))
+            assert not low or low[-1] < 3 * rig.bit, (place / 4, low[-1])
+    print(f"{rate} bit/s: dominant for {longest:.0f} ns at most, its end in bits of the other flag: {[one for one in seen if one[1]]}", flush=True)
+
+
 async def first_edge(wire):
     await wire.falling()
 

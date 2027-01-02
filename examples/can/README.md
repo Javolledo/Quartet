@@ -45,9 +45,10 @@ The last row is short because an edge more than a quarter of a bit away from its
 | 1 Mbit/s | The chip is error passive: in some phases between the clocks its error delimiter has one bit more when others are dominant during its flag, or hold the bus for 1 or 8 bits after it. A dominant bit at the start of the intermission is then an error, and not an overload flag |
 | 952 kbit/s | The chip finds a wrong CRC while it is error active, and another node becomes dominant a little before its error flag: 8 to 14 clocks of 60 MHz, or 1 to 14 at 1 Mbit/s. If that node holds the bus for one bit, bits 2 to 6 of the flag come one bit late. If it holds it for six, they do not come at all, and that other flag is the one on the bus. Never at 909 kbit/s and below |
 
-One fault is open, from 250 kbit/s on. When dominant bits after an error flag take the chip to bus-off, and the next flag of another node
-begins in bit 8 after that one or in the intermission, the chip is dominant for up to 1.6 µs more before it is silent. The bus is already
-dominant then. It is `silent_after_a_long_flag` in [the open faults](../../verif/random/faults).
+**One fault is left, from 250 kbit/s on.** When dominant bits after an error flag take the chip to bus-off, and then another node begins an overload
+flag, the chip is dominant for up to 1.6 µs more before it is silent. That node holds the bus for six bits, and the chip has ended before the third
+of them is over, so nobody sees it: `late_silence_is_hidden` measures it. It would be seen only if the chip alone had seen that dominant bit. It is CAN-14 in
+[the faults](../../verif/random/faults).
 
 How often: 900 random sessions with the final program, with disturbed bits in the frames and flags, clocks up to 6250 ppm away and late edges.
 All passed, and 16 of them met a line of this table.
@@ -62,4 +63,4 @@ All passed, and 16 of them met a line of this table.
 
 They are the seeds 4000 to 4299 and 7000 to 7599. Some of them failed before and showed what had to be corrected, in the program or in the
 sessions, so they are not all new to it. No session has 667 or 952 kbit/s: what the table says of those rates comes from tests of their own.
-The third line and the open fault have no entry in `OPEN`, so a session that meets one fails. None of these did.
+The third line and CAN-14 have no entry in `OPEN`, so a session that meets one fails. None of these did.
