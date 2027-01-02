@@ -12,7 +12,7 @@ KNOWN = {"third": "a start bit in the third bit of the intermission makes us a r
          "suspend": "error passive: 8 bits also after a frame that it received",
          "passive flag": "the 6 equal bits of a passive flag are only looked for from a later one on, at the high rates",
          "passive overload": "error passive: the first bit of the overload flag is recessive",
-         "own flag": "a recessive bit in our own dominant flag is not counted",
+         "own flag": "a recessive bit in our own dominant flag is not counted. The flag may begin again there or not",
          "long delimiter": "over 800 kbit/s, up to 2 bits more of delimiter when others hold the bus for 8 bits more than our flag"}
 
 # Faults of the program that are open: see verif/random/faults. Each one is allowed beside what is right, and nothing else is. When one is
@@ -440,6 +440,8 @@ class Reference:
         if rx and not tx and "own flag" not in self.known:
             self.tell("bit error in flag", bit=self.count, role=self.role)
             self.blame(8)
+        if rx and not tx and self.count < 6 and self.maybe("own flag"):
+            self.count = 0                              # a bit error starts a flag of its own: 6 bits from here on
         if rx and not tx and self.count == 6:
             self.longer += 1                            # the flag goes on: one bit more in the chip
             if self.maybe("CAN-4"):

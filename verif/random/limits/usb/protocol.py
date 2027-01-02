@@ -86,3 +86,24 @@ async def shortest_end_after_one_bit_more(dut, ppm):
                 raw, _ = await answer(r, usb.data_bits(usb.DATA0, BODY), 3, width=width, more=rng.uniform(.3, .95))
                 lost[width] = lost.get(width, 0) + (raw is None)
     print(f"RESULT clock {ppm} ppm: of 500 ends after a stretched bit are lost, by their length in ns: {lost}")
+
+
+@cocotb.test()
+@cocotb.parametrize(hz=(60_000_000, 59_000_000, 58_500_000, 51_000_000), ppm=(0, -14900))
+async def latest_answer(dut, hz, ppm):
+    """7.1.18.1: the answer starts 6.5 bits after the end of the packet at most, 7.5 with a fixed cable. With the shortest end, 670 ns, and both
+    lines low for some time in each edge."""
+    rng = random.Random(8)
+    async with rig(dut, chip_ppm=ppm, hz=hz) as r:
+        await faults.reset(r)
+        for bits in (usb.token_bits(usb.SETUP, 0, 0), usb.data_bits(usb.DATA0, usb.setup_bytes(0, 9, 1, 0, 0)), usb.token_bits(usb.IN, 0, 0), usb.octets([usb.ACK])):
+            await answer(r, bits, 2 if len(bits) < 9 or len(bits) > 24 else 18)
+        await r.offer()
+        await usb.delay(300_000)
+        r.wire.jitter, latest = .5, {}
+        for gap in (0, 100, 180):
+            for _ in range(250):                        # without our ACK the same report comes each time
+                raw, turn = await answer(r, usb.token_bits(usb.IN, 0, 1), 18 + rng.random(), gap=gap, width=670)
+                latest[gap] = max(latest.get(gap, 0), round(turn or 0, 2))
+        assert raw and len(raw) == 11, raw
+    print(f"RESULT {hz} Hz, clock {ppm} ppm: latest answer in bits, by the time with both lines low in an edge, in ns: {latest}")

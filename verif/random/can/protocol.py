@@ -576,6 +576,7 @@ class Rig:
             self.beaten(shape(m))
             if m.plain() not in self.all:
                 raise AssertionError(f"a frame that nobody sent: {m}")
+            self.lost += i.get("taken") is False
             if "taken" not in i:
                 # How many were in the chip then. This is told later when there were several references, and the host has taken some since.
                 self.expected.append((m.plain(), len(self.expected) + sum(t > at for t in self.taken)))
@@ -736,7 +737,7 @@ class Rig:
             for ref, new in good:
                 for i in new:
                     e = ref.events[i]
-                    ref.events[i] = type(e)(e.kind, {**e.info, "taken": True}, e.when)     # the references share their events
+                    ref.events[i] = type(e)(e.kind, {**e.info, "taken": i == new[-1]}, e.when)     # the references share their events. False: lost
             self.monitor.refs = [ref for ref, _ in good]
             return True
         self.monitor.fail(f"the driver gives a frame that was not received: {got}")

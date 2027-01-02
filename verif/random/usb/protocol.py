@@ -62,7 +62,7 @@ FOREIGN = sessions.Group("usb.PID that is not for us", {"pid": [pid for pid in r
                          crosses=[("pid", "when")])
 ANSWER = sessions.Group("usb.answer", {"to": KINDS, "answer": ANSWERS, "stage": STAGES, "state": STATES}, crosses=[("to", "answer"), ("stage", "answer"), ("state", "answer")])
 TOLERATED = sessions.Group("usb.tolerated", {"fault": list(OPEN)})
-LATENCY = sessions.Group("usb.turn-around", {"bits": {"2 to 4": (2, 4), "4 to 5": (4, 5), "5 to 6": (5, 6), "6 to 6.5": (6, 6.5), "to 7.5, fixed cable": (6.5, 7.5)}, "answer": ANSWERS[1:]},
+LATENCY = sessions.Group("usb.turn-around", {"bits": {"2 to 4": (2, 4), "4 to 5": (4, 5), "5 to 6": (5, 6), "6 to 6.5": (6, 6.5), "over 6.5, fixed cable": (6.5, 7.7)}, "answer": ANSWERS[1:]},
                          crosses=[("bits", "answer")])
 LOST = sessions.Group("usb.handshake that is lost", {
     "whose": ["device", "host"], "stage": ["setup", "in", "last in", "out", "status in", "status out", "interrupt"], "times": [1, 2, 3], "then": ["again", "goes on"]},
@@ -378,7 +378,11 @@ class Rig:
         report.at_least("EOP", round(low, 3), 1250)                 # 7.1.13.2.1
         report.at_most("EOP", round(low, 3), 1500)
         report.at_least("TURN", turn, 2)                            # 7.1.18.1
-        report.at_most("TURN", turn, 6.5 if self.c["hz"] >= 58_500_000 else 7.5)    # below 58.5 MHz only with a fixed cable: README
+        limit, late = (6.5, .15) if self.c["hz"] >= 58_500_000 else (7.5, .2)       # below 58.5 MHz only with a fixed cable: README
+        if limit < turn <= limit + late and self.c["hz"] < 59_500_000 and "USB-5" in OPEN:
+            self.cover(TOLERATED, fault="USB-5")
+        else:
+            report.at_most("TURN", turn, limit)
         answer = self.kind(event.raw)
         self.cover(LATENCY, bits=turn, answer=answer)
         wired, places = stuffed(octets(event.raw))

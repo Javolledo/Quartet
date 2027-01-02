@@ -15,7 +15,8 @@ NAMES = {OUT: "OUT", IN: "IN", SETUP: "SETUP", DATA0: "DATA0", DATA1: "DATA1", A
 
 # Faults of the program that are open: see verif/random/faults. Each one is allowed beside what is right, and nothing else is. When one is
 # corrected, take out its line here.
-OPEN = {"USB-3": "after a packet whose end was lost, the next one can look like a bus reset"}
+OPEN = {"USB-3": "after a packet whose end was lost, the next one can look like a bus reset",
+        "USB-5": "with a clock near 58.5 or 51 MHz that is also slow, the report comes up to 0.15 bits later than the limit"}
 
 
 def crc(bits, width, polynomial):
