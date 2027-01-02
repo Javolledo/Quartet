@@ -238,6 +238,8 @@ async def spi_sweep(dut, case, period, mode=0, ppm=0, rounds=12, seed=1, check=T
         if stops:
             spi_stops(bus, *stops)
         elif check:
+            if case == "example":
+                bus.controller.lead = tests.TURN_ON         # MISO turns on before the first edge, at any phase
             bus.check(timing)
         await delay(tests.GAP)
         pick = bus.random.randrange

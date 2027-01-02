@@ -38,6 +38,13 @@
         ldi   r4, VARS
         own   r4, r4
         ldi   r2, 0                 ; transfers
+; The host can start the thread in the middle of a select, whose bits would look like a command. So it waits until the
+; select is high. Then it drops the word that came while the thread stood still.
+        teste LU.EV1                ; an old one
+        tstp  CS, 1
+        bnz   fresh
+        waite LU.EV1
+fresh:  ld    r0, LU.RXD
         jmp   rest
 
 last:   ld    r0, LU.RXD
@@ -211,7 +218,7 @@ write:  not   r3, r1
         ld    r0, [r4+EVEN_LANE]
         and   r6, r0
 odd:    waite LU.RXF | LU.EV1, get
-        ld    r0, LU.CRCH           ; the byte without zeros, until the next bit
+        ld    r0, LU.CRCH           ; the byte without zeros, until the next data bit
         cmpi  r7, EV_RXF
         bnz   odd_last
         ld    r7, LU.RXD
