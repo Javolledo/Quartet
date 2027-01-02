@@ -15,8 +15,7 @@ NAMES = {OUT: "OUT", IN: "IN", SETUP: "SETUP", DATA0: "DATA0", DATA1: "DATA1", A
 
 # Faults of the program that are open: see verif/random/faults. Each one is allowed beside what is right, and nothing else is. When one is
 # corrected, take out its line here.
-OPEN = {"USB-3": "after a packet whose end was lost, the next one can look like a bus reset",
-        "USB-5": "with a clock near 58.5 or 51 MHz that is also slow, the report comes up to 0.15 bits later than the limit",
+OPEN = {"USB-5": "with a clock near 58.5 or 51 MHz that is also slow, the report comes up to 0.15 bits later than the limit",
         "USB-6": "data with a wrong stuffed bit are taken when only one bit comes after it, a one"}
 
 
@@ -116,7 +115,6 @@ class Device:
         self.deaf = False                               # after a packet without an end the next one may be lost
         self.due = False                                # the time to repeat the last report has come, maybe with another idle time or before a reset
         self.repeats = False                            # what was sent is the last report again
-        self.tolerated = ()                             # names of OPEN
         self.slack = 0                                  # things since then that look like one
         self.changed = 0                                # how many keep-alives there were at the last SET_IDLE
         self.idle = 0
@@ -137,7 +135,7 @@ class Device:
         return copy.copy(self)
 
     def same(self, other):
-        return {**vars(self), "tolerated": 0} == {**vars(other), "tolerated": 0}
+        return vars(self) == vars(other)
 
     @property
     def state(self):
@@ -169,11 +167,6 @@ class Device:
         if p.endless:
             me.token = self.held
         found += me.understand(p)
-        if "USB-3" in OPEN:
-            gone = lost.copy()
-            gone.reset()
-            gone.tolerated += ("USB-3",)
-            found.append((None, gone))
         return found
 
     def understand(self, p):

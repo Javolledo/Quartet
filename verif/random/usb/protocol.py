@@ -342,11 +342,6 @@ class Rig:
             right = {"anything" if a is ... else "silence" if a is None else a.hex() for a, _ in found}
             self.fail(f"{label} in the stage {stage}, {state}: the answer is {answer.hex() if answer else 'silence'}, and right is {' or '.join(sorted(right))}")
         self.keep(r for _, r in good)
-        if len(self.refs) == 1:
-            for fault in self.ref.tolerated:
-                self.cover(TOLERATED, fault=fault)
-                self.s.note(f"{ns():.0f} tolerated: {fault}")
-            self.ref.tolerated = ()
         if name in KINDS and damage in GOOD and (pid == IN or data):
             self.cover(ANSWER, to=name, answer=self.kind(answer), stage=self.ref.stage, state=state)
         return answer

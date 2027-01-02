@@ -40,6 +40,7 @@
 .equ TXC_EOP, 54
 .equ AT_BUF, 27                 ; address of BUF
 .equ T_TURN, 28                 ; from the end of a packet to the answer, and longest SE0 that is not a reset
+.equ AT_LISTEN, 29              ; return address after a reply
 .equ GOOD, 30                   ; CRC register after good data
 .equ STEP, 31                   ; r6 after a packet: 4 words more, 8 bytes less
 .equ AT_STATE, 16               ; addresses
@@ -109,7 +110,9 @@ byte:   waite LU.RXF | LU.EV0, get
         st    r0, [r1]
         addi  r1, 1
         tsti  r1, 16
-        bz    byte              ; longer than any packet: look for the next one
+        bz    byte
+        ldi   r3, 0             ; too long. Drain until both lines go low
+        djnz  r1, byte
 
 eop:    ld    r7, [T_TURN]
         sync  r7
@@ -133,10 +136,9 @@ eop:    ld    r7, [T_TURN]
         bnz   listen
         ld    r1, [TOKEN]
         ld    r7, [TOK0]
-        cmp   r1, r7
+        xor   r1, r7
         bz    ep0
-        ld    r3, [TOK_EP1]
-        xor   r7, r3
+        ld    r7, [TOK_EP1]
         cmp   r1, r7
         bnz   listen
         cmpi  r0, IN
@@ -157,24 +159,9 @@ eop:    ld    r7, [T_TURN]
 again:  st    r1, [SENT]
         ldi   r4, PID1
         ld    r0, [PID1]
-        jmp   reply
-
-ep0:    cmpi  r0, IN
-        bz    in0
-        mov   r4, r0            ; SETUP or OUT
-        jmp   listen
-in0:    or    r6, r6
-        bn    stall             ; with nothing left, the empty packet that ends a transfer
-        mov   r1, r6
-        ldi   r4, PID0
-        ld    r0, [PID0]
-        jmp   reply
-bad:    ld    r7, [BAD]
-        addi  r7, 1
-        st    r7, [BAD]
-        jmp   listen
 
 ; ---- send. r0 SYNC and PID, r1 what to send. A handshake if r4 = 0
+reply:  ld    r5, [AT_LISTEN]
 send:   waitt r7                ; only the wait counts, not the new deadline
         st    r0, LU.TXD
         cmpi  r4, 0
@@ -209,6 +196,21 @@ end:    waite LU.TXE
         ld    r7, [TXC_SYNC]    ; ready for the next packet, when there is less time
         st    r7, LU.TXC
         ret
+
+ep0:    cmpi  r0, IN
+        bz    in0
+        mov   r4, r0            ; SETUP or OUT
+        jmp   listen
+in0:    or    r6, r6
+        bn    stall             ; with nothing left, the empty packet that ends a transfer
+        mov   r1, r6
+        ldi   r4, PID0
+        ld    r0, [PID0]
+        jmp   reply
+bad:    ld    r7, [BAD]
+        addi  r7, 1
+        st    r7, [BAD]
+        jmp   listen
 
 ; ---- ACK of our data. r2 is what was open
 other:  cmpi  r0, ACK
@@ -266,8 +268,7 @@ ack:    ld    r0, [W_ACK]
 nak:    ld    r0, [W_NAK]
         jmp   reply
 stall:  ld    r0, [W_STALL]
-reply:  call  send
-        jmp   listen
+        jmp   reply
 
 ; ---- a request. After the ACK there are 45 bits of time until the next PID has to be read
 setup:  cmpi  r0, DATA0

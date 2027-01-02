@@ -3,10 +3,13 @@
     COCOTB_TEST_FILTER=turn_around .venv/bin/python -B verif/bench/run.py verif/random/faults/usb
 """
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
 import cocotb
+
+PHASE = os.getenv("QUARTET_PHASE")
 
 HERE = Path(__file__).resolve().parents[2] / "usb"
 sys.path.insert(0, str(HERE))
@@ -20,6 +23,8 @@ DEVICE = usb.setup_bytes(0x80, 6, 0x0100, 0, 18)
 def rig(dut, **changes):
     """The chip and the host of the sessions, without any error: only what `changes` says."""
     s = usb.sessions.Session("usb fault", 1)
+    if PHASE is not None:
+        os.environ["QUARTET_PHASE"] = PHASE
     settings = dict(thread=0, neighbours=0, hz=60_000_000, wires=("uio0", "uio1"), chip_ppm=0, host_ppm=0, jitter="none", ends=False, edges=False, errors=0,
                     frame=1_000_000, vendor=0x1209, product=1, release=0x0100, name="Quartet", interval=10, self_powered=True, milliamps=100, steps=0)
     return usb.Rig(dut, s, {**settings, **changes})
