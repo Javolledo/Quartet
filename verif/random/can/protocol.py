@@ -481,7 +481,8 @@ class Rig:
             self.beaten(shape(m))
             if m.plain() not in self.all:
                 raise AssertionError(f"a frame that nobody sent: {m}")
-            self.expected.append((m.plain(), len(self.expected)))
+            if "taken" not in i:
+                self.expected.append((m.plain(), len(self.expected)))
         elif kind == "sent":
             m = i["message"]
             cover(SENT, format=shape(m), remote=m.remote, dlc=m.dlc, counter=count(i["counter"]), attempts=max(1, self.attempts))
@@ -626,6 +627,17 @@ class Rig:
             if waiting < 13:
                 self.monitor.fail(f"lost {message}, {waiting} waited. The next one is {got}")
             self.lost += 1
+        # While there are several references nothing is told yet. Those stay where it is the next frame that was received
+        def next_one(ref):
+            return next((e for e in ref.events if e.kind == "received" and "taken" not in e.info), None)
+        good = [ref for ref in self.monitor.refs if (e := next_one(ref)) and e.info["message"].plain() == got]
+        if len(self.monitor.refs) > 1 and good:
+            for ref in good:
+                i = ref.events.index(next_one(ref))
+                e = ref.events[i]
+                ref.events[i] = type(e)(e.kind, {**e.info, "taken": True}, e.when)     # the references share their events
+            self.monitor.refs = good
+            return True
         self.monitor.fail(f"the driver gives a frame that was not received: {got}")
 
     async def node(self, n, count):

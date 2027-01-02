@@ -192,6 +192,7 @@ class Rig:
         self.refs = [Device(Answers(report=usb.REPORT_DESCRIPTOR, **words))]
         self.address, self.due, self.listening = 0, 0, False
         self.given, self.driver, self.damaged, self.closing = 0, None, 0, False
+        self.endless = False                                        # a packet had no end: more bytes than the program has room for, so one can be lost
         self.failure, self.failed, self.flights = None, Event(), 0
 
     async def __aenter__(self):
@@ -302,6 +303,7 @@ class Rig:
         else:
             heard = [broken]
             self.damaged += data
+            self.endless |= broken.endless
         found = [answer for ref in self.refs for p in heard for answer in ref.hear(p)]
         if damage.startswith("cut") or damage == "part of a byte":
             for _, ref in found:
@@ -756,7 +758,7 @@ async def ending(rig):
             rig.fail("the new report does not come")
         await delay(150_000)
     lights, errors, ready = await rig.user(lambda keyboard: (keyboard.lights(), keyboard.errors(), keyboard.ready()))
-    if lights != rig.ref.leds or not ready or errors["thread"] or errors["line unit"] or errors["bad packets"] and not rig.damaged and not rig.odd:
+    if lights != rig.ref.leds or not ready or errors["thread"] or errors["line unit"] and not rig.endless or errors["bad packets"] and not rig.damaged and not rig.odd:
         rig.fail(f"lights {lights}, ready {ready}, errors {errors}")
 
 

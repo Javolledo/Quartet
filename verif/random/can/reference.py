@@ -195,7 +195,7 @@ class Reference:
         self.errors = 0
         self.allowed, self.fast = allowed, fast     # names of OPEN, and is the rate over 800 kbit/s
         self.script, self.asked, self.tolerated = (), [], ()
-        self.lost_at, self.alone, self.late_blame, self.longer, self.grace, self.late, self.second, self.again = None, False, False, 0, 0, False, False, False
+        self.lost_at, self.alone, self.late_blame, self.longer, self.grace, self.late, self.second, self.again, self.tardy = None, False, False, 0, 0, False, False, False, False
 
     # Two ways are right at times: what the standard says, and a fault that is open or a difference that depends on clocks. Then the one who calls follows both, until one is wrong.
     def maybe(self, name):
@@ -235,6 +235,7 @@ class Reference:
         if self.state not in ("flag", "passive_flag", "after"):         # what only the flags need
             skip += ("kind", "exempt", "was", "first", "extra", "flag_bits", "late_blame", "lost_at")
         a, b = ({k: v for k, v in vars(r).items() if k not in skip} for r in (self, other))
+        a["rec"], b["rec"] = min(self.rec, 128), min(other.rec, 128)    # over 127 the next good frame makes it 127, whatever it is: rule 8
         return a == b and (self.state != "frame" or vars(self.parser) == vars(other.parser))
 
     # What the others can see
@@ -277,7 +278,7 @@ class Reference:
         if self.sender:
             self.message = self.pending
             self.wire = wire_of(self.message)
-        self.lost_at, self.alone, self.longer = None, False, 0
+        self.lost_at, self.alone, self.longer, self.tardy = None, False, 0, False
         self.tell("start", role=self.role, quiet=min(self.quiet, 12), mode=self.mode)
         self.quiet = 0
         self.out = 0
@@ -285,6 +286,9 @@ class Reference:
 
     def _intermission(self, rx, tx):
         self.count += 1
+        if not rx and self.count < 3 and self.tardy and self.mode == "passive" and self.maybe("CAN-3"):
+            self.tell("error", kind="form", name="delimiter", role=self.role, mode=self.mode, stuff=False, exempt=False, bit=8, eof=0, level=0)
+            return self.error("form")
         if not rx and self.count < 3:
             self.tell("overload", why=f"intermission {self.count}", role=self.role, mode=self.mode)
             return self.overload()
@@ -379,6 +383,7 @@ class Reference:
         self.again = self.state == "delimiter" and self.count <= 2 and self.extra > 0
         self.first = not self.sender                # rule 2 is for a receiver after an error flag
         self.count, self.extra, self.flag_bits, self.longer, self.alone, self.late, self.second = 0, 0, [], 0, False, False, False
+        self.tardy = False
         if self.was == "active":
             self.late = self.sender and kind == "bit" and level and self.maybe("CAN-6")
             self.state, self.out = "flag", 0
@@ -401,7 +406,7 @@ class Reference:
     def overload(self):
         self.was, self.first, self.late_blame = "overload", False, False
         self.state, self.count, self.extra, self.out, self.longer, self.late = "flag", 0, 0, 0, 0, False
-        self.second = False
+        self.second = self.tardy = False
         if self.mode == "passive" and "passive overload" in self.known:
             self.out = None                         # any level
         if self.alone and self.maybe("CAN-2"):
@@ -460,6 +465,7 @@ class Reference:
                 name = "long delimiter" if self.extra >= 8 else "CAN-3"
                 if self.maybe(name):
                     self.count -= 2 if self.maybe(name) else 1
+                    self.tardy = True
             return
         if self.second and self.maybe("CAN-6"):     # it took the unseen bits for the end of its flag, so this is an error in its delimiter
             self.tell("error", kind="form", name="delimiter", role=self.role, mode=self.mode, stuff=False, exempt=False, bit=0, eof=0, level=0)
