@@ -56,7 +56,7 @@
         ld r2, [B]
         ld r3, [C]
 
-idle:   waite MAIL0
+idle:   waite MAIL0                 ;! old MAIL0: pending host transfer must run on restart (i2c.py _wait)
         ld r4, SYS.TIMEH
         st r4, [T0]
         ldi r4, 0
