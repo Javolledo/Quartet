@@ -42,7 +42,7 @@ class Finding:
         self.instruction = instruction
         self.flags = tuple(flags)
         self.path = tuple(path) if path is not None else None
-        self.flag_paths = dict(flag_paths) if flag_paths else None
+        self.flag_paths = {flag: tuple(p) for flag, p in flag_paths.items()} if flag_paths else None
 
     def suggestion(self):
         return "throw it away first: `teste %s`" % " | ".join(self.flags)
