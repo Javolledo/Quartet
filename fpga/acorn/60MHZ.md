@@ -14,6 +14,7 @@ be before another model has read that proof:** T0 refuses it until then (`held` 
 | File | `fpga/build/vivado/d20-base/quartet-acorn-vivado-d20-base.bit`, 9,730,768 bytes. Only on the PC that built it: the folder is not in the repository |
 | SHA-256 | `1ea74a464bb140de956c2439738b19a2d9aa977fe1dfd095dd87a468c575d76f` |
 | SHA-256 of its netlist, `.netlist.v` beside it | `92e09ae3fb8c01a9b80cc6a86d3d6f7472b71538674277e01ad079e6af93f61d` |
+| The same netlist without its line 6, a comment with the name of the computer | `90fcd50956febdc86c0c2da94659be5e9ed5412af5bedffc0b56392918175b3c` |
 
 Both files carry the date, so another build has other hashes. Then the new one goes into `pi/bitstreams.py`, and the proof is run again.
 

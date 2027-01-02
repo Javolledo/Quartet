@@ -99,7 +99,7 @@ documentation). The four wires have the weak pull-up of the FPGA.
 6. Random data is `random.Random(seed)`. The log of every run is kept, with the SHA-256 of the bitstream and the
    commit.
 
-**After a reset of the chip the programs and their data are loaded again.** In the chip the memories keep their content. Here they are
+**After a reset of the chip the programs and their data are loaded again**, as its specification asks. Here the memories are
 block RAM, and the registers of their addresses have an asynchronous reset: a reset in the middle of an access can spoil a word,
 with any tool (Vivado reports it, REQP-1840). No test counts on the content after a reset: only `rig.fresh()` resets the chip, and
 every test that runs a program loads it after that. The fake board spoils every word at each reset, so that a test that forgets it fails.
