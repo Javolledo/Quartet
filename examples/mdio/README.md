@@ -29,7 +29,7 @@ phy.set(1, 0x796D), phy.get(4), phy.set_mmd(7, 1), phy.get_mmd(7)
 
 **Limits** at 60 MHz, at the pins of the chip, without the delay of the pads. With it (up to 22 ns out and back, [slow corner, computed](../../docs/layout.md#outside-the-tile)) the PHY that our station reads has 361 ns at 2.4 MHz, 344 at `div=24`, and the 100 and 30 ns of the faster rates still hold; the answer of our PHY takes up to 88 ns.
 - Station: 2.4 MHz by default. `div=24` is 2.5 MHz, the most that the standard allows, but a crystal that is fast then makes the period shorter than 400 ns. It takes a PHY that answers 0 to 300 ns after the rise of MDC. Above the standard: 5 MHz with an answer in 100 ns, 10 MHz with 30 ns.
-- PHY: any MDC up to 2.5 MHz, high and low for 160 ns. 2.9 MHz passes, 3.2 MHz fails. It answers in 66 ns. **MDIO has to be stable from 17 ns before the rise of MDC; the standard only promises 10.** Hold: 0 ns. Stations that change MDIO at the falling edge, or right after the rise, are fine.
+- PHY: any MDC up to 2.5 MHz, high and low for 160 ns. 2.9 MHz passes, 3.2 MHz fails. It answers in 73 ns with the delays of the layout, without pads. **MDIO has to be stable from 17 ns before the rise of MDC; the standard only promises 10.** Hold: 0 ns. Stations that change MDIO at the falling edge, or right after the rise, are fine.
 - A read without a PHY is only seen if the pull-up raises MDIO within 500 ns.
 - The PHY wants the whole preamble, 32 ones. Register 1, bit 6 has to stay 0.
 - If the station stops in the middle of a write, the ones of its next preamble take the place of the missing data bits. In the middle of a read, leave MDIO free for 32 clocks. The standard has no defence against either.

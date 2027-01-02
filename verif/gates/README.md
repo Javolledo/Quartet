@@ -100,7 +100,7 @@ The README of each SPI example allows 15.5 ns for the output pad and 6.5 for the
 
 The delays of `i5` under the final names, `src/` of 4efbc5f. Slow and fast corner: **no setup, hold, recovery or width violation** in 67 simulations, 73 of 73 tests pass. 7 long simulations were cut by a stop of the computer and are still to be run.
 
-| example | tests passed, slow and fast | outside clock edge to the ports, longest ns, slow and fast | its README says |
+| example | tests passed, slow and fast | outside clock edge to the ports, longest ns, slow and fast | its README said, without delays |
 |---|---|---|---|
 | `external_clock` | 14/14, 14/14 | | |
 | `usb`, `usb_full` | 1/1, 1/1 each | | |
