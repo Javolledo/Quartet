@@ -34,13 +34,13 @@ earlier ones. The host supplies the time. There is no tick validation.
 
 ## Resources
 
-4 threads, 2 line units, 15 + 12 LUTs. 448 program words and 670 data words
+4 threads, 2 line units, 15 + 12 LUTs. 451 program words and 670 data words
 reserved out of 1024 each.
 
 | Thread | Program | Data | Job |
 |---|---:|---:|---|
 | 0 | 125 | 16 + 128 | Capture FIFO, NULL latch and TX length table |
-| 1 | 191 | 256 | Link states, checks and receive ring |
+| 1 | 194 | 256 | Link states, checks and receive ring |
 | 2 | 47 | 14 | Shared counters, TX handoff and NULL fill |
 | 3 | 85 | 256 | Send ring, time codes and flow control |
 
@@ -135,6 +135,9 @@ the wire checks, an error before the start and the full-ring credit test. Run fr
 go both ways. `faults_before_start` puts them into ErrorWait, where the chip has
 to start its delays again. Both were written after a review, which found that
 the first version went on sending for 50 µs and that no test noticed it.
+
+ErrorReset takes longer than the 6.4 µs of the standard (7.22 at most) if received characters are still waiting for
+the program: 28 clocks for each, 16 µs after an error in a stream at 10 Mbit/s. ErrorWait always has its 12.8 µs.
 
 The standard gives no limit for the reaction to an error. The checker uses
 2 µs by default. The tests with faults allow 5 µs, and `STRICT=1` shows
