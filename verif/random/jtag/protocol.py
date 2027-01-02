@@ -1,145 +1,55 @@
 """Random sessions of the JTAG controller. PLAN.md has the requirements (J1 to J24) that the bins belong to.
 
-    SEED=7 SESSIONS=20 .venv/bin/python -B verif/bench/run.py verif/random/jtag
-
-One seed gives everything in a session. FAULT=<name> plants an error (FAULTS), and then the sessions have to fail."""
-import importlib.util
+    QUARTET_RANDOM=7:20 .venv/bin/python -B verif/bench/run.py verif/random/jtag"""
 import os
 from pathlib import Path
-import random
-import shutil
-import tempfile
+import sys
 
 import cocotb
-from cocotb_coverage.coverage import CoverCross, CoverPoint
 
 from bench import Chip
 from common import Timebase, delay
 from devices.jtag.device import Checker, Tap, Timing
-from quartet import isa
 from quartet.asm import assemble
 from quartet.board import Board
 from reference import ARCS, STATES, Chain, Device, path
 
-ROOT = Path(__file__).resolve().parents[3]
-RTL = os.getenv("CHIP") == "rtl"
-SEED, SESSIONS = int(os.getenv("SEED", "1")), int(os.getenv("SESSIONS", "2" if RTL else "12"))
-FAULT = os.getenv("FAULT")
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+from planted import clear_memory, driver, raises, sessions     # noqa: E402
 
-# name: (file of the example, or None for the device; text that is there once; what goes in its place. Or several of each)
-FAULTS = {
+RTL = os.getenv("CHIP") == "rtl"
+PLANTS = {
     "sample_late": ("jtag.v", ("reg [2:0] d;", "3'b000", "{d[1:0],", "<= d[2]"), ("reg [3:0] d;", "4'b0000", "{d[2:0],", "<= d[3]")),
     "size_of_last_word": ("jtag.s", "        andi  r3, 0x0F\n", "        andi  r3, 0x07\n"),
     "bit_15_stays": (None, None, None),             # the TAP does not store bit 15 of its register
 }
 
-
-def load_driver(name):
-    """The driver of examples/<name>, or a copy of it with the planted error."""
-    folder = ROOT / "examples" / name
-    if FAULT and FAULTS[FAULT][0]:
-        file, old, new = FAULTS[FAULT]
-        copy = Path(tempfile.mkdtemp()) / name
-        shutil.copytree(folder, copy, ignore=shutil.ignore_patterns("__pycache__", "protocol.py"))
-        text = (copy / file).read_text()
-        for before, after in zip(old, new) if isinstance(old, tuple) else ((old, new),):
-            assert text.count(before) == 1, f"{FAULT}: the text to break is {text.count(before)} times in {file}"
-            text = text.replace(before, after)
-        (copy / file).write_text(text)
-        folder = copy
-    spec = importlib.util.spec_from_file_location(name, folder / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-jtag = load_driver("jtag")
+jtag = driver("jtag", PLANTS)
 
 # ---- coverage ----------------------------------------------------------------------------------------------------------
-LENGTHS = ["0", "1", "2", "3-14", "15", "16", "17", "18-30", "31", "32", "33", "34", "35", "36-46", "47", "48", "49", "50-62",
-           "63", "64", "65", "66-127", "128-400", "1969 or more"]
+LENGTHS = {"0": 0, "1": 1, "2": 2, "3-14": (3, 14), "15": 15, "16": 16, "17": 17, "18-30": (18, 30), "31": 31, "32": 32, "33": 33, "34": 34,
+           "35": 35, "36-46": (36, 46), "47": 47, "48": 48, "49": 49, "50-62": (50, 62), "63": 63, "64": 64, "65": 65, "66-127": (66, 127),
+           "128-400": (128, 400), "401-1968": (401, 1968), "1969 or more": (1969, 5000)}
 KINDS = ["reset", "ir", "dr", "zero ir", "zero dr", "idle", "walk", "cut call", "thread stopped", "unplugged"]
-RATES = ["fastest", "5-8", "9-64", "65 or more"]
+RATES = {"fastest": 4, "5-8": (5, 8), "9-64": (9, 64), "65 or more": (65, 1000)}
 
-
-def length_bin(n):
-    for name in LENGTHS:
-        low, _, high = name.partition("-")
-        if name.isdigit() and n == int(name) or high and int(low) <= n <= int(high):
-            return name
-    return "1969 or more" if n >= 1969 else None
-
-
-def rate_bin(div):
-    return RATES[0] if div == 4 else RATES[1] if div < 9 else RATES[2] if div < 65 else RATES[3]
-
-
-@CoverPoint("jtag.arc", xf=lambda state, tms: (state, tms), bins=[(s, t) for s in STATES for t in (0, 1)])
-def cover_step(state, tms):
-    """J1"""
-
-
-@CoverPoint("jtag.reset5_from", bins=list(STATES))
-def cover_reset(state):
-    """J2"""
-
-
-@CoverPoint("jtag.scan.ir", xf=lambda ir, n, div, data, devices, bypassed, turn: ir, bins=[False, True])
-@CoverPoint("jtag.scan.length", xf=lambda ir, n, div, data, devices, bypassed, turn: length_bin(n), bins=LENGTHS)
-@CoverPoint("jtag.scan.mod16", xf=lambda ir, n, div, data, devices, bypassed, turn: n % 16, bins=list(range(16)))
-@CoverPoint("jtag.scan.rate", xf=lambda ir, n, div, data, devices, bypassed, turn: rate_bin(div), bins=RATES)
-@CoverPoint("jtag.scan.data", xf=lambda ir, n, div, data, devices, bypassed, turn: data,
-            bins=["zeros", "ones", "alternate", "one bit", "random"])
-@CoverPoint("jtag.scan.devices", xf=lambda ir, n, div, data, devices, bypassed, turn: devices, bins=[1, 2, 3, 4, 5])
-@CoverPoint("jtag.scan.bypassed", xf=lambda ir, n, div, data, devices, bypassed, turn: bypassed, bins=["none", "some", "all"])
-@CoverPoint("jtag.scan.turn", xf=lambda ir, n, div, data, devices, bypassed, turn: turn, bins=[0, 1, 2, 3])
-@CoverCross("jtag.scan.length_rate", items=["jtag.scan.length", "jtag.scan.rate"])
-@CoverCross("jtag.scan.length_data", items=["jtag.scan.length", "jtag.scan.data"])
-@CoverCross("jtag.scan.length_devices", items=["jtag.scan.length", "jtag.scan.devices"])
-@CoverCross("jtag.scan.turn_rate_mod16", items=["jtag.scan.turn", "jtag.scan.rate", "jtag.scan.mod16"])
-def cover_scan(ir, n, div, data, devices, bypassed, turn):
-    """J9, J11, J12, J16, J17, J20, J21. turn: TIME mod 4 minus the thread at the first edge of TCK."""
-
-
-@CoverPoint("jtag.pair.before", xf=lambda before, after: before, bins=KINDS)
-@CoverPoint("jtag.pair.after", xf=lambda before, after: after, bins=KINDS)
-@CoverCross("jtag.pair_both", items=["jtag.pair.before", "jtag.pair.after"])
-def cover_pair(before, after):
-    """J24"""
-
-
-@CoverPoint("jtag.set.delay", xf=lambda delay_ns, *_: "zero" if delay_ns < 1 else "middle" if delay_ns < 13 else "longest",
-            bins=["zero", "middle", "longest"])
-@CoverPoint("jtag.set.rate", xf=lambda d, div, *_: rate_bin(div), bins=RATES)
-@CoverPoint("jtag.set.thread", xf=lambda d, div, thread, *_: thread, bins=list(range(8)))
-@CoverPoint("jtag.set.pull", xf=lambda d, div, thread, pull, *_: pull, bins=[0, 1])
-@CoverPoint("jtag.set.neighbours", xf=lambda d, div, thread, pull, neighbours, reading: neighbours, bins=[False, True])
-@CoverPoint("jtag.set.reading", xf=lambda d, div, thread, pull, neighbours, reading: reading, bins=[False, True])
-@CoverCross("jtag.set.delay_rate", items=["jtag.set.delay", "jtag.set.rate"])
-@CoverCross("jtag.set.load", items=["jtag.set.neighbours", "jtag.set.reading", "jtag.set.rate"])
-def cover_settings(delay_ns, div, thread, pull, neighbours, reading):
-    """J6, J7, J21, J23"""
-
-
-@CoverPoint("jtag.after_reset", bins=["idcode", "bypass", "both kinds in the chain"])
-def cover_after_reset(kind):
-    """J4: a DR scan with no IR scan since the reset."""
-
-
-@CoverPoint("jtag.tck_stop", xf=lambda where, us: (where, "short" if us < 20 else "long"),
-            bins=[(w, t) for w in ("idle", "inside a scan", "other state") for t in ("short", "long")])
-def cover_stop(where, us):
-    """J8"""
-
-
-@CoverPoint("jtag.idle", xf=lambda n: n if n < 2 else "2-15" if n < 16 else "16", bins=[1, "2-15", "16"])
-def cover_idle(n):
-    """J18"""
-
-
-@CoverPoint("jtag.stuck", xf=lambda level, call: (level, call), bins=[(v, c) for v in (0, 1) for c in ("ids", "ir", "dr")])
-def cover_stuck(level, call):
-    """J22"""
+STEP = sessions.Group("jtag.step", {"state": list(STATES), "tms": [0, 1]}, crosses=[("state", "tms")])      # J1
+RESET = sessions.Group("jtag.reset5", {"from": list(STATES)})                                               # J2
+# J9, J11, J12, J16, J17, J20, J21. turn: turn of the chip at the first edge of TCK, from the one of the thread
+SCAN = sessions.Group("jtag.scan", {
+    "ir": [True, False], "length": LENGTHS, "mod16": list(range(16)), "rate": RATES, "data": ["zeros", "ones", "alternate", "one bit", "random"],
+    "devices": [1, 2, 3, 4, 5], "bypassed": ["none", "some", "all"], "turn": [0, 1, 2, 3]},
+    crosses=[("length", "rate"), ("length", "data"), ("length", "devices"), ("turn", "rate", "mod16")])
+PAIR = sessions.Group("jtag.pair", {"before": KINDS, "after": KINDS}, crosses=[("before", "after")])        # J24
+SETTINGS = sessions.Group("jtag.set", {                                                                     # J6, J7, J21, J23
+    "delay": {"zero": (0, 0.999), "middle": (1, 13), "longest": (13.001, 15)}, "rate": RATES, "thread": list(range(8)), "pull": [0, 1],
+    "neighbours": [True, False], "reading": [True, False], "turn": sessions.TURN, "part": sessions.PART},
+    crosses=[("delay", "rate"), ("neighbours", "reading", "rate"), ("turn", "part")])
+AFTER_RESET = sessions.Group("jtag.after_reset", {"first": ["idcode", "bypass", "both kinds in the chain"]})  # J4: a DR scan, no IR scan before
+STOP = sessions.Group("jtag.tck_stop", {"where": ["idle", "inside a scan", "other state"], "us": {"short": (0, 19), "long": (20, 1000)}},
+                      crosses=[("where", "us")])                                                            # J8
+IDLE = sessions.Group("jtag.idle", {"clocks": {"1": 1, "2-15": (2, 15), "16": 16}})                         # J18
+STUCK = sessions.Group("jtag.stuck", {"level": [0, 1], "call": ["ids", "ir", "dr"]}, crosses=[("level", "call")])   # J22
 
 
 # ---- the outside -------------------------------------------------------------------------------------------------------
@@ -163,22 +73,9 @@ class Plug(Tap):
         self.do = Wire()
 
     def __setattr__(self, name, value):
-        if name == "data" and FAULT == "bit_15_stays":
+        if name == "data" and sessions.PLANT == "bit_15_stays":
             value = value & ~0x8000 | self.__dict__.get("data", 0) & 0x8000
         super().__setattr__(name, value)
-
-
-NOISE = """
-top:    ld    r0, [0]
-        st    r0, [1]
-        st    r0, [2]
-        addi  r0, 7
-        ld    r1, SYS.PINS
-        ld    r2, [3]
-        jmp   top
-"""
-BUS_ONLY = "top:\n" + "ld r0, [0]\n" * 255 + "jmp top\n"
-SAFE = [isa.sys_address(n) for n in ("TIMEL", "TIMEH", "PINS", "PC0", "FLAGS", "HEV")] + [0x403, 0x404, 0x503, 0x504]
 
 
 def pattern(pick, n):
@@ -194,17 +91,9 @@ def lists(n):
     return -(-(3 + -(-(n - 1) // 16)) // jtag.MAX_PAIRS)
 
 
-def raises(error, function, *args, **kw):
-    try:
-        function(*args, **kw)
-    except error:
-        return True
-    return False
-
-
-class Session:
-    def __init__(self, dut, seed):
-        self.dut, self.seed, self.pick = dut, seed, random.Random(seed)
+class Talk:
+    def __init__(self, dut, s):
+        self.dut, self.s, self.seed, self.pick = dut, s, s.seed, s.rng
         pick = self.pick
         self.clusters = 1 if RTL else pick.choice((1, 2))
         self.cluster, self.thread = pick.randrange(self.clusters), pick.randrange(4)
@@ -215,7 +104,7 @@ class Session:
         self.delay_ns = pick.choice((0.3, pick.uniform(1, 13), 14.4))
         self.pull = pick.randrange(2)
         self.neighbours, self.reading = pick.random() < 0.5, pick.random() < 0.5
-        self.before, self.now, self.fresh = "reset", "start", False
+        self.before, self.fresh = "reset", False
         self.choose_pins()
 
     def choose_pins(self):
@@ -230,11 +119,8 @@ class Session:
         program = jtag.add(board, cluster=self.cluster, threads=self.thread, group=group, pins=self.pins, div=self.div, mid=self.mid)
         sources = {(self.cluster, self.thread): program}
         if self.neighbours:
-            noise = assemble(pick.choice((NOISE, BUS_ONLY)))
             for c in range(self.clusters):
-                for t in range(4):
-                    if (c, t) != (self.cluster, self.thread):
-                        board.thread(t, noise, group=(group + 1) % 4, cluster=c)
+                sessions.busy_neighbours(board, assemble, [t for t in range(4) if (c, t) != (self.cluster, self.thread)], c, (group + 1) % 4)
         return board, sources
 
     def plug(self, chip):
@@ -266,8 +152,6 @@ class Session:
             chip.spawn(tap.run())
         chip.spawn(self.checker.run())
         self.tck = tck
-        if os.getenv("TELL"):
-            chip.spawn(self.tell(tck, tms, tdi))
 
     async def call(self, name, *args, **kw):
         """A call of the driver, as blocking code of the host computer."""
@@ -287,7 +171,7 @@ class Session:
     # ---- what a session does --------------------------------------------------------------------------------------
     async def do_reset(self):
         rate = self.rate()
-        cover_reset(self.chain.state)
+        self.s.cover(RESET, **{"from": self.chain.state})
         await self.call("reset", **rate)
         self.chain.walk((1, 1, 1, 1, 1, 0))
         self.fresh = True
@@ -301,11 +185,11 @@ class Session:
         kw = {"check_capture": check} if ir else {}
         got = await self.call("scan_ir" if ir else "scan_dr", value, n, **kw, **rate)
         assert got == expected, f"{'IR' if ir else 'DR'} scan of {n} bits: 0x{got:x}, not 0x{expected:x}"
-        cover_scan(ir, n, self.div, data, self.devices,
-                   "none" if not bypassed else "all" if bypassed == self.devices else "some", await turn)
+        self.s.cover(SCAN, ir=ir, length=n, mod16=n % 16, rate=self.div, data=data, devices=self.devices, turn=await turn,
+                     bypassed="none" if not bypassed else "all" if bypassed == self.devices else "some")
         if self.fresh and not ir:
             kinds = {d.home is None for d in chain.devices}
-            cover_after_reset("both kinds in the chain" if len(kinds) == 2 else "bypass" if kinds.pop() else "idcode")
+            self.s.cover(AFTER_RESET, first="both kinds in the chain" if len(kinds) == 2 else "bypass" if kinds.pop() else "idcode")
         self.fresh = False
 
     async def first_edge(self):
@@ -342,7 +226,7 @@ class Session:
         n = self.pick.choice((1, 2, self.pick.randrange(3, 16), 16))
         await self.call("tms", 0, n, **self.rate())
         self.chain.walk([0] * n)
-        cover_idle(n)
+        self.s.cover(IDLE, clocks=n)
 
     async def do_walk(self):
         """Any way through the states, in words of TMS. It can stop anywhere, and then a reset or a way to Idle follows."""
@@ -355,8 +239,8 @@ class Session:
             if pick.random() < 0.2:
                 us = pick.choice((1, 5, 50))
                 await delay(us * 1000)
-                cover_stop("inside a scan" if self.chain.state[:5] in ("shift", "pause") else "idle" if self.chain.state == "idle"
-                           else "other state", us)
+                self.s.cover(STOP, us=us, where="inside a scan" if self.chain.state[:5] in ("shift", "pause") else
+                             "idle" if self.chain.state == "idle" else "other state")
         self.fresh = False
         if pick.random() < 0.5:
             return await self.do_reset()
@@ -425,18 +309,12 @@ class Session:
         job = self.chip.spawn(self.chip.host(self.attempt, value, n))
         await delay(self.pick.randrange(1000, 90_000 + n * self.div * 17))
         await self.chip.stop(self.thread, self.cluster)
-        if os.getenv("TELL"):
-            print(f"stopped at {self.chip.clock}", flush=True)
         await delay(self.pick.randrange(100, 60_000))
         await self.chip.start(self.thread, self.cluster)
-        if os.getenv("TELL"):
-            print(f"started at {self.chip.clock}", flush=True)
         got = await job
         if got is None:
-            await self.adopt()
-            if os.getenv("TELL"):
-                print(f"cut: {n} bits, {lists(n)} lists, {self.said}, {self.chip.report.violations}", flush=True)
-            return
+            self.s.note(f"cut: {n} bits, {lists(n)} lists, {self.said}")
+            return await self.adopt()
         expected = self.chain.scan(value, n)
         assert got == expected, (f"the thread was stopped, no error, and 0x{got:x} instead of 0x{expected:x}. Sent 0x{value:x}, "
                                  f"on the wire {self.checker.scans[-1:]}")
@@ -456,7 +334,7 @@ class Session:
         self.chain.stuck = self.pull
         known = len(self.chip.report.violations)
         for call in self.pick.sample(("ids", "ir", "dr"), 2):
-            cover_stuck(self.pull, call)
+            self.s.cover(STUCK, level=self.pull, call=call)
             if call == "dr":
                 await self.do_scan(False, 20, 0x5A5A5, "random")
                 continue
@@ -476,18 +354,6 @@ class Session:
         await self.do_reset()
 
     # ----------------------------------------------------------------------------------------------------------------
-    async def tell(self, tck, tms, tdi):
-        """TELL=1: each clock of TCK, to look at one seed."""
-        while True:
-            await tck.rising()
-            print(f"{self.chip.clock}: TMS {tms.read()} TDI {tdi.read()} {self.checker.state}", flush=True)
-
-    async def read_all_the_time(self):
-        pick = random.Random(self.seed + 1)
-        while True:
-            await delay(pick.choice((1, pick.randrange(1, 20_000))))
-            await self.chip.read(pick.randrange(self.clusters), pick.choice(SAFE))
-
     async def compare(self):
         """Every scan of the wires is one that we asked for, once, in order. And the devices hold what we sent."""
         await delay(300)
@@ -498,18 +364,17 @@ class Session:
             assert tap.data == device.registers[Tap.DATA][1], f"device {k} holds 0x{tap.data:x}"
         self.chip.report.clean()
         for state, tms in self.chain.seen:
-            cover_step(state, tms)
+            self.s.cover(STEP, state=state, tms=tms)
         self.chain.seen.clear()
 
     async def run(self, steps):
         pick = self.pick
-        phase = pick.choice((pick.randrange(4), pick.uniform(0, 4)))
-        os.environ["QUARTET_PHASE"] = f"{phase:.4f}"
-        os.environ["QUARTET_SEED"] = str(self.seed)
         board, sources = self.build()
         routes = {self.pins[n]: k for k, n in enumerate(("tck", "tms", "tdi", "tdo"))}
         options = {} if RTL else {"aperture_ps": pick.choice((0, 100)), "seed": self.seed}
-        cover_settings(self.delay_ns, self.div, self.cluster * 4 + self.thread, self.pull, self.neighbours, self.reading)
+        self.s.note(str(self))
+        self.s.cover(SETTINGS, delay=self.delay_ns, rate=self.div, thread=self.cluster * 4 + self.thread, pull=self.pull, neighbours=self.neighbours,
+                     reading=self.reading, turn=int(self.s.phase), part=self.s.phase % 1)
         longest = jtag.MAX_PAIRS
         jtag.MAX_PAIRS = pick.choice((longest, longest, pick.randrange(3, 12)))     # short lists: TCK stops inside of a scan
         try:
@@ -517,11 +382,13 @@ class Session:
                             host_hz=pick.choice((1e6, 8e6, 8e6, 9.9e6)), **options) as chip:
                 self.chip = chip
                 chip.pull(self.pins["tdo"], self.pull, pick.choice((0, 5)))
+                chip.spawn(self.s.watch(chip))
+                await clear_memory(chip, self.clusters)
                 await chip.load(board, sources)
                 self.plug(chip)
                 await delay(pick.uniform(100, 400))
                 if self.reading:
-                    chip.spawn(self.read_all_the_time())
+                    chip.spawn(sessions.host_reads(chip, self.s, self.cluster))
                 await self.do_reset()
                 await delay(300)
                 self.chain.scans.clear()                                # in the first state nobody knows what was in the chain
@@ -531,8 +398,8 @@ class Session:
                 for _ in range(steps):
                     await delay(pick.choice((0.001, pick.uniform(0, 100), pick.uniform(0, 30_000))))
                     kind = pick.choices(KINDS, (3, 12, 24, 1.5, 1.5, 2, 4, 2, 2, 1))[0]
-                    cover_pair(self.before, kind)
-                    self.now = kind
+                    self.s.cover(PAIR, before=self.before, after=kind)
+                    self.s.note(f"{kind}, from {self.chain.state}")
                     await getattr(self, "do_" + kind.replace(" ", "_"))()
                     self.before = kind
                     await self.compare()
@@ -540,20 +407,14 @@ class Session:
             jtag.MAX_PAIRS = longest
 
     def __str__(self):
-        return (f"seed {self.seed}: cluster {self.cluster} thread {self.thread}, div {self.div} mid {self.mid}, {self.devices} devices, "
+        return (f"cluster {self.cluster} thread {self.thread}, div {self.div} mid {self.mid}, {self.devices} devices, "
                 f"TDO after {self.delay_ns:.1f} ns, pull {self.pull}, neighbours {self.neighbours}, reading {self.reading}")
 
 
+async def session(dut, s):
+    await Talk(dut, s).run(12 if RTL else 60)
+
+
 @cocotb.test()
-async def sessions(dut):
-    failed = []
-    for seed in range(SEED, SEED + SESSIONS):
-        session = Session(dut, seed)
-        text = str(session)
-        print(f"session {text}", flush=True)
-        try:
-            await session.run(12 if RTL else 60)
-        except Exception as error:
-            failed.append(seed)
-            print(f"FAILED {text}\n   {session.now} after {session.before}: {type(error).__name__}: {str(error)[:400]}", flush=True)
-    assert not failed, f"{len(failed)} of {SESSIONS} sessions failed: {failed}"
+async def random_sessions(dut):
+    await sessions.run(dut, "jtag", session, limit_ms=400)
