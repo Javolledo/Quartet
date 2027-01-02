@@ -27,6 +27,7 @@ The output of each run is in [`results/`](results), also of those that fail.
 | 4 | `c855a22` | The same on another board of the same kind: **10 of 10** |
 | 5 | `688bc3f` | The flash of the card, with its own bitstream: **T0 to T2 and T9 to T12 passed, 7 of 7**, with every negative control noticed. The flash is the same before and after |
 | 6 | `bcb866d` | The same RTL at **60 MHz**, all tests after one load, on another board than run 5: **13 of 14, so the run has not passed.** T8a failed: one of 11 reads of the thermometer gave an old value. The flash is the same before and after. [Result](#result-run-6) |
+| 7 | `c881a05` | Run 6 again on the same board, with more for the thermometer in T8a: **13 of 14, so the run has not passed.** T8a failed: 3 of 11 orders Convert T were not carried out, and the recording of the wire could not tell why. The flash is the same before and after. [Result](#result-run-7) |
 
 Between runs 2 and 3 each test was tried alone on the loaded card ([`trials.txt`](results/trials.txt)). The chip passed. What
 was corrected, all of it outside the chip:
@@ -560,7 +561,7 @@ does not have `CNT_CONV`, the number of orders that the program has carried out.
 shows only in the first one.
 
 **What would tell them apart,** in another run: the host sets a new value before each read, and the log has `CNT_CONV` and `CNT_READ` of the program. And a recording of the wire for a read in
-which they differ. That is [run 7](#run-7-planned), and [a simulation of this order](#the-first-convert-t-simulated) came first.
+which they differ. That was [run 7](#result-run-7), which could not tell them apart either, and [a simulation of this order](#the-first-convert-t-simulated) came first.
 
 **When the data of the flash comes back.** At 30 MHz on the wire the sample 16.7 ns after the edge is right too, and the one at the edge is not. So on this card, for one block, the way
 back is shorter than 16.7 ns, where the sum of the worst cases says 27.4.
@@ -620,6 +621,44 @@ The other conditions of T8a are as before, and no other test changes. A lost ord
 
 **What may go wrong with it:** the recorder has never run on a Pi 5, only on Linux in a container. How often it looks there is a guess, 1 to 2 µs. It takes one of the four cores, so the Pi is busier than in run 6.
 If it is blind too often and an order is lost, the run fails and does not tell the cause.
+
+### Result: run 7
+
+**13 of 14, so the run has not passed.** 2 January 2027, 04:47:39 to 04:59:20 UTC, the card of run 6, the scripts of public commit `c881a05`. **T8a failed: in 3 of 11 reads of the thermometer the order
+Convert T was not carried out, and Linux got the temperature of the read before, with a right CRC. The recording could not tell whether Linux had spoiled these three, so none is excused.**
+Log: [`run7.txt`](results/run7.txt), and the flash before and after: [`run7-dumps.txt`](results/run7-dumps.txt), both times `884fafb1…3c3e`. Every negative control was noticed, the guard had released the flash
+at the end, and the Pi was as before.
+
+The other 13 passed as in run 6: 59,999,130 Hz and a TCK of 274 to 303 kHz; 100 of 100 reads of each driver in T6 and T7, and 19 of 20 of the DHT11; the infrared and the DHT11 of T8a right after 10 of 10
+swaps, with 97 reads of the memory and 195 of the temperature; in T8b not one byte of 13,084 lost; the flash read at up to 30 MHz.
+
+**What the recording gave:**
+
+- 6,418 edges in the 9.1 s of the 11 reads, and **733 moments of more than 5 µs without a look**, about 80 in each second.
+- One look took about 3 µs, and not the 1 to 2 that we had guessed. This comes from the uncertainty of the lows in the log, 6 to 7 µs for the two edges together. The time of a look itself is not in the log, which is our omission, and
+  nor are the edges: only what the judge said of them.
+- **It did not recognise one good order, not even in the 8 reads with the right temperature.** For seven of them it says "unknown": a 1 that Linux wants low for 6 µs was seen low for between 8 to 11 and 15 to 17 µs, and the
+  judge accepts 15 at most. In the eighth a 0 was low for 139 to 146 µs, more than the data sheet allows, and the chip took it. So "0 missed" in the log says nothing: a good order that the chip had missed would not have been seen either.
+
+**What the counters of the program give.** `CNT_RESET` counts each low of more than 384 µs. A read that nobody disturbs has two, one before each order:
+
+| Reads | Resets in each | `CNT_CONV` | Temperature |
+|---|---|---|---|
+| 6 | 2 | +1 | right |
+| 2 | 4 | +1 | right |
+| 3 | 3, 5 and 6 | the same | **the old one** |
+
+So in all three there were more resets than Linux sends for one good read, and the recording has pieces of 24 to 49 bits between them, where an order has 80. In the first of the three it has 49 bits, with a low of 252 to 258 µs, then a
+reset, then 24 bits.
+
+**What we infer, and it is not proved:** Linux held the wire low for more than 384 µs in the middle of the order, and that is a reset for the chip. [The simulation](#the-first-convert-t-simulated) gives this result for such a
+low. No read with the resets of a good one lost its order. But the pass condition asks for a recording that shows it, and this one does not. The chip is not cleared by this run.
+
+**More orders were lost than in run 6,** 3 of 11 and not 1 of 11, though in run 6 only the first read could show it. The recorder kept one core of the Pi busy with a higher priority, and that may have made it worse: a guess.
+
+There is no run 8 planned.
+
+**One difference with the commands above:** after the Reset the site checks its board by itself. The second dump waited until that had ended and `look.py` found nobody.
 
 ### Checked without the board
 
