@@ -1283,6 +1283,20 @@ TROUTES = {TSDA: 0, TSCL: 1}
 
 
 @cocotb.test()
+async def target_short_answer(dut):
+    """The controller releases its acknowledge at the fall, even after an odd register."""
+    content = bytes([0xA5, 1, 0x3C, 0x96])
+    async with Chip(dut, TROUTES, ppm=-100) as chip:
+        bench = TargetBench(chip, "fast", rise_ns=0, check=False, registers=content)
+        await bench.load()
+        times = device.I2cErrorInjection(low=1e6 / 492 - 601, high=601, hold=0, hd_sta=601, su_sta=601)
+        for i in range(5):
+            await delay(17 * i + 1)
+            result = await bench.transfer(SENSOR, [0], read=4, inject=times)
+            assert bytes(result.data) == content, result
+
+
+@cocotb.test()
 @cocotb.parametrize(mode=["standard", "fast", "fast_plus"] if MODEL else ["fast", "fast_plus"])
 async def target_use(dut, mode):
     """Case 1, the other role: a controller writes registers, reads them with a repeated START and without a register

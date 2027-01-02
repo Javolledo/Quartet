@@ -108,31 +108,30 @@ sending:
 first:  or r1, r3
         mov osr, r1
         ldi r4, 9                   ; our acknowledge, and the eight bits
+transmit:
         call rest
 ; The next byte is fetched before the controller answers, into r1: osr gets it only if the byte was acknowledged. The
 ; clock of the answer is watched like a bit, and it has to be reached early, so nothing is called on the way.
 send:   addi r0, 1
         andi r0, 0xFF
         tsti r0, 1
-        bnz low_byte
+        bz high_byte
+        ld r1, [SNAP]
+        swap r1, r1
+        jmp picked
+high_byte:
         shr r2, r0
-        addi r2, 127
-        addi r2, REGISTERS - 127
+        addi r2, REGISTERS - 256    ; own takes the low byte. Subtracting 128 saves an instruction
         own r2, r2
         ld r1, [r2]
         st r1, [SNAP]
-        jmp picked
-low_byte:
-        ld r1, [SNAP]
-        swap r1, r1
 picked: or r1, r3
         ldi r4, 1
         call answer
         tsti isr, 1
         bnz idle                    ; refused: nothing went out at the fall, what is left in osr is ones
         ldi r4, 8
-        call rest
-        jmp send
+        jmp transmit
 
 ; r2 = address of the word of register r0
 word:   shr r2, r0
@@ -145,22 +144,14 @@ word:   shr r2, r0
 answer: waitp SCL, 1
         waitp SCL, 1
         in SDA, msb
+        in SDA, msb                 ; sample twice before the controller can release SDA at the fall
+        andi isr, 3
+        bz answered
+        cmpi isr, 3
+        bz from_high                ; refused
+        in SDA, msb                 ; the two differed
         tsti isr, 1
-        bz answered_low
-        tstp SDA, 1
-        bnz from_high               ; refused
-        tstp SDA, 1
         bnz from_high
-        addi isr, -1
-        mov osr, r1
-        jmp from_low
-answered_low:                       ; as at looks_low, but nothing is loaded before the 0 is sure: a low spike on a
-        tstp SDA, 0                 ; refusal would drive its first bit
-        bnz answered
-        tstp SDA, 0
-        bnz answered
-        addi isr, 1                 ; it was a 1
-        jmp from_high
 answered:
         mov osr, r1
         jmp from_low
