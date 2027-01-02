@@ -662,13 +662,14 @@ class Rig:
         """The user gives frames to the chip, and takes some of them back."""
         rng = self.rng
         for _ in range(count):
-            late = rng.randrange(2, 11) if rng.random() < .15 else 0
+            late, patience = rng.randrange(2, 11) if rng.random() < .15 else 0, 600      # half bits: others may never leave the bus free
             if not late:
                 await delay(rng.choice((.01, rng.random() * 20, rng.random() * 200)) * self.bit)
             while self.hold or self.off:
                 await delay(10 * self.bit)
             # A start that is some bits late, right after the last frame. By chance nearly all of them come in the first bits
-            while late and not (self.ref.state == "idle" and self.ref.quiet >= late) and not self.hold and not self.off:
+            while late and patience and not (self.ref.state == "idle" and self.ref.quiet >= late) and not self.hold and not self.off:
+                patience -= 1
                 await delay(.5 * self.bit)
             m = self.message(True)
             before, self.given = self.sent, m
