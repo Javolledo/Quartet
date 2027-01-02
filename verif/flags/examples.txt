@@ -1,21 +1,21 @@
 # Old event flags in examples/**/*.s (checked with python -m quartet.flags).
 # waits = total `waite` and `teste` instructions in the assembled program.
 # Pins for lin/* and ps2/* come from verif/timing/examples.txt.
-# Summary: 91 files (89 standalone, 2 parts), 34 files with findings.
+# Summary: 91 files (89 standalone, 2 parts), 0 files with findings.
 
 file                                   waits  findings (line: flags)
 --------------------------------------------------------------------------------
-avr_pdi/avr_pdi.s                          1  32: LU.RXF
+avr_pdi/avr_pdi.s                          1  -
 avr_pdi/target.s                          11  -
 board/intruder.s                           0  -
 board/thief.s                              0  -
 bus_family/port.s                          0  -
 bus_family/sdcard.s                        4  -
-bus_family/shift.s                         4  33: LU.EV0
+bus_family/shift.s                         5  -
 bus_family/smbus.s                         0  - [unknown jr at line 162]
-can/can.s                                 11  -
-cjtag/cjtag.s                              4  32: MAIL0
-cjtag/front.s                              3  99: MAIL0, MAIL1, LU.EV1, LUX.RXF, LUX.EV0, LUX.EV1
+can/can.s                                 13  -
+cjtag/cjtag.s                              4  -
+cjtag/front.s                              3  -
 clocked_family/ac97.s                      2  -
 clocked_family/aud_probe.s                 0  -
 clocked_family/aud_source.s                0  -
@@ -25,30 +25,30 @@ clocked_family/maple.s                    11  -
 clocked_family/mw93.s                     13  -
 clocked_family/sda.s                       0  -
 clocked_family/sle_card.s                  0  -
-clocked_family/sle_reader.s                1  17: MAIL0
+clocked_family/sle_reader.s                1  -
 clocked_family/tdm.s                       4  -
 clocked_family/tlc5620.s                   2  -
 coded_family/pjdl_in.s                     0  -
 coded_family/sdq_battery.s                 0  -
-coded_family/swim.s                        1  28: MAIL0
+coded_family/swim.s                        1  -
 coded_family/swim_device.s                 0  - [unknown jr at line 148, 175]
-coded_family/vpw_out.s                     1  16: MAIL0
+coded_family/vpw_out.s                     1  -
 dcf77/receive.s                            0  -
 dcf77/send.s                               0  -
 em4305/reader.s                            0  -
 em4305/tag.s                               0  -
 eth10/eth10.s                              8  -
-external_clock/i2s_receive.s               6  8: MAIL0
-external_clock/spi_ends.s                  3  14: MAIL0
-external_clock/spi_listen.s                6  10: MAIL0
+external_clock/i2s_receive.s               6  -
+external_clock/spi_ends.s                  3  -
+external_clock/spi_listen.s                6  -
 external_clock/spi_stream.s                4  -
-i2c/controller.s                           1  59: MAIL0
+i2c/controller.s                           1  -
 i2c/target.s                               0  -
 i2c/target_unit.s                         13  -
 i2s/i2s.s                                  3  - [unknown jr at line 154]
 i2s/i2s_controller.s                       3  -
 ir_rc5/ir_rc5.s                            2  -
-jtag/jtag.s                                4  34: MAIL0
+jtag/jtag.s                                4  -
 jtag_target/jtag_target.s                  8  - [unknown jr at line 140]
 jtag_target/long.s                         -  part (appended to jtag_target/jtag_target.s)
 jtag_target/mailbox.s                      -  part (appended to jtag_target/jtag_target.s)
@@ -56,43 +56,43 @@ jtag_target/trst.s                         0  -
 lin/commander.s                            0  -
 lin/responder.s                            0  -
 linux_board/dht11.s                        6  -
-linux_board/ds18b20.s                      7  37: LU.RXF, LU.EV0
+linux_board/ds18b20.s                      8  -
 linux_board/i2c_bus.s                     13  -
 linux_board/nec_tx.s                       5  -
-linux_board/rtc_ds1307.s                   1  44: MAIL0
+linux_board/rtc_ds1307.s                   1  -
 mdio/phy.s                                10  -
-mdio/station.s                             5  42: MAIL0
+mdio/station.s                             5  -
 onewire/onewire.s                          4  -
 ps2/host.s                                 0  -
 ps2/keyboard.s                             0  -
 pulse_family/am230x_wake.s                 0  -
 pulse_family/cec_in.s                      0  -
-pulse_family/cec_out.s                     1  27: MAIL0
-pulse_family/pulse_in.s                    2  163: LU.RXF, LU.EV0 [unknown jr at line 124, 238]
-pulse_family/pulse_out.s                   2  21: MAIL0; 78: MAIL1
+pulse_family/cec_out.s                     1  -
+pulse_family/pulse_in.s                    2  - [unknown jr at line 124, 238]
+pulse_family/pulse_out.s                   3  -
 sdcard_sd/card_cmd.s                       7  -
-sdcard_sd/card_dat.s                      14  31: MAIL0
-sdcard_sd/host_cmd.s                       7  33: MAIL0
-sdcard_sd/host_dat.s                      10  21: MAIL0
-spacewire/capture.s                       16  11: LU.RXF
+sdcard_sd/card_dat.s                      15  -
+sdcard_sd/host_cmd.s                       7  -
+sdcard_sd/host_dat.s                      10  -
+spacewire/capture.s                       16  -
 spacewire/receive.s                        7  -
-spacewire/schedule.s                       5  7: MAIL1
-spacewire/transmit.s                       7  12: MAIL1
+spacewire/schedule.s                       6  -
+spacewire/transmit.s                       8  -
 spdif/spdif_rx.s                           7  -
 spdif/spdif_tx.s                           7  -
-spi/spi.s                                 14  43: MAIL0
-spi_flash/spi_flash.s                     62  313: LU.RXF; 332: LU.RXF
+spi/spi.s                                 14  -
+spi_flash/spi_flash.s                     62  -
 spi_tap/tap.s                             17  -
-spi_tap/trigger.s                         28  60: LU.EV0 [unknown jr at line 57, 120]
+spi_tap/trigger.s                         28  - [unknown jr at line 57, 120]
 spi_target/spi_target.s                   23  -
 standby/uart_tx.s                          0  -
 standby/uart_tx_v2.s                       0  -
-swd/swd.s                                  4  43: MAIL0
-uart/uart.s                                1  27: LU.RXF
-uart_messages/uart_messages.s              1  90: LU.RXF
-usb/usb.s                                  5  128: LU.EV0, LU.EV1 [unknown jr at lines 197, 323]
-usb_full/answer.s                          8  42: MAIL0, MAIL1 [unknown jr at line 48]
-usb_full/control.s                         2  75: MAIL0, MAIL1 [unknown jr at line 201]
+swd/swd.s                                  4  -
+uart/uart.s                                1  -
+uart_messages/uart_messages.s              1  -
+usb/usb.s                                  5  - [unknown jr at lines 197, 323]
+usb_full/answer.s                          9  - [unknown jr at line 49]
+usb_full/control.s                         3  - [unknown jr at line 202]
 usb_full/receive.s                        15  -
-xy2_100/receive.s                          9  11: MAIL0; 15: LU.RXF; 17: LU.EV0
+xy2_100/receive.s                         10  -
 xy2_100/send.s                             1  -
