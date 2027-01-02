@@ -132,20 +132,6 @@ def arbitration_end(wire):
 device.encode = odd_encode
 
 
-class FalseStart(Exception):
-    """The bus was dominant for a moment, and recessive again in the sample point: not a start of frame."""
-
-
-class Clock(device.Clock):
-    """The model takes the edge alone for a start of frame, and then answers a short pulse with an error flag."""
-
-    async def bit(self, drive=None, sof=False):
-        level = await super().bit(drive, sof)
-        if sof and drive and level:
-            raise FalseStart
-        return level
-
-
 class Monitor:
     """Samples both sides of the chip once for each bit and asks the reference. Its clock is that of the chip.
 
@@ -381,8 +367,6 @@ class Rig:
         self.hand = chip.wire(bus, 3)
         timing = device.Timing(rate=c["rate"])
         self.nodes = [device.Node(chip.wire(bus, i), Timebase(c["node_ppm"][i], c["jitter"], seed=i + 1), timing) for i in range(c["nodes"])]
-        for node in self.nodes:
-            node.clock = Clock(node.bus, node.clock.time, timing)
         if self.two:
             self.out, self.near, self.view = chip.wire("uio5"), chip.wire(bus, 2), chip.wire("ui3", 0)
             chip.spawn(self.transceiver())
@@ -657,7 +641,7 @@ class Rig:
                 node.overloads = rng.randrange(1, 3)
             try:
                 result = await node.attempt(mine if not self.hold else None, timeout_ns=rng.choice((3, 30, 100)) * self.bit)
-            except (TimeoutError, FalseStart):
+            except TimeoutError:
                 continue
             if result == "sent":
                 mine = None
@@ -733,14 +717,21 @@ def settings(s):
     return dict(rate=rate, pins="two" if two else "one", thread=rng.randrange(4), neighbours=rng.choice((0, 0, 1, 2, 3)),
                 chip_ppm=rng.choice((0, 100, -100)), nodes=rng.choice((1, 2, 2) if two else (1, 2, 2, 3)),          # a wire has four drivers
                 node_ppm=[sign * rng.choice((0, 0, 500, 6250, 6250 * rng.random())) for _ in range(3)], jitter=rng.choice((0, .05)),
-                delay=rng.choice((0, rng.random() * .2, .2)) if two else 0,
+                delay=rng.choice((0, rng.random() * .2, .2)) if two else 0,         # less when a clock is far away: see `within`
                 tec=rng.choice((0, 0, rng.randrange(100, 128))), rec=rng.choice((0, 0, rng.randrange(100, 128))),
                 errors=rng.choice((0, .3, 1, 3)), load=rng.choice((.05, .3, 1)), slow_host=rng.choice((500, 500, 5000)),
                 lonely=rng.random() < .1, frames=rng.randrange(4, 13), rounds=rng.randrange(1, 4))
 
 
+def within(c):
+    """The delay, the jitter and what a slow clock loses in 11 bits without an edge stay below the largest jump of the chip, a quarter of a
+    bit. Above it the chip may fail: the limits are measured in verif/random/limits/can."""
+    slow = max(abs(ppm) for ppm in c["node_ppm"][:c["nodes"]])
+    return dict(c, delay=max(0, min(c["delay"], .22 - c["jitter"] - 11e-6 * slow)))
+
+
 async def session(dut, s):
-    c = settings(s)
+    c = within(settings(s))
     s.note(f"settings {c}")
     if PLANT:
         plant()

@@ -354,3 +354,21 @@ async def mixed_clocks(dut):
         await stop(task)
         assert m.frames == [frame]
         m.report.clean()
+
+
+@cocotb.test()
+async def short_pulse(dut):
+    """A pulse on the idle bus that is over before the sample point is no start of frame: nobody sends an error flag. A frame that waited
+    at that moment is sent after it, and the others receive it."""
+    for size in (.05, .3, .6):                                  # of a bit. The sample point is later
+        nodes, _, task = await setup(dut)
+        hand, frame = pin(dut, 0, 2), Frame(0x321, b"b")
+        hand.open_drain(0)
+        await Timer(1, "ns")
+        tasks = [cocotb.start_soon(node.attempt(wish)) for node, wish in zip(nodes, (None, frame))]
+        await Timer(round(2000 * size), "ns")
+        hand.open_drain(1)
+        results = [await with_timeout(wait, 3, "ms") for wait in tasks]
+        assert results == ["received", "sent"] and nodes[0].received == [frame], (size, results)
+        assert not any(node.errors or node.flags or node.tec or node.rec for node in nodes), size
+        await stop(task)
