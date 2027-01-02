@@ -34,8 +34,26 @@ a booked time: after a halt an edge can be one clock (16.7 ns) later, and there 
 SCL is low, where SDA passes from one end of the bus to the other. It was identical in 386 read and 4,020 write halting
 clocks.
 
+**Which clock was it?** No wire shows the clock of the chip during an I2C transfer, so the test finds it first, from
+the clock in which a thread stops. `clock_from_any_moment` does that from 64 moments, 1/16 of a clock apart, in the four
+turns of the threads: the halt always came in the clock that was asked for.
+
 **Errors on purpose**, all noticed: thread 1 one clock late; a bit 4 clocks longer; a read of `HEAD` one instruction
 later; a first slot that is not a multiple of 4; another I2C address; another register in the page of thread 1.
+
+## Deadlines
+
+Every one is counted on all paths ([timing](../../verif/timing/README.md)). Clocks left in the worst case:
+
+| Deadline | `uart_tx.s`, bit of 520 | of 128 | `uart_tx_v2.s`, 520 | of 128 |
+|---|---|---|---|---|
+| Start bit, after the look at the ring | 465 | 73 | 433 | 41 |
+| Each wait for the next bit | 460 | 68 | 428 | 36 |
+| A thread that joins: the second of its three waits | 411 | 19 | 411 | 19 |
+
+The first of those three waits can find its time passed, by 105 clocks at most. That is why there are more: no pin moves
+before the next slot. The I2C target books no time. Alone it keeps up to 492 kbit/s ([i2c](../i2c/README.md)); here
+it runs at 400.
 
 ## What a stopped thread leaves
 
