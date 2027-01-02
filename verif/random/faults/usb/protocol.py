@@ -1,0 +1,86 @@
+"""The smallest case of each fault that the random sessions found in examples/usb. Each test fails as long as the fault is there.
+
+    COCOTB_TEST_FILTER=turn_around .venv/bin/python -B verif/bench/run.py verif/random/faults/usb
+"""
+import importlib.util
+import sys
+from pathlib import Path
+
+import cocotb
+
+HERE = Path(__file__).resolve().parents[2] / "usb"
+sys.path.insert(0, str(HERE))
+spec = importlib.util.spec_from_file_location("random_usb", HERE / "protocol.py")
+usb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(usb)
+
+DEVICE = usb.setup_bytes(0x80, 6, 0x0100, 0, 18)
+
+
+def rig(dut, **changes):
+    """The chip and the host of the sessions, without any error: only what `changes` says."""
+    s = usb.sessions.Session("usb fault", 1)
+    settings = dict(thread=0, neighbours=0, hz=60_000_000, wires=("uio0", "uio1"), chip_ppm=0, host_ppm=0, jitter="none", ends=False, edges=False, errors=0,
+                    frame=1_000_000, vendor=0x1209, product=1, release=0x0100, name="Quartet", interval=10, self_powered=True, milliamps=100, steps=0)
+    return usb.Rig(dut, s, {**settings, **changes})
+
+
+async def answer(r, bits, pause=2, **how):
+    """Sends these bits, and gives (our answer, bits from the end of the packet to it)."""
+    wire = r.wire
+    await wire.until(wire.end + pause * usb.BIT)
+    await wire.packet(usb.SYNC + usb.stuffed(bits)[0], **how)
+    end, r.listening = wire.end, True
+    event = await usb.dev.receive(r.pair, r.chip.report, timeout=end + 18 * usb.BIT - usb.ns(), dribble=False)
+    await usb.delay(2 * usb.BIT)
+    r.listening = False
+    if event:
+        wire.end = event.end
+    return (event.raw, (event.start - end) / usb.BIT) if event else (None, None)
+
+
+@cocotb.test()
+@cocotb.parametrize(width=(670, 1000, 1250), hz=(60_000_000, 54_000_000), ppm=(0, -14900))
+async def turn_around(dut, width, hz, ppm):
+    """The answer to an IN of the keys, 6.5 bits after the end of the packet at the latest (7.1.18.1), also if the end is as short as a receiver
+    has to take it: 670 ns (table 7-9)."""
+    worst = {}
+    async with rig(dut, hz=hz, chip_ppm=ppm, neighbours=3) as r:
+        await r.reset()
+        for bits in (usb.token_bits(usb.SETUP, 0, 0), usb.data_bits(usb.DATA0, usb.setup_bytes(0, 9, 1, 0, 0)), usb.token_bits(usb.IN, 0, 0), usb.octets([usb.ACK])):
+            await answer(r, bits, 2 if len(bits) < 9 or len(bits) > 24 else 18)
+        for given in (False, True):
+            if given:
+                await r.offer()
+                await usb.delay(300_000)
+            for i in range(16):
+                raw, turn = await answer(r, usb.token_bits(usb.IN, 0, 1), 18 + i / 16, width=width)
+                worst[raw[0]] = max(worst.get(raw[0], 0), turn)
+    print(f"RESULT width {width} hz {hz} ppm {ppm}: " + ", ".join(f"{usb.NAMES[k]} {v:.2f}" for k, v in worst.items()))
+    assert max(worst.values()) <= 6.5, worst
+
+
+@cocotb.test()
+@cocotb.parametrize(name=["x" * n for n in range(8)] + ["Quartet"])
+async def report_at_the_end_of_the_page(dut, name):
+    """The host asks for the report with a longer length than its 8 bytes. After them comes an empty packet (8.5.3.2), wherever the driver has
+    put the report."""
+    async with rig(dut, name=name) as r:
+        await r.reset()
+        where = [block & 0xFF for block in r.device.reports]
+        for bits in (usb.token_bits(usb.SETUP, 0, 0), usb.data_bits(usb.DATA0, usb.setup_bytes(0, 9, 1, 0, 0)), usb.token_bits(usb.IN, 0, 0), usb.octets([usb.ACK])):
+            await answer(r, bits, 2 if len(bits) < 9 or len(bits) > 24 else 18)
+        await r.offer()                                             # the first report, which goes to the second buffer
+        await usb.delay(300_000)
+        report, _ = await answer(r, usb.token_bits(usb.IN, 0, 1), 18)
+        await answer(r, usb.octets([usb.ACK]), 2)
+        await usb.delay(300_000)
+        for bits in (usb.token_bits(usb.SETUP, 0, 0), usb.data_bits(usb.DATA0, usb.setup_bytes(0xA1, 1, 0x0100, 0, 64))):
+            await answer(r, bits, 2 if len(bits) > 24 else 18)
+        got = []
+        for _ in range(2):
+            raw, _ = await answer(r, usb.token_bits(usb.IN, 0, 0), 18)
+            got.append(raw[1:-2].hex())
+            await answer(r, usb.octets([usb.ACK]), 2)
+        print(f"RESULT name of {len(name)} letters, reports at {where}: {got}")
+        assert got == [report[1:-2].hex(), ""], got

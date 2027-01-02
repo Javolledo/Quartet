@@ -54,6 +54,19 @@ def stuffed(bits):
     return wire, places
 
 
+def unspecified(setup):
+    """Requests for which chapter 9 says that the behaviour is not specified (9.4.1 to 9.4.11). A session does not send them."""
+    if len(setup) != 8:
+        return False
+    kind, request, value, index, length = struct.unpack("<BBHHH", setup)
+    if kind == 0 and request == 5:
+        return value > 127 or index or length
+    if kind == 0 and request == 9:
+        return value > 255 or index or length
+    return kind < 3 and request in (1, 3, 11) and length or kind == 0x21 and request in (10, 11) and length or (
+        kind == 0x21 and request == 9 and length != 1)
+
+
 @dataclass(frozen=True)
 class Packet:
     """What the device hears. damaged: why it has to ignore it, or None."""
@@ -62,6 +75,7 @@ class Packet:
     endpoint: int = 0
     payload: bytes = b""
     damaged: str | None = None
+    endless: bool = False           # it stops without both lines low: the device waits for the next end of a packet (8.7.4)
     late: bool = False              # so many bits after our data that it may not count any more (7.1.19.1)
 
 
@@ -91,6 +105,11 @@ class Device:
         self.reports, self.last = (), bytes(8)          # waiting for the host, and the one before
         self.taken = 0                                  # how many the host has
         self.frames = self.since = 0                    # keep-alives, and how many there were at the last report
+        self.arriving = None                            # a report that the program is writing now: it may be there or not
+        self.deaf = False                               # after a packet without an end the next one may be lost
+        self.due = False                                # the time to repeat the last report has come, maybe with another idle time or before a reset
+        self.repeats = False                            # what was sent is the last report again
+        self.slack = 0                                  # things since then that look like one
         self.reset()
 
     def reset(self):
@@ -115,19 +134,28 @@ class Device:
     # ---- everything that is not a packet
     def keep_alive(self):
         self.frames += 1
-        self.token = self.open = None
+        self.due |= self.idle and self.frames - self.since >= 4 * self.idle
+        self.token, self.open, self.deaf = None, None, False
         return self
 
-    def give(self, report):
-        """The program of the computer next to the chip gives a report."""
-        self.reports += (report,)
+    def arrived(self):
+        if self.arriving is not None:
+            self.reports, self.arriving = (*self.reports, self.arriving), None
 
     # ---- a packet
     def hear(self, p):
+        if not self.deaf:
+            return self.understand(p)
+        lost, me = self.copy(), self.copy()
+        lost.open, lost.token, lost.deaf, me.deaf = None, None, p.endless, False
+        return [(None, lost)] + me.understand(p)
+
+    def understand(self, p):
         waiting, token = self.open, self.token
         me = self.copy()
         me.open = me.token = None
         if p.damaged:
+            me.deaf = p.endless
             return [(None, me)]
         if p.pid in (SETUP, IN, OUT):
             if p.address != self.address or p.endpoint > 1 or p.endpoint == 1 and p.pid != IN:
@@ -157,6 +185,10 @@ class Device:
         self.toggle, self.ended, self.loose, self.early, self.key = 1, False, False, False, (kind, request, value, index)
         self.rest, self.stage = b"", "refused"
         found = self.look_up(kind, request, value, index, length)
+        other = None
+        if self.key == (0xA1, 1, 0x0100, 0) and self.arriving is not None:
+            other = self.copy()
+            other.rest, other.stage, other.wants = self.arriving[:length], "in" if length else "status in", length
         if found is not None:
             self.rest = found[:length]
             self.stage = "in" if kind & 0x80 and length else "out" if length else "status in"
@@ -167,7 +199,7 @@ class Device:
             now.do()
             now.early = True
             return [(bytes([ACK]), self), (bytes([ACK]), now)]
-        return [(bytes([ACK]), self)]
+        return [(bytes([ACK]), me) for me in (self, other) if me]
 
     def look_up(self, kind, request, value, index, length):
         """The data of a request, b"" if it has none, None if it is refused."""
@@ -259,27 +291,34 @@ class Device:
             self.open = "report"
             return [(data_packet(pid, self.sending), self)]     # the same until it has an ACK (8.6.4)
         found = []
+        def send(report, repeats):
+            me = self.copy()
+            me.open, me.sending, me.repeats = "report", report, repeats
+            return [(data_packet(pid, report), me)]
+        if self.arriving is not None:
+            me = self.copy()
+            me.arrived()
+            found += me.interrupt()
+        # HID 7.2.4: nothing changes and the idle time is over, so the last one comes again. If there is a new one too, either may be first
+        over = self.idle and self.frames - self.since >= 4 * self.idle
+        maybe = over or self.due or self.idle and self.frames + self.slack - self.since >= 4 * self.idle
         if self.reports:
-            me = self.copy()
-            me.open, me.sending = "report", self.reports[0]
-            found.append((data_packet(pid, me.sending), me))
-        elif self.idle and self.frames - self.since >= 4 * self.idle:       # HID 7.2.4
-            me = self.copy()
-            me.open, me.sending = "report", self.last
-            found.append((data_packet(pid, me.sending), me))
-        if self.stale is not None and not self.reports:         # sent before the reset, and nobody knows if the host has it
-            me = self.copy()
-            me.open, me.sending = "report", self.stale
-            return found + [(data_packet(pid, me.sending), me), (bytes([NAK]), self)]
-        return found or [(bytes([NAK]), self)]
+            found += send(self.reports[0], False)
+        if maybe:
+            found += send(self.last, True)
+        if self.stale is not None:                              # sent before the reset, and nobody knows if the host has it
+            found += send(self.stale, self.stale == self.last)
+        if not self.reports and not over:
+            found.append((bytes([NAK]), self))
+        return found
 
     def acknowledged(self, what):
         if what == "report":
             self.ep1 ^= 1
-            if self.reports and self.sending == self.reports[0]:
+            if self.reports and not self.repeats:
                 self.reports = self.reports[1:]
                 self.taken += 1
-            self.last, self.sending, self.since, self.stale = self.sending, None, self.frames, None
+            self.last, self.sending, self.since, self.slack, self.stale, self.due = self.sending, None, self.frames, 0, None, False
             return
         if self.stage == "in":
             sent = self.rest[:8]
