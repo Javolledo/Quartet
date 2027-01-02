@@ -50,6 +50,8 @@ What sets the first one: an Update of a `keep` register, at once an unknown inst
 
 There is no lowest rate: TCK can stand still, low or high, in all 16 states. TMS and TDI: 17 ns of set-up and 17 ns of hold. TDO: 67 ns after the falling edge. These are at the chip; the pads add up to 15.5 ns to TDO and 6.5 ns to an input ([slow corner, computed](../../docs/layout.md#outside-the-tile)). TRST frees TDO in 200 ns, and the TAP needs 9 µs after its end.
 
+The host can read a new value half a clock early: from the rising edge of TCK that enters Update, and the standard gives it with the falling edge. It shows only while TCK stands high there.
+
 **Too fast is not always noticed.** `check_errors()` raises when the thread came late, but above the limit there can be wrong bits on TDO, and wrong values for the host, without an error: at 26 clocks 4 of 10 random walks had wrong bits and the chip noticed 3, at 20 clocks 10 and 4. So choose TCK by the table. Back at a good rate, five ones in TMS repair everything.
 
 **For the host:**
