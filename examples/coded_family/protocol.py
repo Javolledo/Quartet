@@ -294,7 +294,7 @@ def vpw_read(runs):
 @cocotb.test()
 async def j1850_node(dut):
     """Sends, receives, and loses an arbitration: then sends again."""
-    hz = 6_000_000 if RTL else 60_000_000
+    hz = 10_000_000 if RTL else 60_000_000
     mine, theirs = s.J1850_FRAMES[:1] if RTL else s.J1850_FRAMES[:2], s.J1850_FRAMES[2:3] if RTL else s.J1850_FRAMES[2:]
     async with chip_for(dut, hz) as chip:
         bench = Bench(chip, {"uio0": 0})
@@ -353,7 +353,7 @@ async def j1850_refuses(dut):
 # -- T55xx -----------------------------------------------------------------------------------------------------------
 @cocotb.test()
 async def t55xx_writer(dut):
-    hz = 3_000_000 if RTL else 60_000_000
+    hz = 5_000_000 if RTL else 60_000_000
     writes = s.T55_WRITES[:1] if RTL else s.T55_WRITES
     async with chip_for(dut, hz) as chip:
         bench = Bench(chip, {"uio0": 0, "uio2": 0})
