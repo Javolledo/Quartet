@@ -13,6 +13,7 @@ BANNER = b"raw REPL; CTRL-B to exit\r\n>"
 out, back = open(int(sys.argv[1]), "wb"), open(int(sys.argv[2]), "rb")
 mode = sys.argv[3] if len(sys.argv) > 3 else ""
 count = [0]
+waiting = bytearray()               # from the chip; it outlives a Ctrl-C in the middle of an answer
 
 
 class Stand:
@@ -31,19 +32,27 @@ class Stand:
 class SPI(Stand):
     def write_readinto(self, data, answer):
         count[0] += 1
-        head = count[0].to_bytes(4, "big")
-        out.write(head + len(data).to_bytes(2, "big") + bytes(data))
-        while True:                     # an answer that a Ctrl-C left behind has another number
-            got = b""
-            while len(got) < 4 + len(data):
-                got += back.read(4 + len(data) - len(got))
-            if got[:4] == head:
+        head = count[0].to_bytes(4, "big") + len(data).to_bytes(2, "big")
+        out.write(head + bytes(data))
+        while True:                     # an answer that a Ctrl-C left behind has another number, and its own length
+            self.arrive(6)
+            found, length = bytes(waiting[:6]), waiting[4] << 8 | waiting[5]
+            self.arrive(6 + length)
+            got = bytes(waiting[6:6 + length])
+            waiting[:] = waiting[6 + length:]
+            if found == head:
                 break
-        answer[:] = got[4:]
+        answer[:] = got
+
+    @staticmethod
+    def arrive(size):
+        while len(waiting) < size:
+            waiting.extend(back.read(size - len(waiting)))
 
 
 machine = Stand()
-machine.Pin, machine.PWM, machine.SPI, machine.SoftSPI, machine.freq = Stand, Stand, SPI, SPI, lambda hz: None
+machine.Pin, machine.PWM, machine.SPI, machine.SoftSPI, machine.UART = Stand, Stand, SPI, SPI, Stand
+machine.freq = lambda hz: None
 sys.modules["machine"] = machine
 
 
@@ -54,7 +63,7 @@ def enable():
 if mode != "nosdk":
     design, board, sdk, demoboard = Stand(), Stand(), Stand(), Stand()
     design.enable = enable
-    board.shuttle, board.clock_project_stop = Stand(), lambda: None
+    board.shuttle, board.clock_project_stop, board.apply_configs = Stand(), lambda: None, True
     if mode != "noproject":
         board.shuttle.tt_um_javolledo_quartet = design
     demoboard.DemoBoard = Stand()
