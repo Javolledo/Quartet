@@ -47,7 +47,6 @@ usb.answer.to x answer | DATA0 x data | the answer to data is a handshake
 usb.answer.to x answer | DATA0 x empty data | the answer to data is a handshake
 usb.answer.to x answer | DATA0 x NAK | endpoint 0 takes its data at once
 usb.answer.to x answer | DATA0 x STALL | the program gives ACK to DATA0 after OUT, also in a request that is refused: 8.6.4 takes it for the same data again
-usb.answer.stage x answer | out x STALL | the one request with data for the device is taken. In the others this stage has the name refused
 usb.answer.to x answer | DATA1 x data | the answer to data is a handshake
 usb.answer.to x answer | DATA1 x empty data | the answer to data is a handshake
 usb.answer.to x answer | DATA1 x NAK | endpoint 0 takes its data at once
@@ -62,7 +61,6 @@ usb.both lines low.where x state | in our packet x default | the same
 usb.both lines low.where x state | in our packet x address | the same
 usb.both lines low.where x state | in our packet x configured | the same
 usb.turn-around.bits x answer | 2 to 4 x NAK | the program finds out that there is nothing new after 4 bits at the earliest
-usb.turn-around.bits x answer | 6 to 6.5 x empty data | only a report is so late
 usb.turn-around.bits x answer | over 6.5, fixed cable x empty data | only a report is so late
 usb.turn-around.bits x answer | over 6.5, fixed cable x STALL | only a report is so late
 usb.handshake that is lost.whose x stage | device x in | there the host sends the ACK
