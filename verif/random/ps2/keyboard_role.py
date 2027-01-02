@@ -192,10 +192,14 @@ class KeyboardRole:
             await self.clk.wait_level(1)
             if give_up == (number, "high"):
                 after = s.rng.uniform(100, 40_000 * self.scale - 3_000)
+                if stop_low and 21_000 < after / self.scale < 27_000:
+                    after = 20_000 * self.scale                 # not in the moment in which it looks at DATA
                 await self.time.wait(after)
-                if number == 10 and after > 7_000 * self.scale - self.rise and not stop_low and "late_give_up" in KNOWN:
-                    known["late_give_up"] += 1                  # SAMPLE is 8 us, and then nobody looks any more
-                    self.late = byte, not parity
+                # SAMPLE is 8 us, and then nobody looks any more. Without a stop bit it looks at DATA after 25 us, and we have let it go
+                looks = (7_000 * self.scale - self.rise, (24_000 if stop_low else 1e9) * self.scale - self.rise)
+                if number == 10 and looks[0] < after < looks[1] and "late_give_up" in KNOWN:
+                    known["late_give_up"] += 1
+                    self.late = byte, not parity and not stop_low
                 return await self.give_up(at)
         assert await self.clk.wait_level(0, limit), f"the keyboard gives no clock to acknowledge {byte:02x}"
         await delay(1_000)
