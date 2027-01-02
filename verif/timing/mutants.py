@@ -45,6 +45,7 @@ MUTANTS = {
     "a flag is found too young": ("                    news[index] = since\n", "                    news[index] = since - 1\n"),
     "every: one clock too long": ("-every.get(self.flags[index], 1))", "-every.get(self.flags[index], 1) - 1)"),
     "turns: one less": ("if count > self.notes.turns[pc]:", "if count >= self.notes.turns[pc]:"),
+    "turns: the count never starts again": ("0 if target == start and pc != jump or target not in inside else count", "count"),
     "a wait with `to` ends one turn early": ("new.high = max(state.high, last)\n",
                                              "new.high = max(state.high, last) - TURN\n"),
     "the tie ignores a sum": ("new.tie = d, state.tie[1] + (r[s][1] if fn else -r[s][1])", "new.tie = d, state.tie[1]"),

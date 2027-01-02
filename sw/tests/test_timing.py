@@ -149,6 +149,14 @@ def test_turns():
     assert only(text % " ;@ turns 4", "action").worst == 4 + 8 * 5 - 50
 
 
+def test_turns_of_each_visit():
+    # Each visit to the loop takes 3 turns: 6 in all, and never more than 4 in a row. So the last line is reached, late.
+    text = ("li r0, 30\nldi r2, 2\nagain: sync r0\nl: bdue out\nnop\njmp l ;@ turns 4\nout: djnz r2, again\nhi uo4, t\n"
+            "end: jmp end")
+    assert only(text, "action").status == LATE
+    assert only(text.replace("turns 4", "turns 2"), "action").status == timing.UNREACHED
+
+
 def test_flag_with_a_period():
     text = "teste LU.TXE\nl: waite LU.TXE ;@ LU.TXE every 24\n%sst r1, LU.TXD ;@ within 23 of LU.TXE\njmp l"
     check = only(text % "", "within")

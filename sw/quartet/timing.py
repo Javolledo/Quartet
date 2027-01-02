@@ -463,6 +463,7 @@ class Analysis:
         self.horizon = [WORD if flag.endswith(".EV0") and self.reads_capture(flag) else
                         2 * max([0] + [n for _, n, name in self.requirements() if name == flag]) for flag in self.flags]
         self.jumps = sorted(self.notes.turns)
+        self.rows = [self.row(jump) for jump in self.jumps]
         self.checks = {}
         self.make_checks()
         self.needed = self.liveness()
@@ -477,6 +478,23 @@ class Analysis:
 
     def requirements(self):
         return [(pc, clocks, name) for pc, items in sorted(self.notes.within.items()) for clocks, name in items]
+
+    def row(self, jump):
+        """(target of the jump, addresses from which it can come again without a new start there). The count of `turns` is
+        for one visit to the loop: it starts again when the thread comes to the target in another way, or leaves."""
+        word = self.words[jump]
+        target = jump + (word & 0xFF) - (word & 0x100)
+        before = {}
+        for pc, other in enumerate(self.words):
+            for place in self.uses(pc, other)[2]:
+                before.setdefault(place, []).append(pc)
+        inside, work = {jump}, [jump]
+        while work:
+            place = work.pop()
+            new = [] if place == target else [pc for pc in before.get(place, ()) if pc not in inside]
+            inside.update(new)
+            work += new
+        return target, inside
 
     def reads_capture(self, flag):
         code = isa.BASE_SHORT << 6 | isa.SHORT_SPACES[flag.split(".")[0]][0] << 4 | isa.LU_CAP
@@ -642,6 +660,9 @@ class Analysis:
                 new.marks = tuple(0 if i in self.label_at[pc] else age for i, age in enumerate(new.marks))
             for register, kind, low, high in self.notes.values.get(pc, ()):
                 self.assume(new, register, kind, low, high, pick)
+            if self.jumps:
+                new.turns = tuple(0 if target == start and pc != jump or target not in inside else count
+                                  for count, jump, (start, inside) in zip(new.turns, self.jumps, self.rows))
             result.append(new.next(target))
 
         if op == 4 or op == 5:
