@@ -12,16 +12,20 @@ import contextlib
 import io
 import json
 import os
+import signal
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import run  # noqa: E402 - the path above; it finds the folders of the rest
+import acorn  # noqa: E402
 import card_id  # noqa: E402
 import fake  # noqa: E402
+import rpi  # noqa: E402
 import words  # noqa: E402
 
 OUT = Path(tempfile.mkdtemp(prefix="quartet-dry-"))
@@ -32,8 +36,10 @@ ARGS = argparse.Namespace(bit=None, commit=None, ignore_who=False, dry=True)
 class Result:
     """One run of run.py on a fresh fake Pi."""
 
-    def __init__(self, names, faults=(), stop_at=None, stop_with=None, alone=False, small=False):
+    def __init__(self, names, faults=(), stop_at=None, stop_with=None, alone=False, small=False, at_scan=None):
         self.pi = fake.FakePi(faults=list(faults), stop_at=stop_at, stop_with=stop_with, hz=HZ)
+        if at_scan:
+            self.pi.at_scan = at_scan[0], lambda: at_scan[1](self.pi)
         folder = Path(tempfile.mkdtemp(dir=OUT))
         self.log = run.common.Log(folder, quiet=True)
         rig = run.common.Rig(self.pi, self.log, small)
@@ -119,6 +125,103 @@ def slow_jtag(bad):
     check(bad, "selftest-late  T1 is not measured, the others run, and the run is not a pass", problems)
 
 
+def die(pi, for_good=False):
+    pi.dead, pi.no_more = True, for_good
+    raise RuntimeError("openocd closed the connection")
+
+
+def fail(pi):
+    raise fake.Injected("injected with the flash in hand")
+
+
+def kill(pi, number):
+    pi.ignored = signal.getsignal(number) == signal.SIG_IGN         # the flash is being released: then the signal changes nothing
+    os.kill(os.getpid(), number)
+
+
+WAYS_OUT = {"an error": fail, "a dead OpenOCD": die, "an OpenOCD that does not come back": lambda pi: die(pi, True),
+            **{name: lambda pi, number=getattr(signal, name): kill(pi, number) for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGALRM")}}
+
+
+def flash_held(pi):
+    return pi.chip.control >> acorn.C_FLASH & 1
+
+
+def says_released(result):
+    """Whether the log allows a Reset."""
+    ends = [e for e in result.log.entries if e["test"] == "END" and e["kind"] == "condition" and "a Reset or a load may come" in e["text"]]
+    return len(ends) == 1 and ends[0]["ok"] is True
+
+
+def ways_out(bad):
+    """Each way out of a test that has the flash, at about ten of the scans with it, the first and the last among them: the chip has let
+    go of it before run.py ends, or the log says that no Reset may come. Signals are real ones."""
+    for name in run.FLASH:
+        last = Result([name], alone=True, small=True).pi.chip.flash_scans
+        for what, way in WAYS_OUT.items():
+            problems = []
+            points = sorted({last, *range(1, last, max(1, last // 9))})
+            for at in points:
+                result = Result([name], alone=True, small=True, at_scan=(at, way))
+                problems += result.wrong() + ["it did not happen"] * (result.pi.at_scan is not None) + ["the run passes"] * (result.ok and not result.pi.ignored)
+                if result.pi.no_more:
+                    if not flash_held(result.pi) or says_released(result) or not any(run.NO_RESET in f for f in result.failures):
+                        problems.append("scan %d: nothing says that no Reset may come: %s" % (at, result.failures))
+                elif flash_held(result.pi) or not says_released(result):
+                    problems.append("scan %d of %d: the flash is still in hand: %s" % (at, last, result.failures))
+            check(bad, "%-3s %s at %d of the %d scans with the flash: %s" % (
+                name, what, len(points), last, "NO RESET in the log" if what.endswith("come back") else "released at the end"), problems[:4])
+
+
+def held_guard(bad):
+    """A guard that does not let go, a card that a killed run has left with the flash in hand, and `acorn.py release` for both."""
+    result = Result(list(run.FIRST + run.FLASH), faults=[fake.GUARD_HOLDS], small=True)
+    problems = result.wrong() + ["it passes"] * result.ok + ["results %s" % result.ends] * (not all(result.ends.values()))
+    problems += result.failures if len(result.failures) != 2 or run.NO_RESET not in result.failures[0] else []     # the other is the summary
+    check(bad, "guard-holds    fails END: the guard does not release the flash, and no Reset may come", problems)
+
+    result = Result(list(run.TESTS), faults=[fake.LEFT])
+    problems = result.wrong() + ["results %s" % result.ends] * (result.ends != {"T0": False})
+    problems += ["the flash is still in hand"] * (flash_held(result.pi) or not says_released(result))
+    problems += ["T0 does not ask for acorn.py release"] * (not any("acorn.py release" in f for f in result.failures))
+    check(bad, "flash-left     fails T0: nothing is loaded over a chip that has the flash, and the end releases it", problems)
+    result.pi.chip.control, result.pi.pcie = 1 << acorn.C_FLASH, False
+    result.pi.run(["openFPGALoader"])
+    check(bad, "               and the fake notices a load with the flash in hand", ["not noticed"] * (not result.wrong()))
+
+    for what, options, loaded, want in (("releases what was left", [fake.LEFT], True, 0), ("sees a guard that holds", [fake.LEFT, fake.GUARD_HOLDS], True, 1),
+                                        ("writes nothing into another design", [fake.LEFT], False, None)):
+        pi = fake.FakePi(faults=options, hz=HZ)
+        pi.chip.loaded = loaded
+        ocd = argparse.Namespace(scan=pi.chip.scan, scans=None, close=lambda: None)
+        said = io.StringIO()
+        with mock.patch.object(acorn, "OpenOcd", lambda: ocd), contextlib.redirect_stdout(said):
+            try:
+                status = acorn.main(["release"])
+            except RuntimeError:
+                status = None
+        problems = ["exit %s: %s" % (status, said.getvalue())] * (status != want) + ["it wrote"] * bool(pi.chip.trespasses)
+        check(bad, "acorn.py release %s" % what, problems + ["the flash is in hand"] * (loaded and flash_held(pi)))
+
+
+def stubborn(bad):
+    """While an OpenOCD lives nobody else can release the flash, so one that does not end is killed."""
+    ocd, process = acorn.OpenOcd.__new__(acorn.OpenOcd), mock.Mock()
+    process.wait.side_effect = [acorn.subprocess.TimeoutExpired("openocd", 10), 0]
+    ocd.process, ocd.socket, ocd.log, ocd.on_pi = process, mock.Mock(), mock.Mock(), False
+    with mock.patch.object(ocd, "command", side_effect=TimeoutError, create=True):
+        ocd.close()
+    check(bad, "an OpenOCD that does not end is killed", ["it lives"] * (not process.kill.called))
+
+
+def busy(bad):
+    """Which processes are a reason not to start."""
+    tool = "/usr/bin/fpgas-acorn-flash"
+    cases = [("openocd", ["openocd"], True), ("fpgas-acorn-fla", ["/usr/bin/python3", tool, "dump", "x.bin"], True), ("sudo", ["sudo", tool[9:], "dump"], True),
+             ("python3", ["/usr/bin/python3", "/usr/local/lib/fpgas-online/fleet/fleet_agent.py"], False), ("bash", ["-bash"], False), ("kthreadd", [""], False)]
+    check(bad, "a program that has the flash or JTAG is a reason not to start", [name for name, argv, want in cases if bool(rpi.busy(name, argv)) != want])
+
+
 def without_t9(bad):
     """T10, T11 and T12 do not start alone if T9 has not passed."""
     for name in run.FLASH[1:]:
@@ -188,6 +291,10 @@ def main():
         if not args.tests or set(args.tests) & set(run.FLASH):
             without_t9(bad)
             other_cards(bad)
+            held_guard(bad)
+            ways_out(bad)
+            busy(bad)
+            stubborn(bad)
     if args.sweep and args.only in (None, "sweep"):
         sweep(bad, args.sweep, args.tests)
     print("logs: %s" % OUT)
