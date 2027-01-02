@@ -2,8 +2,7 @@
 
 Four threads, one instruction per thread every four clocks. [Spec](../docs/spec.md). Python 3.11+.
 Verilog: [`line_unit(u, fabric="spi.v")`](FABRIC.md). `python -m quartet.timing program.s` proves that it is
-[never late](TIMING.md), and `python -m quartet.flags program.s` finds where a thread that is started again
-can take [an old event](FLAGS.md) for a new one.
+[never late](TIMING.md); `python -m quartet.flags program.s` finds [old events](FLAGS.md).
 
 ## Example: a UART transmitter
 
