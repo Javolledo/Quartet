@@ -1,7 +1,7 @@
 # Old event flags in examples/**/*.s (checked with python -m quartet.flags).
 # waits = total `waite` and `teste` instructions in the assembled program.
 # Pins for lin/* and ps2/* come from verif/timing/examples.txt.
-# Summary: 91 files (89 standalone, 2 parts), 38 files with findings.
+# Summary: 91 files (89 standalone, 2 parts), 39 files with findings.
 
 file                                   waits  findings (line: flags)
 --------------------------------------------------------------------------------
@@ -15,7 +15,7 @@ bus_family/shift.s                         4  33: LU.EV0
 bus_family/smbus.s                         0  - [unknown jr at line 162]
 can/can.s                                 11  -
 cjtag/cjtag.s                              4  32: MAIL0
-cjtag/front.s                              3  -
+cjtag/front.s                              3  99: MAIL0, MAIL1, LU.EV1, LUX.RXF, LUX.EV0, LUX.EV1
 clocked_family/ac97.s                      2  -
 clocked_family/aud_probe.s                 0  -
 clocked_family/aud_source.s                0  -

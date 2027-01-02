@@ -19,6 +19,9 @@ ALL_OLD = (1 << len(FLAGS)) - 1
 
 _LU_RXD_ADDR = isa.BASE_SHORT << 6 | isa.SHORT_SPACES["LU"][0] << 4 | isa.LU_REGS.index("RXD")
 _LUX_RXD_ADDR = isa.BASE_SHORT << 6 | isa.SHORT_SPACES["LUX"][0] << 4 | isa.LU_REGS.index("RXD")
+_SYS_FLAGS_SHORT = isa.BASE_SHORT << 6 | isa.SHORT_SPACES["SYS"][0] << 4 | isa.SYS_REGS.index("FLAGS")
+_SYS_FLAGS_ADDR = isa.sys_address("FLAGS")
+_MAX_CONST_SET = 4
 
 _BRANCHES = frozenset({"bz", "bnz", "bn", "bnn", "bdue", "bndue"})
 _WRITES_ZN = frozenset({
@@ -45,6 +48,10 @@ class Finding:
         self.flag_paths = {flag: tuple(p) for flag, p in flag_paths.items()} if flag_paths else None
 
     def suggestion(self):
+        mail = [flag for flag in self.flags if flag.startswith("MAIL")]
+        lu = [flag for flag in self.flags if not flag.startswith("MAIL")]
+        if mail and lu:
+            return "throw them away first: `teste %s` and `teste %s`" % (" | ".join(mail), " | ".join(lu))
         return "throw it away first: `teste %s`" % " | ".join(self.flags)
 
     def format(self):
@@ -103,16 +110,32 @@ class UnknownJump:
             where, self.register)
 
 
+class UnknownLoad:
+    """A reachable indirect `ld` whose `SYS` address offset could not be determined statically."""
+
+    def __init__(self, file, line, address, register):
+        self.file = file
+        self.line = line
+        self.address = address
+        self.register = register
+
+    def format(self):
+        where = "%s:%d" % (self.file, self.line) if self.line else self.file
+        return "%s: note: `SYS` address in `r%d` is not known; cannot tell if it reads `SYS.FLAGS`" % (
+            where, self.register)
+
+
 class Result:
     """Outcome of the old-flag analysis."""
 
-    def __init__(self, file, waits, findings, accepted, errors, unknown_jumps):
+    def __init__(self, file, waits, findings, accepted, errors, unknown_jumps, unknown_loads=()):
         self.file = file
         self.waits = waits
         self.findings = list(findings)
         self.accepted = list(accepted)
         self.errors = list(errors)
         self.unknown_jumps = list(unknown_jumps)
+        self.unknown_loads = list(unknown_loads)
 
     def good(self):
         return not self.findings and not self.errors
@@ -122,6 +145,7 @@ class Result:
         blocks += [item.format() for item in self.errors]
         blocks += [item.format() for item in self.accepted]
         blocks += [item.format() for item in self.unknown_jumps]
+        blocks += [item.format() for item in self.unknown_loads]
         return ("\n".join(blocks) + "\n") if blocks else ""
 
 
@@ -360,6 +384,197 @@ def _result_used(start_state, instrs, edges):
     return False
 
 
+def _reg_used(start_state, reg, instrs, edges):
+    """True if register `reg` written at start_state is read before being overwritten on some path."""
+    seen = set()
+    queue = deque()
+    for nxt in edges.get(start_state, ()):
+        if nxt not in seen:
+            seen.add(nxt)
+            queue.append(nxt)
+    while queue:
+        state = queue.popleft()
+        cur = instrs[state[0]]
+        if reg in cur.reg_reads:
+            return True
+        if reg in cur.reg_writes:
+            continue
+        for nxt in edges.get(state, ()):
+            if nxt not in seen:
+                seen.add(nxt)
+                queue.append(nxt)
+    return False
+
+
+def _is_sys_range(value):
+    return 0x5C0 <= (value & 0xFFF) <= 0x6FF
+
+
+def _widen_consts(values):
+    if len(values) <= _MAX_CONST_SET:
+        return ("const", values)
+    if any(_is_sys_range(val) for val in values):
+        return ("sys",)
+    return ("safe",)
+
+
+def _join_val(left, right):
+    if left == right:
+        return left
+    if left[0] == "const" and right[0] == "const":
+        return _widen_consts(left[1] | right[1])
+    if left[0] == "sys" or right[0] == "sys":
+        return ("sys",)
+    if left[0] == "const" and any(_is_sys_range(val) for val in left[1]):
+        return ("sys",)
+    if right[0] == "const" and any(_is_sys_range(val) for val in right[1]):
+        return ("sys",)
+    if left[0] == "lu1" or right[0] == "lu1":
+        return ("lu1",)
+    if left[0] == "unknown" or right[0] == "unknown":
+        return ("unknown",)
+    return ("safe",)
+
+
+def _eval_bin(name, left, right):
+    if name == "add":
+        return (left + right) & 0xFFFF
+    if name == "sub":
+        return (left - right) & 0xFFFF
+    if name == "and":
+        return left & right
+    if name == "or":
+        return left | right
+    return left ^ right
+
+
+def _eval_unary(name, value):
+    if name == "not":
+        return (~value) & 0xFFFF
+    if name == "shl":
+        return (value << 1) & 0xFFFF
+    if name == "shr":
+        return value >> 1
+    if name == "swap":
+        return ((value & 0xFF) << 8) | (value >> 8)
+    if name == "ror4":
+        return ((value >> 4) | ((value & 0xF) << 12)) & 0xFFFF
+    if name == "par":
+        return bin(value).count("1") & 1
+    return value
+
+
+def _step_values(ins, vals):
+    out = list(vals)
+    name, values = ins.name, ins.values
+    if name == "ldi":
+        out[values[0]] = ("const", frozenset({values[1]}))
+    elif name == "ldih":
+        cur = vals[values[0]]
+        if cur[0] == "const":
+            out[values[0]] = ("const", frozenset(((values[1] << 8) | (v & 0xFF)) & 0xFFFF for v in cur[1]))
+        elif (values[1] & 0xF) == 6:
+            out[values[0]] = ("sys",)
+        elif (values[1] & 0xF) == 5:
+            out[values[0]] = ("lu1",)
+        else:
+            out[values[0]] = ("safe",)
+    elif name == "jal":
+        out[values[0]] = ("const", frozenset({(ins.pc + 1) & 0x3FF}))
+    elif name == "mov":
+        out[values[0]] = vals[values[1]]
+    elif name == "own":
+        out[values[0]] = ("safe",)
+    elif name == "andi":
+        cur = vals[values[0]]
+        if cur[0] == "const":
+            out[values[0]] = ("const", frozenset(v & values[1] for v in cur[1]))
+        else:
+            out[values[0]] = ("safe",)
+    elif name == "addi":
+        cur = vals[values[0]]
+        if cur[0] == "const":
+            out[values[0]] = ("const", frozenset((v + values[1]) & 0xFFFF for v in cur[1]))
+        elif cur[0] == "lu1" and values[1] > 0:
+            out[values[0]] = ("sys",)
+    elif name == "djnz":
+        cur = vals[values[0]]
+        if cur[0] == "const":
+            out[values[0]] = ("const", frozenset((v - 1) & 0xFFFF for v in cur[1]))
+    elif name in _ALU_BIN:
+        left, right = vals[values[0]], vals[values[1]]
+        if left[0] == "const" and right[0] == "const":
+            out[values[0]] = _widen_consts(frozenset(_eval_bin(name, a, b) for a in left[1] for b in right[1]))
+        elif name == "and" and ((left[0] == "safe") or (right[0] == "safe")
+                                or (left[0] == "const" and all((v & 0xC00) == 0 for v in left[1]))
+                                or (right[0] == "const" and all((v & 0xC00) == 0 for v in right[1]))):
+            out[values[0]] = ("safe",)
+        elif left[0] == "sys" or right[0] == "sys" \
+                or (left[0] == "const" and any(_is_sys_range(v) for v in left[1])) \
+                or (right[0] == "const" and any(_is_sys_range(v) for v in right[1])):
+            out[values[0]] = ("sys",)
+        elif left[0] in ("const", "safe") and right[0] in ("const", "safe"):
+            out[values[0]] = ("safe",)
+        else:
+            out[values[0]] = ("unknown",)
+    elif name in _ALU_UNARY:
+        src = vals[values[1]]
+        if src[0] == "const":
+            out[values[0]] = ("const", frozenset(_eval_unary(name, v) for v in src[1]))
+        elif name == "par" or (name == "shr" and src[0] == "safe"):
+            out[values[0]] = ("safe",)
+        elif src[0] == "sys":
+            out[values[0]] = ("sys",)
+        else:
+            out[values[0]] = ("unknown",)
+    elif name == "ld":
+        out[values[0]] = ("safe",)
+    elif name in ("waite", "teste") and ins.has_get:
+        out[7] = ("safe",)
+    else:
+        for reg in ins.reg_writes:
+            out[reg] = ("unknown",)
+    return tuple(out)
+
+
+def _propagate_values(start, instrs, edges):
+    """Forward abstract values of r0..r7 to resolve indirect SYS.FLAGS loads without data-page noise."""
+    val_in = {start: (("unknown",),) * 8}
+    queue = deque([start])
+    while queue:
+        state = queue.popleft()
+        after = _step_values(instrs[state[0]], val_in[state])
+        for nxt in edges.get(state, ()):
+            prev = val_in.get(nxt)
+            if prev is None:
+                val_in[nxt] = after
+                queue.append(nxt)
+            else:
+                merged = tuple(_join_val(a, b) for a, b in zip(prev, after))
+                if merged != prev:
+                    val_in[nxt] = merged
+                    queue.append(nxt)
+    return val_in
+
+
+def _sys_flags_load_kind(ins, vals):
+    """'hit' if `ld` reads SYS.FLAGS (0x604), 'unknown' if a SYS-space base has unknown offset, else None."""
+    if ins.name != "ld":
+        return None
+    addr = ins.values[1]
+    if addr == _SYS_FLAGS_SHORT:
+        return "hit"
+    base, imm6 = addr >> 6, addr & 0x3F
+    if base >= isa.BASE_PAGE:
+        return None
+    val = vals[base]
+    if val[0] == "const":
+        return "hit" if any(((v + imm6) & 0xFFF) == _SYS_FLAGS_ADDR for v in val[1]) else None
+    if val[0] == "sys" or (val[0] == "lu1" and imm6 > 4):
+        return "unknown"
+    return None
+
+
 def _shortest_path(start, target_states, keep_mask, instrs, edges, lines):
     """Shortest path of source line numbers from start to target_states without clearing any flag in keep_mask."""
     if start in target_states:
@@ -398,6 +613,12 @@ def _shortest_path(start, target_states, keep_mask, instrs, edges, lines):
 
 
 def _instruction_text(ins):
+    if ins.name == "ld":
+        dst, addr = ins.values
+        if addr == _SYS_FLAGS_SHORT:
+            return "ld r%d, SYS.FLAGS" % dst
+        base, imm6 = addr >> 6, addr & 0x3F
+        return "ld r%d, [r%d+%d]" % (dst, base, imm6) if imm6 else "ld r%d, [r%d]" % (dst, base)
     names = _mask_to_names(ins.wait_mask)
     raw = ins.values[0] & 0xFF
     h = ins.values[0] >> 8
@@ -462,22 +683,33 @@ def analyse_words(words, lines=None, filename="<words>", acceptances=None, parse
     call_returns = tuple(pc + 1 for pc, ins in enumerate(instrs) if ins.name == "jal" and pc + 1 < n_words)
     relevant = _relevant_registers(instrs)
     start, old_in, edges, unknown_jrs = _run_dataflow(instrs, call_returns, relevant)
+    val_in = _propagate_values(start, instrs, edges)
 
     # Collect per-PC triggering states and old-flag masks.
     by_pc = {}
+    unknown_ld_pcs = set()
     for state, old_mask in old_in.items():
         pc = state[0]
         ins = instrs[pc]
-        if not (ins.is_wait or ins.is_test):
-            continue
-        hit = old_mask & ins.wait_mask
-        if not hit:
-            continue
-        if ins.is_test and not _result_used(state, instrs, edges):
-            continue
-        entry = by_pc.setdefault(pc, [0, set()])
-        entry[0] |= hit
-        entry[1].add(state)
+        if ins.is_wait or ins.is_test:
+            hit = old_mask & ins.wait_mask
+            if not hit:
+                continue
+            if ins.is_test and not _result_used(state, instrs, edges):
+                continue
+            entry = by_pc.setdefault(pc, [0, set()])
+            entry[0] |= hit
+            entry[1].add(state)
+        elif old_mask:
+            kind = _sys_flags_load_kind(ins, val_in[state])
+            if kind is None or not _reg_used(state, ins.values[0], instrs, edges):
+                continue
+            if kind == "hit":
+                entry = by_pc.setdefault(pc, [0, set()])
+                entry[0] |= old_mask
+                entry[1].add(state)
+            else:
+                unknown_ld_pcs.add(pc)
 
     findings = []
     accepted = []
@@ -515,7 +747,9 @@ def analyse_words(words, lines=None, filename="<words>", acceptances=None, parse
                 errors.append(AcceptError(filename, line, "acceptance for %s does not apply" % flag))
 
     unknowns = [UnknownJump(filename, lines[pc], pc, instrs[pc].jr_reg) for pc in sorted(unknown_jrs)]
-    return Result(filename, waits, findings, accepted, errors, unknowns)
+    unknown_loads = [UnknownLoad(filename, lines[pc], pc, instrs[pc].values[1] >> 6)
+                     for pc in sorted(unknown_ld_pcs - set(by_pc))]
+    return Result(filename, waits, findings, accepted, errors, unknowns, unknown_loads)
 
 
 def analyse(source, filename="<source>", defines=None, pins=None):

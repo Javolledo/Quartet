@@ -99,6 +99,10 @@ MUTANTS = {
         '    if ins.name == "jal":',
         "    if False:",
     ),
+    "SYS.FLAGS read ignored": (
+        "kind = _sys_flags_load_kind(ins, val_in[state])",
+        "kind = None",
+    ),
 }
 
 

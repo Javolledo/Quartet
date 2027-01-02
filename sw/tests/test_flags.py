@@ -230,6 +230,134 @@ def test_rule4_jr_known_and_unknown():
     assert "not known" in res.report()
 
 
+def test_rule4_djnz_loop_back_edge():
+    # First turn reads z from teste on the back-edge of djnz.
+    src = """
+        ldi r1, 2
+    loop:
+        bz done
+        teste LU.EV0
+        djnz r1, loop
+    done:
+        jmp done
+    """
+    res = check(src)
+    assert len(res.findings) == 1
+    assert res.findings[0].line == 5
+    assert res.findings[0].flags == ("LU.EV0",)
+
+
+# ---------------------------------------------------------------------------
+# SYS.FLAGS direct and indirect reads
+# ---------------------------------------------------------------------------
+def test_sys_flags_direct_good_and_bad():
+    # Direct read when value is used: reports all remaining old flags, clears nothing.
+    bad = """
+        teste MAIL0 | MAIL1
+        ld r0, SYS.FLAGS
+        mov r1, r0
+        ld r2, SYS.FLAGS
+        mov r3, r2
+    end: jmp end
+    """
+    res = check(bad)
+    assert len(res.findings) == 2
+    assert res.findings[0].line == 3
+    assert res.findings[1].line == 5
+    expected = ("LU.RXF", "LU.EV0", "LU.EV1", "LUX.RXF", "LUX.EV0", "LUX.EV1")
+    assert res.findings[0].flags == expected
+    assert res.findings[1].flags == expected
+
+    # Unused read of SYS.FLAGS is clean.
+    unused = """
+        ld r0, SYS.FLAGS
+        ldi r0, 0
+        mov r1, r0
+    end: jmp end
+    """
+    assert check(unused).good()
+
+    # All tracked flags cleared before read: clean.
+    cleared = """
+        teste MAIL0 | MAIL1
+        teste LU.RXF | LU.EV0 | LU.EV1 | LUX.RXF | LUX.EV0 | LUX.EV1
+        ld r0, SYS.FLAGS
+        mov r1, r0
+    end: jmp end
+    """
+    assert check(cleared).good()
+
+    # Both mailbox and LU flags old: suggestion splits into two valid `teste` instructions.
+    both = "ld r0, SYS.FLAGS\nmov r1, r0\nend: jmp end\n"
+    rep = check(both).report()
+    assert "`teste MAIL0 | MAIL1` and `teste LU.RXF" in rep
+
+
+def test_sys_flags_indirect_known_and_unknown_and_data_page():
+    # Known indirect hit: li r1, 1536; ld r0, [r1+4].
+    hit = """
+        li r1, 1536
+        ld r0, [r1+4]
+        mov r2, r0
+    end: jmp end
+    """
+    res = check(hit)
+    assert len(res.findings) == 1
+    assert res.findings[0].line == 3
+    assert res.findings[0].flags == flags.FLAGS
+    assert not res.unknown_loads
+
+    # Known indirect hit after addi.
+    hit_add = """
+        li r1, 0x600
+        addi r1, 4
+        ld r0, [r1]
+        mov r2, r0
+    end: jmp end
+    """
+    assert len(check(hit_add).findings) == 1
+
+    # Known indirect non-SYS.FLAGS read (SYS.TIMEL = 0x609, LU0.RXD = 0x402): clean, no note.
+    clean = """
+        li r1, 0x600
+        ld r0, [r1+9]
+        li r2, 0x400
+        ld r3, [r2+2]
+        add r0, r3
+    end: jmp end
+    """
+    res_clean = check(clean)
+    assert res_clean.good()
+    assert not res_clean.unknown_loads
+
+    # Data-page indirect loads (`own`, `ld r1, [0]`): clean, no note noise.
+    data_page = """
+        own r1, r2
+        ld r0, [r1]
+        ld r3, [0]
+        ld r4, [r3+4]
+        add r0, r4
+    end: jmp end
+    """
+    res_data = check(data_page)
+    assert res_data.good()
+    assert not res_data.unknown_loads
+
+    # Unknown SYS-space base: emits a note without failing exit code.
+    unk_sys = """
+        ld r1, [0]
+        ldih r1, 6
+        ld r0, [r1]
+        mov r2, r0
+    end: jmp end
+    """
+    res_unk = check(unk_sys)
+    assert res_unk.good()
+    assert len(res_unk.unknown_loads) == 1
+    assert res_unk.unknown_loads[0].line == 4
+    assert "SYS.FLAGS" in res_unk.report()
+
+
 # ---------------------------------------------------------------------------
 # Rule 5: result used on teste vs throwaway teste; waite always counts
 # ---------------------------------------------------------------------------

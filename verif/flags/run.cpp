@@ -155,6 +155,16 @@ void compare(unsigned thread, unsigned seed, int clocks, unsigned old_mask, int 
         unsigned pc_before = (ta.pc - thread * 256) & 1023;
         bool is_teste = active && (ins >> 12) == 15 && bit(ins, 10);
         bool is_teste_get = is_teste && bit(ins, 11);
+        bool is_ld = active && (ins >> 12) == 11;
+        unsigned ld_d = (ins >> 9) & 7;
+        bool is_sys_flags_ld = false;
+        if (is_ld) {
+            unsigned s = (ins >> 6) & 7, imm6 = ins & 63;
+            unsigned addr = s < 6 ? ((ta.r[s] + imm6) & 0xFFFu)
+                          : s == 6 ? ((thread * 256u + imm6) & 0xFFFu)
+                          : ((imm6 >> 4) == 2 ? (0x600u + (imm6 & 15u)) : 0u);
+            is_sys_flags_ld = (addr == 0x604u);
+        }
 
         if (active) {
             Reads rd = instruction_reads(ins);
@@ -203,11 +213,11 @@ void compare(unsigned thread, unsigned seed, int clocks, unsigned old_mask, int 
             return;
         }
 
-        // Only a teste may create a difference in z, n, or (with get) r7. Other instructions must stay equal.
+        // Only a teste or a SYS.FLAGS read may create a difference in z, n, or destination reg.
         for (int i = 0; i < 8; i++) {
             bool eq = ta.r[i] == tb.r[i];
             if (!eq && !r_dirty[i]) {
-                if (is_teste_get && i == 7) {
+                if ((is_teste_get && i == 7) || (is_sys_flags_ld && i == int(ld_d))) {
                     r_dirty[i] = true;
                 } else {
                     char name[4] = {'r', char('0' + i), 0, 0};

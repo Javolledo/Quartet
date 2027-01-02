@@ -12,9 +12,7 @@ from multiprocessing import Pool
 import model
 import programs
 
-# Seeds 1..2000 where quartet.flags reports clean but the model differs because
-# direct or indirect reads of SYS.FLAGS (0x604) expose old flags and are not tracked.
-KNOWN_FAULTS = [47, 235, 1269, 1573, 1615, 1911, 1967]
+KNOWN_FAULTS = []
 
 
 def flag_sets(rng, count):
@@ -37,7 +35,7 @@ def run_one(flags_mod, asm_mod, runner, seed, n_sets, clocks):
     count = Counter(programs=1)
     faults = []
 
-    if result.unknown_jumps:
+    if result.unknown_jumps or result.unknown_loads:
         count["unknown_jumps"] = 1
         return count, faults
 
