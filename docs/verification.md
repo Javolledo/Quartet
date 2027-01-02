@@ -143,7 +143,7 @@ Without interrupts none of 238 failed.
 The run has failed all the same, because one condition was not met: for the way back, the pause bit that the chip read from the PHY is not the one that Linux gives for its own adapter. [The result](../fpga/arty/RESULT.md) has the log, and what we know of the cause.
 
 **Never late.** The thread of a program always runs at the same speed, so the time of each path can be counted. [`quartet.timing`](../verif/timing) follows all of them and says how many clocks are left at each deadline, or gives an
-input with which the program is late. Nearly all the deadlines depend on values that the host writes, such as the length of a bit, so the tool needs their range in [a note](../verif/timing/examples.txt). With the notes, 61 of the 77 deadlines of the examples are proved, 11 may be late on purpose and 5 are open. Without them only one is proved,
+input with which the program is late. Nearly all the deadlines depend on values that the host writes, such as the length of a bit, so the tool needs their range in [a note](../verif/timing/examples.txt). The examples have 204 deadlines. 84 of them are proved, 11 may be late on purpose, 84 still need a note and 25 are open: the tool cannot follow them. Without the notes 24 are proved,
 and nothing checks yet that the driver stays within the ranges. Is the tool right? 1,450 random programs ran on the
 C++ model: none that was proved was ever late, and with one clock less than the tool asks for, the tool refuses all of them. 22 broken copies of the tool are all caught.
 

@@ -21,7 +21,7 @@ Responder: `LinResponder(link)` with `publish(id, data)`, `subscribe(id, length)
 It uses the chip's clock, not the sync field.
 
 A commander waits `slot` bit times for a response (200 by default); a responder takes one up to the next break
-(LIN 2.2A, 2.3.2). Measured: a peer 4.5 % off passes; up to 400 kbit/s as commander, 200 as responder (instruction
+(LIN 2.2A, 2.3.2). Measured: a peer 4.5 % off passes; up to 312 kbit/s as commander, 200 as responder (instruction
 time). `add` takes 1 kbit/s up to these, missed by 0.5 % at most. No wake-up or sleep frames.
 
 Standard: LIN 2.2A.

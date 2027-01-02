@@ -87,7 +87,10 @@ cleared:
         cmpi  r3, 248
         bnn   packed
         li    r5, WAIT_TIME
-        ldi   r3, 1
+        bndue empty               ; many characters were waiting: ErrorReset was longer, and
+        ldi   r3, 8               ; ErrorWait counts from now, so that it is never too short
+        sync  r3
+empty:  ldi   r3, 1
         waitt r5
         st    r7, LU.CTRL
         st    r3, [r4+STATE]

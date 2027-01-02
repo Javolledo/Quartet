@@ -39,10 +39,11 @@ class I2sControllerDevice:
     on every rising edge of SCK. `hold_ws` / `hold_sd`: None changes on the falling edge;
     a number (ns >= 0) changes that many ns after the previous rising edge (UM11732 3.1/3.2).
     `odd_slots` maps a channel index to a non-default slot length (e.g. 31 or 33 SCK).
+    `pauses` maps a channel index to the ns that SCK stays low for longer before its first bit.
     """
 
     def __init__(self, pins, timebase, *, sck_hz=3_072_000, slot=32, bits=24, duty=0.5,
-                 hold_ws=None, hold_sd=None, odd_slots=None):
+                 hold_ws=None, hold_sd=None, odd_slots=None, pauses=None):
         self.sck, self.ws, self.sd_in, self.sd_out = pins
         self.time = timebase
         self.period_ns = 1e9 / sck_hz
@@ -54,6 +55,7 @@ class I2sControllerDevice:
         self.hold_ws = hold_ws
         self.hold_sd = hold_sd
         self.odd_slots = odd_slots or {}
+        self.pauses = pauses or {}
 
     def _slot_bits(self, sample, length):
         """MSB-first bit list of `length` bits: `bits` data bits cut or zero-padded."""
@@ -72,10 +74,12 @@ class I2sControllerDevice:
         cycles = [(1, 0), (1, 0)]
         prev_bit = 0
         ch_idx = 0
+        longer = {}
         for left, right in all_frames:
             for ch_ws, sample in ((0, left), (1, right)):
                 length = self.odd_slots.get(ch_idx, self.slot)
                 ch_bits = self._slot_bits(sample, length)
+                longer[len(cycles)] = self.pauses.get(ch_idx, 0)
                 cycles.append((ch_ws, prev_bit))
                 for b in ch_bits[:-1]:
                     cycles.append((ch_ws, b))
@@ -91,7 +95,7 @@ class I2sControllerDevice:
                     self.ws.drive(w)
                 if self.hold_sd is None:
                     self.sd_in.drive(b)
-                await self.time.wait(self.low_ns)
+                await self.time.wait(self.low_ns + longer.get(k, 0))
                 self.sck.drive(1)
                 got.append((w, self.sd_out.read()))
                 nxt = cycles[min(k + 1, len(cycles) - 1)]
@@ -409,6 +413,53 @@ async def test_speed_limits(dut):
         dut, sck_hz=512_000, bits=24, slot=32, total_frames=8, preload=4, host_pause_ns=200_000,
     )
     assert got_tx == tx and got_rx == rx and (rx_lost, tx_under) == (0, 0)
+
+
+def endless(slot):
+    """Writes of the host: the thread sends its full ring again and again, and never finds the receive ring full."""
+    return ((i2s_mod.TX_HEAD, 0x7000), (i2s_mod.RX_TAIL, 0x7000)), (16 if slot == 32 else 32)
+
+
+def last_frames(link, count, **kind):
+    """The last `count` frames of the receive ring, after a look at the errors: a word too late is there."""
+    dev = i2s_mod.I2sTarget(link, **kind)
+    dev.check_errors()
+    dev.tail = (dev._get(i2s_mod.RX_HEAD) - count * dev.frame_words) & 0xFFFF
+    return dev.receive(count)
+
+
+@cocotb.test()
+async def test_every_turn(dut):
+    """The deadlines of the target in every turn. SCK stops before each burst of frames, 0.4 clocks longer each time,
+    so the bursts start in all places of the loop that waits (10 turns of 4 clocks at most), in five parts of a clock.
+    All slot lengths that the README promises, each at its highest rate."""
+    clock_ns = 1e3 / 60
+    for sck_hz, bits, slot, bus_slot, bursts, step, size in (
+        (6_144_000, 24, 32, 32, 100, 0.4, 2),
+        (6_144_000, 16, 16, 16, 50, 0.8, 2),
+        (4_608_000, 24, 32, 31, 50, 0.8, 2),
+        (3_072_000, 24, 32, 25, 50, 0.8, 1),
+        *((3_072_000, 24, 32, n, 20, 2.1, 1) for n in (24, 26, 27, 28, 29, 30)),
+    ):
+        if RTL:                         # 3 ms instead of 9: steps of the same parts of a clock, in fewer places
+            bursts, step = bursts // 4, step * 4
+        words, ring = endless(slot)
+        frames = make_samples(ring, bits, seed=83)
+        rx = make_samples(bursts * size, bits, seed=97)
+        board, programs = build(bits=bits, slot=slot, tx_preload=frames)
+        async with Chip(dut, PIN_MAP) as chip:
+            await chip.load(board, programs)
+            for word, value in words:
+                await chip.write(0, word, value)
+            pins = [chip.wire(i2s_mod.DEFAULT_PINS[n], None if n == "sd_out" else 0) for n in ORDER]
+            pauses = {2 * size * k: (60 + k * step % 40) * clock_ns for k in range(bursts)}
+            ctrl = I2sControllerDevice(pins, Timebase(), sck_hz=sck_hz, slot=bus_slot, bits=bits, pauses=pauses)
+            got_tx = await ctrl.exchange(rx, lead_frames=0)
+            await delay(2_000)
+            count = min(2 * ring, len(rx))
+            got_rx = await chip.host(lambda link: last_frames(link, count, bits=bits, slot=slot))
+        assert got_tx == [frames[k % ring] for k in range(len(rx))], (sck_hz, bus_slot)
+        assert got_rx == rx[-count:], (sck_hz, bus_slot)
 
 
 @cocotb.test(skip=RTL)
@@ -817,6 +868,41 @@ async def test_controller(dut):
             assert got_tx == tx_frames, f"ctrl TX {sck_hz}: want={tx_frames[:4]} got={got_tx[:4]}"
             assert got_rx == rx_frames, f"ctrl RX {sck_hz}: want={rx_frames[:4]} got={got_rx[:4]}"
             assert rx_lost == 0 and (pause_ns == 0 or tx_under == 0), (rx_lost, tx_under)
+
+
+@cocotb.test()
+async def test_controller_top_rates(dut):
+    """The deadlines of the controller at its highest rates. Without a fraction a word has always the same place against
+    the turns of the thread, so it starts in each of the four. With one it moves over all of them. Near 5.5 MHz nearly
+    every word takes the long way through the accumulator, and near 5.7 MHz nearly every word is short."""
+    for sck_hz, slot, turns in ((6_000_000, 32, 4), (6_000_000, 16, 4), (5_700_000, 16, 1), (5_600_000, 32, 1),
+                                (5_500_000, 16, 1), (5_460_000, 32, 1)):
+        bits = 24 if slot == 32 else 16
+        words, ring = endless(slot)
+        frames = make_samples(ring, bits, seed=83)
+        total = 8 if RTL or turns > 1 else 24
+        rx = make_samples(total, bits, seed=97)
+        for turn in range(1 if RTL else turns):
+            board = Board()
+            programs = i2s_mod.add_controller(board, bits=bits, slot=slot, sck_hz=sck_hz, tx_preload=frames)
+            async with Chip(dut, CTRL_PIN_MAP) as chip:
+                await delay(turn * 1e3 / 60)
+                pins = [chip.wire(i2s_mod.DEFAULT_CTRL_PINS[n], 0 if n == "sd_in" else None) for n in CTRL_ORDER]
+                target = chip.spawn(I2sTargetDevice(pins, slot=slot, bits=bits).exchange(rx))
+                await chip.load(board, programs)
+                for word, value in words:
+                    await chip.write(0, word, value)
+                got_tx = await target
+
+                def host_end(link):
+                    dev = i2s_mod.I2sController(link, bits=bits, slot=slot)
+                    dev.check_errors()
+                    dev.tail = 0
+                    return dev.receive(total)
+
+                got_rx = await chip.host(host_end)
+            assert got_tx == [frames[k % ring] for k in range(total)], (sck_hz, slot, turn)
+            assert got_rx == rx, (sck_hz, slot, turn)
 
 
 @cocotb.test(skip=RTL)

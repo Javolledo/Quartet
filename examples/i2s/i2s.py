@@ -228,7 +228,7 @@ def add_controller(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=N
     tag_l = (odd << 1) | (lo_code << 2)
     txc_l = 15 | isa.TXC_MORE | (tag_l << isa.TXC_TAG_SHIFT)
     data = {k: 0 for k in (TX_HEAD, TX_TAIL, RX_HEAD, RX_TAIL, RX_LOST, TX_UNDER, RX_DROP, FRAC_ACC)}
-    data[TXC_L], data[TXC_R], data[CTRL_ON] = txc_l, txc_l | (1 << isa.TXC_TAG_SHIFT), ctrl
+    data[TXC_L], data[CTRL_ON] = txc_l, ctrl
     data[FRAC_NUM], data[FRAC_DEN] = frac_num, frac_den
     if tx_preload:
         words = pack_frames(tx_preload, bits, slot)

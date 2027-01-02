@@ -8,7 +8,7 @@ from quartet.asm import assemble
 HERE = Path(__file__).parent
 
 # Words of the page of the thread, as in uart.s
-TX_HEAD, TX_TAIL, RX_HEAD, RX_TAIL, LOST = range(5)
+TX_HEAD, TX_TAIL, RX_HEAD, RX_TAIL, LOST, MARK = range(6)
 TX_RING, TX_SIZE, RX_RING, RX_SIZE = 64, 64, 128, 128
 
 TXEN, RXEN, FABEN = 1, 2, 0x80
@@ -90,7 +90,7 @@ def add(board, *, cluster=0, threads=(0,), unit=None, group=0, pins=("uio0", "ui
     if unit != thread // 2:
         source = source.replace("LU.", "LUX.")
     program = assemble(source, str(HERE / "uart.s"))
-    data = {word: 0 for word in (TX_HEAD, TX_TAIL, RX_HEAD, RX_TAIL, LOST)}
+    data = {word: 0 for word in (TX_HEAD, TX_TAIL, RX_HEAD, RX_TAIL, LOST, MARK)}
     board.thread(thread, program, data=data, group=group, cluster=cluster)
     board.line_unit(unit, group=group, cluster=cluster, fabric=HERE / "uart.v",
                     ctrl=TXEN | RXEN | FABEN | (frame.received_bits - 1) << RXNB_SHIFT,

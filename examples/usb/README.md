@@ -20,7 +20,9 @@ keyboard.type("hello\n")
 print(keyboard.lights(), keyboard.errors())
 ```
 
-Measured: answers in 4.1 to 5.1 bits at 60 MHz (limit 6.5). Chip from 54 MHz, or 48 MHz with a fixed cable. Clock error ±1.49 %.
+Measured: answers in 4.1 to 6.3 bits at 60 MHz (limit 6.5). The latest come after the shortest end of a packet, 670 ns. Chip from 58.5 MHz, or
+51 MHz with a fixed cable (limit 7.5). Clock error ±1.49 %. Jitter of the host: 300 ns to the next edge and 180 ns to the one after it at 60 MHz;
+the standard asks for 75 and 45 ns.
 
 Standard: USB 2.0 chapters 8 and 9, HID 1.11 boot keyboard. Missing: remote wakeup, low suspend current, and the 18-bit limit
 for the ACK and the data of the host. The analog levels are not tested.
