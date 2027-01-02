@@ -410,7 +410,7 @@ class Rig:
         self.saboteur = None
         self.flipped = self.held = False
         self.expected, self.given, self.sent, self.known = [], None, 0, set()
-        self.lost, self.taken, self.log = 0, 0, []
+        self.lost, self.taken, self.log = 0, [], []       # taken: when the host took each frame
         self.hold = self.off = self.late_flag = False
         self.one = Lock()                     # one call of `receive` at a time
         self.failure, self.failed, self.stop, self.using = None, Event(), False, 0
@@ -443,7 +443,7 @@ class Rig:
         await self.chip.__aexit__(*error)
 
     def reference(self, tec=0, rec=0):
-        rate, above = self.c["rate"], {"CAN-6": 500_000, "CAN-7": 600_000, "CAN-8": 500_000, "CAN-9": 600_000}
+        rate, above = self.c["rate"], {"CAN-6": 500_000, "CAN-7": 700_000, "CAN-9": 600_000}
         return Reference(KNOWN, tec, rec, allowed=[name for name in OPEN if rate > above.get(name, 0)], fast=rate if rate >= 800_000 else 0)
 
     @property
@@ -555,7 +555,8 @@ class Rig:
             if m.plain() not in self.all:
                 raise AssertionError(f"a frame that nobody sent: {m}")
             if "taken" not in i:
-                self.expected.append((m.plain(), len(self.expected)))
+                # How many were in the chip then. This is told later when there were several references, and the host has taken some since.
+                self.expected.append((m.plain(), len(self.expected) + sum(t > at for t in self.taken)))
         elif kind == "sent":
             m = i["message"]
             cover(SENT, format=shape(m), remote=m.remote, dlc=m.dlc, counter=count(i["counter"]), attempts=max(1, self.attempts))
@@ -692,7 +693,8 @@ class Rig:
         if got is None:
             return False
         got = (got.identifier, got.data, got.extended, got.remote, got.dlc)
-        self.taken += 1
+        self.taken.append(ns())
+        self.s.note(f"{ns():.0f} the host takes {got[0]:x} {got[1].hex()}, {len(self.expected)} expected")
         while self.expected:
             message, waiting = self.expected.pop(0)
             if message == got:

@@ -17,14 +17,11 @@ KNOWN = {"third": "a start bit in the third bit of the intermission makes us a r
 
 # Faults of the program that are open: see verif/random/faults. Each one is allowed beside what is right, and nothing else is. When one is
 # corrected, take out its line here: every place that asks for it then only takes what is right.
-OPEN = {"CAN-1": "a stuff error soon after a lost arbitration is not counted, and a long flag counts as that of a sender",
-        "CAN-2": "an error passive sender that was alone counts an overload flag",
-        "CAN-3": "the same one or two bits more of delimiter from 800 kbit/s on when nobody makes our flag longer, or by a few bits",
+OPEN = {"CAN-3": "the same one or two bits more of delimiter from 800 kbit/s on when nobody makes our flag longer, or by a few bits",
         "CAN-4": "if the end of our flag is not seen, the delimiter is shorter, or a second flag comes and counts 1",
         "CAN-5": "a node that goes to bus-off drives one dominant bit first",
         "CAN-6": "over 500 kbit/s, when a sender does not see its own dominant bit, 5 of the 6 bits of its flag come one or two bits late",
-        "CAN-7": "over 600 kbit/s, an error right after a dominant bit behind a flag: 4 or 5 equal bits end the passive flag",
-        "CAN-8": "over 500 kbit/s, error passive: a bit error in the arbitration is not counted if the next bit is dominant",
+        "CAN-7": "from 800 kbit/s on, an error right after a dominant bit behind a flag: 4 or 5 equal bits end the passive flag",
         "CAN-9": "when the delimiter is late, a frame that waits is sent into the identifier of another node"}
 
 
