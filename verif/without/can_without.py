@@ -174,7 +174,7 @@ def example_with_work(source, between=4, steps=5, bit=60):
     change("        waite LU.RXF | LU.EV1\n        waitp", "        jmp   wait_crc\ncrc_end: waite LU.RXF | LU.EV1\n        waitp")
     alone = ["cmpi osr, K_SENDER", "bn {}"]                 # in the arbitration of our frame there is more to do
     ours = ["ldi osr, K_RECEIVER", "or osr, r3"]            # as at `lost`
-    change("        jal   r1, settle\n        ld    r0, [REQUEST]\n        jmp   look\n", "        jal   r1, settle\n        jmp   quiet_bus\n")
+    change("        jal   r1, settle\n        jmp   again\n", "        jal   r1, settle\n        jmp   quiet_bus\n")
     change("        ld    r4, [GROUPS]\n", "\n".join([           # one piece before the program and the others behind, because a jump reaches 256 words
         "jmp begin_here", "first13:", alone[0], alone[1].format("enter"), *ours, *early("13", 10, 24, "next"), "begin_here: ld r4, [GROUPS]", ""]))
     return source + "\n".join([

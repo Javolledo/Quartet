@@ -150,7 +150,7 @@ class Monitor:
 
     def __init__(self, rig, reference):
         self.rig, self.refs, self.bits = rig, [reference], 0
-        self.trace, self.moved = [], -1e9
+        self.trace, self.moved, self.start = [], -1e9, -1e9
 
     @property
     def ref(self):
@@ -212,6 +212,15 @@ class Monitor:
         if not ((was_tx and not tx) or (was_rx and not rx and last and tx)):
             return due
         phase = ns() - (due - .75 * bit)                        # from the start of this bit
+        if was_tx and not tx and ns() - self.start < .5 * bit:
+            self.start = -1e9                                   # it was no start bit for the chip: its overload flag begins here
+            return ns() + .75 * bit
+        if was_rx and not rx and tx and 0 < .75 * bit - phase < UNSURE * bit and all(r.state == "intermission" and r.count == 1 for r in self.refs):
+            # Just before the sample of the second bit of the intermission. If the chip has taken that sample already, this is a start bit, and
+            # the chip follows this edge. If not, its own overload flag comes at once
+            self.step([1, 0], tx)
+            self.moved, self.start = -1e9, ns()
+            return ns() + .75 * bit
         if was_rx and not rx and tx and self.hunting():
             if abs(phase - .75 * bit) < UNSURE * bit:
                 self.step([1], tx, self.refs)                   # or the sample was already taken

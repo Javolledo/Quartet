@@ -439,7 +439,7 @@ class Reference:
     def off(self):
         if self.tec > 255 and self.state != "off":
             self.tell("bus-off")
-            self.state, self.out = "off", 1
+            self.state, self.out, self.skip = "off", 1, 0
             if self.maybe("CAN-5"):
                 self.out, self.grace = None, 2
 
