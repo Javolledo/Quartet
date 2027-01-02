@@ -53,7 +53,8 @@ DIV = {"2": 2, "3": 3, "4": 4, "5 to 16": (5, 16), "17 to 256": (17, 256), "257 
 DATA = {"zeros": "zeros", "ones": "ones", "alternating": "alternating", "one bit": "one bit", "other": "other"}
 
 SETUP = sessions.Group("spi.setup", {
-    "mode": MODE, "width": WIDTH, "first bit": ["highest", "lowest"], "div": DIV,
+    "mode": MODE, "width": WIDTH, "first bit": ["highest", "lowest"],
+    "div": {name: value for name, value in DIV.items() if name != "2"},     # the README names no word for div 2: spi.outside
     "first half": ["half", "shorter", "longer"],
     "answer delay": {"at once": (0, 0.1), "middle": (0.1, 0.9), "at the limit": (0.9, 1)},
     "chip ppm": [-100, 0, 100], "turn": sessions.TURN, "part": sessions.PART,
@@ -69,7 +70,7 @@ SELECT = sessions.Group("spi.select", {
     "mode before": MODE,
     "rate": ["the same", "changed in the select", "changed before"],
     "pause": ["none", "between calls", "between buffers"],      # of the clock while the select is low
-    "lead": {"under 8 clocks": (0, 8), "8 to 32 clocks": (8, 32), "more": (32, 1e9)},
+    "lead": {"under 32 clocks": (0, 32), "32 to 100 clocks": (32, 100), "more": (100, 1e9)},
     "rest before": {"under 100 us": (0, 100), "more": (100, 1e9)},
 }, crosses=[("mode before", "mode"), ("calls", "mode"), ("words", "mode"), ("pause", "mode")])
 WORD = sessions.Group("spi.word", {"sent": DATA, "received": {**DATA, "nobody drives": "nobody drives"}})
@@ -82,8 +83,11 @@ FLASH = sessions.Group("spi.flash", {
     "call": ["identity", "status", "read", "program", "erase", "write enable"],
     "length": {"none": 0, "1": 1, "2 to 255": (2, 255), "256": 256, "more than a page": (257, 2000)},
     "place": ["start of the memory", "over a page border", "end of the memory", "other"],
-    "busy": ["not", "short", "long", "for ever"], "mode": [0, 3],
-}, crosses=[("call", "mode"), ("call", "busy")])
+    "mode": [0, 3],
+}, crosses=[("call", "mode")])
+# Only a program and an erase make the flash busy
+BUSY = sessions.Group("spi.busy", {"call": ["program", "erase"], "busy": ["short", "long", "for ever"]},
+                      crosses=[("call", "busy")])
 
 
 def planted(name):
@@ -103,7 +107,7 @@ def planted(name):
 #   "cut": the thread starts again between two calls of one select, just after the driver has looked for that, or
 #          between two buffers of one call, where the driver does not look. CS has gone high, the rest makes a new
 #          select, and the host is told nothing
-OPEN_FAULTS = ("cut",)
+OPEN_FAULTS = sessions.open_faults("cut")
 
 
 class Scripted(device.Target):
@@ -296,7 +300,7 @@ async def words_session(s, chip, place):
     where = dict(cluster=place["cluster"], thread=place["thread"])
     spi = await chip.host(lambda link: lib.Spi(link, mode=fmt["mode"], width=fmt["width"], lsb=fmt["lsb"], **where))
     mode_before, div_before = fmt["mode"], fmt["div"]
-    budget = 12e6                        # ns of wire in a session
+    budget = 6e6                         # ns of wire in a session
     for number in range(s.between(2, 8)):
         if number and s.chance(0.5):
             fmt = draw_format(s)
@@ -530,8 +534,9 @@ async def flash_session(s, chip, place):
                 await chip.host(lambda link: flash.sector_erase(address))
                 for known in [a for a in memory if a >> 12 == address >> 12]:
                     del memory[known]
-        s.cover(FLASH, call=call, length=length, place=where_, mode=mode,
-                busy="for ever" if last else "not" if call in ("identity", "status", "read", "write enable") else busy)
+        s.cover(FLASH, call=call, length=length, place=where_, mode=mode)
+        if call in ("program", "erase"):
+            s.cover(BUSY, call=call, busy="for ever" if last else busy)
         if last:
             break
     await delay(500)

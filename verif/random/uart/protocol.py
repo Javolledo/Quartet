@@ -49,7 +49,7 @@ PLANTS = {
 DEVICE_PLANTS = ("peer",)               # the peer sends one wrong bit in some bytes
 # Faults that the sessions found and that nobody has corrected yet, each with its smallest case in faults/protocol.py.
 # While a name is here the sessions stay away from it, so that they can look for the next one. Take it out to try again.
-OPEN_FAULTS = ()
+OPEN_FAULTS = sessions.open_faults()
 
 RATE = {"lowest": (7_327, 10_000), "low": (10_000, 100_000), "middle": (100_000, 1_000_000),
         "high": (1_000_000, 4_500_000), "highest": (4_500_000, 5_000_000)}

@@ -33,6 +33,13 @@ TURN = [0, 1, 2, 3]
 PART = {"first quarter": (0, 0.25), "second quarter": (0.25, 0.5), "third quarter": (0.5, 0.75), "last quarter": (0.75, 1)}
 
 
+def open_faults(*names):
+    """Faults that the sessions found and that are not corrected yet: the sessions stay away from them, so that they can
+    look for the next one. QUARTET_CLOSED=name,name takes names out, to see a fault again or to try its correction."""
+    closed = os.environ.get("QUARTET_CLOSED", "").split(",")
+    return tuple(name for name in names if name not in closed)
+
+
 def seeds():
     """QUARTET_RANDOM=seed[:count]. Without it, two short sessions, so that a plain run of the folder says something."""
     first, _, count = os.environ.get("QUARTET_RANDOM", "1:2").partition(":")
