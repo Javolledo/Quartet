@@ -29,7 +29,7 @@ chip 100 ppm the other way.
 
 | Clock of the other node | 1 Mbit/s | 500 kbit/s | 125 kbit/s |
 |---|---|---|---|
-| within ±2000 ppm | 60 %, 600 ns | 65 %, 1.3 µs | 70 %, 5.6 µs |
+| within ±2000 ppm | 60 %, 600 ns | 65 %, 1.3 µs | 65 %, 5.2 µs |
 | 6250 ppm fast | 55 % | 60 % | 60 % |
 | 6250 ppm slow | 15 % | 15 % | 20 % |
 

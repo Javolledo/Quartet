@@ -1132,6 +1132,8 @@ async def taken_back_in_the_pause(dut, rate, turn):
         for place in range(1, 9):
             await counters(rig, transmit=140)
             wire = device.encode(SAMPLES[0])[0]
+            await play(rig, wire + [1] * 12)                        # after a frame the program looks at the counters
+            await rig.expect(SAMPLES[0])
             player = rig.chip.spawn(play(rig, wire))
             await rig.give(Frame(0x555))
             await player
