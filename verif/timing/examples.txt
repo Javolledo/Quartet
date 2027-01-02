@@ -8,12 +8,12 @@
 # it takes from 1 to 60 MHz. verif/timing/ranges.py checks it.
 
 = can/can.s
-# a bit has 60 to 2849 clocks: 8 bits, bit - 12 or bit + 2 or up to a quarter later, 7 bits + 12 (or 12 - bit, where the deadline is due on
+# a bit has 60 to 2849 clocks: 8 bits, bit - 12 or bit - 2 or up to a quarter later, 7 bits + 12 (or 12 - bit, where the deadline is due on
 # purpose), and from the last word of a frame or of a delimiter to the second bit of the intermission
 ld r1, [r2] | r1 = 88..10626
 ld r4, [BITS8] | r4 = 480..22792
 ld r1, [BITS8] | r1 = 480..22792
-ld r0, [BIT] | r0 = 62..3565
+ld r0, [BIT] | r0 = 58..3561
 ld isr, [BITS1] | r7 = 48..3551
 ld r1, [r1+FIRST] | r1 = 432..19955
 # only for an error passive node that is alone, when somebody disturbs its flag: then `count` comes after the flag
@@ -27,9 +27,14 @@ waitt r1 | may be late
 ld r1, [r2] | r1 = 88..10626
 ld r4, [BITS8] | r4 = 480..22792
 ld r1, [BITS8] | r1 = 480..22792
-ld r0, [BIT] | r0 = 62..3565
-ld isr, [BITS1] | r7 = 48..3551
+ld r0, [BIT] | r0 = 58..3561
+ld isr, [BITS1] | r7 = {low}..{high}
 ld r1, [r1+FIRST] | r1 = 432..19955
+# At 60 clocks per bit, when a passive flag ends with its own 6 bits, the first look comes one instruction later. The deadline itself does not
+# move. Measured: `break_after_a_passive_flag` and `after_a_flag` in examples/can. With more clocks per bit it is never late
+waitt r1 | may be {late} late
++ low=48 high=48 late=1
++ low=49 high=3551 late=0
 
 = i2c/controller.s
 # from 1 kbit/s to the fastest with this program, a clock that is up to 1 % fast, any stretch_us

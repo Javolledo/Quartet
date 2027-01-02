@@ -35,7 +35,7 @@ chip 100 ppm the other way.
 
 The last row is short because an edge more than a quarter of a bit away from its place is ignored.
 
-**Where the time is short**: at 500 kbit/s and below none of this happens.
+**Where the time is short**: at 500 kbit/s and below nothing of this table happens.
 
 | From | What the chip does |
 |---|---|
@@ -43,6 +43,11 @@ The last row is short because an edge more than a quarter of a bit away from its
 | 667 kbit/s | The chip does not see its own start bit: the other five bits of its error flag come one bit late, or two right after a good frame. Others can answer that with flags of their own, and then one start bit costs more than one error: 4 errors and 32 in TEC in one measured case, not 8 |
 | 1 Mbit/s | The chip is error passive: the first bit after its error flag can be taken for a recessive one, if its edge is more than 0.1 of a bit late |
 | 1 Mbit/s | The chip is error passive: in some phases between the clocks its error delimiter has one bit more when others are dominant during its flag, or hold the bus for 1 or 8 bits after it. A dominant bit at the start of the intermission is then an error, and not an overload flag |
+| 952 kbit/s | The chip finds a wrong CRC while it is error active, and another node becomes dominant a little before its error flag: 8 to 14 clocks of 60 MHz, or 1 to 14 at 1 Mbit/s. If that node holds the bus for one bit, bits 2 to 6 of the flag come one bit late. If it holds it for six, they do not come at all, and that other flag is the one on the bus. Never at 909 kbit/s and below |
+
+One fault is open, from 250 kbit/s on. When dominant bits after an error flag take the chip to bus-off, and the next flag of another node
+begins in bit 8 after that one or in the intermission, the chip is dominant for up to 1.6 µs more before it is silent. The bus is already
+dominant then. It is `silent_after_a_long_flag` in [the open faults](../../verif/random/faults).
 
 How often: 300 random sessions with new seeds and the final program, with disturbed bits in the frames and flags, clocks up to 6250 ppm away and
 late edges. 2 of them met a line of this table.

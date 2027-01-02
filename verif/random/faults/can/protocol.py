@@ -238,6 +238,31 @@ async def silent_in_bus_off(dut, rate):
 
 
 @cocotb.test()
+@cocotb.parametrize(rate=(125_000, 250_000, 500_000, 1_000_000), place=(8, 9, 10))
+async def silent_after_a_long_flag(dut, rate, place):
+    """A node with a transmit counter of 240 sends, and a recessive bit of its data is dominant on the bus: 248. The others hold the bus for 8
+    bits more than its flag, which takes the counter to 256. So it is bus-off. Then a bit from the 8th one after the flag on is dominant, which
+    for the others is an overload frame. The node has no influence on the bus any more: 12.1."""
+    async with Rig(dut, rate) as rig:
+        await rig.counters(240, 0)
+        await rig.play(device.encode(FRAME)[0] + [1] * 30)           # a good frame, after which the program looks at the counters
+        fall = cocotb.start_soon(falling(rig.wire))
+        await rig.host("start", 0x100, b"\x55")
+        await fall
+        wire = device.encode(Frame(0x100, b"\x55"))[0]
+        bit = next(i for i in range(25, 60) if wire[i - 1:i + 1] == [0, 1])
+        await delay(bit * rig.bit)
+        cocotb.start_soon(rig.play([0] * 15 + [1] * (place - 1) + [0] * 6 + [1] * 30))
+        await delay(15.5 * rig.bit)
+        low = 0
+        for _ in range(3000):
+            await delay(.01 * rig.bit)
+            low += 1 - tx(rig)
+        status = await rig.host("status")
+        assert status[:2] == ("bus-off", 256) and not low, (low / 100, status)
+
+
+@cocotb.test()
 @cocotb.parametrize(rate=(500_000, 666_667, 800_000))
 async def passive_flag_of_five(dut, rate):
     """An error passive receiver finds a wrong CRC, and the others hold the bus for a bit more than its flag, which counts 8. Bit 2 of its

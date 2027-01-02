@@ -81,7 +81,7 @@ coverage of `verif/random/can`.
 | C-58 | 12.2 (3) exc. 2 | Stuff error in arbitration, recessive stuff bit seen dominant: TEC stays | once | spoiled_stuff_bits | `stuff bit lost in the arbitration`; counters |
 | C-59 | 12.2 (9) | Passive from 128. The error that gets there still sends an active flag | TEC over the limit, REC over the limit | nobody_listens, bus_off | `state` active to passive |
 | C-60 | 12.2 (11) | Active again when both are under 128 | back by good frames | **no test** | `state` passive to active |
-| C-61 | 12.2 (10), 12.1 | Bus off from TEC 256: no influence on the bus, no ACK, no flag | frames of others while we are off | bus_off: no frame of others | `state` passive to bus-off; each bit. CAN-5 |
+| C-61 | 12.2 (10), 12.1 | Bus off from TEC 256: no influence on the bus, no ACK, no flag | frames of others while we are off | bus_off: no frame of others | `state` passive to bus-off; each bit. CAN-5, CAN-14 |
 | C-62 | 12.2 (12) | After 128 times 11 recessive bits the node may come back, with both counters 0 | bus free all the time; frames of others in the middle | bus_off, recovery_on_a_full_bus. The host has to ask | `state` bus-off to active, three ways |
 | C-63 | 12 | The user can see the state, the counters and each error | reads at any moment | all tests | `user` status |
 

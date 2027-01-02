@@ -36,10 +36,17 @@ from reference import KNOWN, OPEN, Message, Parser, Reference, raw_bits, wire_of
 ERR = isa.sys_address("ERR")
 UNSURE = .08                            # of a bit: an edge so near to the sample point can fall on both sides of it
 
+FIVE_ONES = "        st    r0, LU.TXD            ; five ones. With the CRC in their place they are zeros, because C_LISTEN clears it\n"
+SETTLED = "flagged: jal  r1, settle            ; the frame before an overload flag. And a node that is in bus-off now sends nothing more\n"
+PROGRAM = (ROOT / "examples/can/can.s").read_text()
+LATE_FLAG = PROGRAM[PROGRAM.index(FIVE_ONES):PROGRAM.index(SETTLED)] + SETTLED
+
 # Errors planted in the program or in the eFPGA: what is there, what is put in its place
 PLANTS = {"short_suspend": ("can.s", "        ld    r4, [BITS8]\n", "        ld    r4, [BIT]\n"),
           "no_late_edge": ("can.v", "wire near  = tx_half | rx_hunt | rx_end;", "wire near  = rx_hunt | rx_end;"),
           "first_bit": ("can.s", "        bndue wait\n        ld    r1, [BITS8]\n", "        jmp   wait\n        ld    r1, [BITS8]\n"),
+          # CAN-6 and CAN-13 at every rate: the last 5 bits of a flag come late
+          "late_flag": ("can.s", LATE_FLAG, LATE_FLAG.replace(FIVE_ONES, "", 1).replace(SETTLED, SETTLED + FIVE_ONES)),
           # CAN-3 at every rate: seven equal bits end a passive flag, so its delimiter is one bit late
           "late_delimiter": ("can.s", "        andi  isr, 0x3E\n        bnz   same\n", "        andi  isr, 0x7E\n        bnz   same\n")}
 
@@ -241,8 +248,8 @@ class Monitor:
                 self.near()
                 if ref.was_free >= 9:
                     ref.tec, ref.rec, ref.errors = (self.rig.peek(word) for word in (can.TEC, can.REC, can.ERRORS))
-                if ref.pending is not None and len(self.refs) > 1 and not self.rig.peek(can.REQUEST):
-                    ref.pending = "sent"                        # not in these bits: another reference knows better
+                if ref.pending is not None and len(self.refs) > 1 and self.rig.peek(can.REQUEST) > 1:
+                    ref.pending = "sent"                        # not in these bits: another reference knows better. 0: the host took it back
         self.refs = [ref for ref in self.refs if ref.pending != "sent"] or self.refs
         before = self.ref.place(), self.ref.count
         found = [(new, wrong) for ref in self.refs for rx in seen for new, wrong in ref.branches(rx, tx)]
@@ -293,12 +300,13 @@ class Monitor:
                 self.refs = [r for r in self.refs if r.state != "delimiter" or r.counters() == now] or self.refs
                 if all(r.state == "delimiter" for r in self.refs):
                     self.counted(*now)
-        # A passive flag can go on through the frames of others. What the chip counts meanwhile tells where it really is.
+        # A passive flag can go on through the frames of others. What the chip counts meanwhile tells where it really is. In a frame TEC and REC
+        # can come later, but not the number of errors. Without that the ways that saw no error stay for as long as the frame is right.
         flags = "passive_flag", "after", "delimiter"
         if any(r.state in flags and r.age > 6 for r in self.refs) and (len(self.refs) > 1 or self.bits % 8 == 0) and not self.rig.chip.hardware:
             if self.near():
                 now = self.has()
-                good = [r for r in self.refs if r.state not in flags or r.age <= 6 or r.counters() == now]
+                good = [r for r in self.refs if r.age <= 6 or (r.errors == now[2] if r.state == "frame" else r.state not in flags or r.counters() == now)]
                 if not good:
                     self.counted(*now)
                 self.refs = good
@@ -492,7 +500,7 @@ class Rig:
         await self.chip.__aexit__(*error)
 
     def reference(self, tec=0, rec=0):
-        rate, above = self.c["rate"], {"CAN-3": 800_000, "CAN-6": 600_000, "CAN-11": 600_000}
+        rate, above = self.c["rate"], {"CAN-3": 800_000, "CAN-6": 600_000, "CAN-11": 600_000, "CAN-13": 900_000}
         return Reference(KNOWN, tec, rec, allowed=[name for name in OPEN if rate > above.get(name, 0)], fast=rate if rate >= 800_000 else 0)
 
     @property
@@ -692,8 +700,10 @@ class Rig:
             late, patience = rng.randrange(2, 11) if rng.random() < .15 else 0, 600      # half bits: others may never leave the bus free
             if not late:
                 await delay(rng.choice((.01, rng.random() * 20, rng.random() * 200)) * self.bit)
-            while self.hold or self.off:
+            while self.hold and not self.off:
                 await delay(10 * self.bit)
+            if self.off:                                        # by dominant bits after an overload flag, and no frame was waiting
+                break
             # A start that is some bits late, right after the last frame. By chance nearly all of them come in the first bits
             while late and patience and not (self.ref.state == "idle" and self.ref.quiet >= late) and not self.hold and not self.off:
                 patience -= 1

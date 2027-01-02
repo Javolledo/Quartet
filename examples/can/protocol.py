@@ -1143,6 +1143,69 @@ async def long_passive_flag(dut, rate, ppm):
 
 
 @cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 800_000, 666_667, 500_000, 250_000), ppm=(-6250, -2500, 0, 2500, 6250))
+async def break_after_a_passive_flag(dut, rate, ppm):
+    """An error passive node, and others that go on during its flag until six equal bits end it. Then its delimiter is broken, and others send
+    a flag of six bits. It has to count that one as well, and where it ends: one more break of the delimiter is one error more, and not 8 or
+    none. So its flag has to begin in the right bit in every phase between the clocks."""
+    good, wrong = device.encode(SAMPLES[0])[0], {}
+    async with Rig(dut, rate=rate, node_ppm=(ppm,)) as rig:
+        for level in 0, 1:
+            for bit in range(2, 8):
+                for others in range(0, 40, 1 if rate == 1_000_000 else 7):
+                    await counters(rig, transmit=140)
+                    before = (await rig.host("status")).errors
+                    wire = good[:15] + [0] * 6 + ([1, 1, 0, 0] * 10)[:others] + [1 - level] + [level] * 6 + [1] * (bit - 1)
+                    await delay(rig.bit * (others * 7 % 60) / 240)
+                    await play(rig, wire + [0] * 7 + [1] * 5 + [0] * 7 + [1] * 30)
+                    status = await rig.host("status")
+                    if (status.receive_errors, status.errors - before) != (3, 3):
+                        wrong.setdefault((level, bit), []).append((others, status.receive_errors, status.errors - before))
+        assert not wrong, wrong
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
+@cocotb.parametrize(rate=(1_000_000, 952_381, 909_091, 800_000, 500_000), hold=(1, 6))
+async def flag_after_a_wrong_crc(dut, rate, hold):
+    """A frame with a wrong CRC, and a fast node that acknowledges it. Another node is dominant for one bit or six, from some clocks before the
+    flag of the chip on. The chip sends its six bits. The README has what is left at the highest rates: CAN-13 in verif/random/faults."""
+    open_from = {1_000_000: 1, 952_381: 8}.get(rate, 99)       # clocks, up to a quarter of a bit
+    for number in range(2000):                                  # no stuff bit near the end
+        wire = device.encode(Frame(number, b"hi"), "CRC")[0][:-7]
+        if wire[-8:-4] != [0] * 4 and len(set(wire[-9:-4])) > 1 and len(set(wire[-8:-3])) > 1:
+            break
+    wire[-2], wrong = 1, {}
+    async with Rig(dut, rate=rate, nodes=2, **TWO) as rig:
+        transmit, other, clock = rig.chip.wire(rig.pins[1]), rig.chip.wire(rig.pins[0], 2), 1000 / 60
+        for early in range(0, 7, 2):
+            for before in (0, 1, 2, 4, 8, 12, 15, 20):
+                for quarter in range(0, 16, 2):
+                    await counters(rig)
+                    start = rig.chip.time_of(4 * (rig.chip.clock // 4 + 2) + quarter / 4) / 1000
+                    await delay(start - get_sim_time("ns"))
+                    player = rig.chip.spawn(play(rig, wire + [1] * 20))
+                    await delay((len(wire) - 2) * rig.bit - early * clock)
+                    other.drive(0)
+                    await delay(rig.bit)
+                    other.release()
+                    await delay(rig.bit - before * clock)
+                    other.drive(0)
+                    seen = []
+                    for bit in range(1, 9):
+                        await delay(start + (len(wire) - .5 + bit) * rig.bit - (early + before) * clock - get_sim_time("ns"))
+                        seen.append(transmit.read())
+                        if bit == hold:
+                            other.release()
+                    await player
+                    await rig.idle(20)
+                    left = [0] + [1] * (1 if hold == 1 else 5) + [0] * (5 if hold == 1 else 1) + [1] if open_from <= before < 15 else None
+                    if seen not in ([0] * 6 + [1] * 2, left):
+                        wrong.setdefault((early, before), []).append("".join(map(str, seen)))
+        await rig.healthy()
+
+
+@cocotb.test(**MODEL_ONLY)
 @cocotb.parametrize(TURNS)
 async def taken_back_in_the_pause(dut, rate, turn):
     """A frame waits behind one of another node. The host takes it back after the intermission, in the 8 bits that an error passive node leaves

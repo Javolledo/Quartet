@@ -18,6 +18,10 @@
 ; - Someone pulls the bus down in the second bit of the intermission, more than half a bit late at 1 Mbit/s, 0.6 at 800 kbit/s or 0.7 at
 ;   667 kbit/s: the overload flag of an error active node is then one bit and no more. At 500 kbit/s and below it always has its 6 bits.
 ;   That of an error passive node begins up to 0.7 of a bit later than it should.
+; - At 952 kbit/s and above, error active: if somebody else is dominant up to a quarter of a bit before our flag for a wrong CRC, bits 2 to 6 of
+;   the flag come one bit late, or not at all while the other one holds the bus.
+; - If the 8 dominant bits after a flag take us to bus-off, and the next flag of somebody begins in bit 8 after it or in the intermission, we are
+;   dominant for up to 1.6 us more. Then we are silent. This one is a fault: CAN-14 in verif/random/faults.
 ; - Bits of our own dominant flag that stay recessive are not errors. The flag goes on until its last bit is on the bus, and only if that
 ;   takes more than some 20 bits it is an error.
 
@@ -365,9 +369,9 @@ known:  tsti  r2, PASSIVE           ; of this flag. An overload flag has it neve
         bz    six
 ; A passive flag ends after 6 equal bits. RXS has the last bits of the bus. Somebody else can be sending meanwhile, so each look sets the
 ; deadline again: the first one behind the next sample point counts, and the clock of who sends does not move it away
+        ld    r0, [BIT]
         jmp   last6
-same:   ld    r0, [BIT]
-        sync  r0
+same:   sync  r0
 last6:  ld    isr, LU.RXS
         addi  isr, 1                ; 6 zeros become 1, and 6 ones become 0
         andi  isr, 0x3E

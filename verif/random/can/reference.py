@@ -19,7 +19,8 @@ KNOWN = {"third": "a start bit in the third bit of the intermission makes us a r
 # corrected, take out its line here: every place that asks for it then only takes what is right.
 OPEN = {"CAN-3": "over 800 kbit/s and error passive: the delimiter is one bit longer after a flag in which others were dominant",
         "CAN-6": "over 600 kbit/s, when the chip does not see its own start bit, 5 of the 6 bits of its flag come one or two bits late",
-        "CAN-11": "over 600 kbit/s and error active: the start bit of another node in the late part of the intermission gets an overload flag of one bit"}
+        "CAN-11": "over 600 kbit/s and error active: the start bit of another node in the late part of the intermission gets an overload flag of one bit",
+        "CAN-13": "over 900 kbit/s and error active: when somebody else is dominant in bit 1 of the flag after a wrong CRC, the rest of it comes one bit late, or only its last bit"}
 
 
 @dataclass(frozen=True)
@@ -191,6 +192,7 @@ class Reference:
         self.errors = self.received = 0
         self.doubt, self.blamed, self.guessed = False, 0, False
         self.before, self.age = None, 0     # the counters, and for how many bits they have been the same
+        self.holes = 0                      # bits that are missing in our flag
         self.allowed, self.fast = allowed, fast     # names of OPEN, and the rate if it is 800 kbit/s or more
         self.script, self.asked, self.tolerated = (), [], ()
         self.lost_at, self.alone, self.late_blame, self.longer, self.grace, self.again, self.tardy, self.was_free = None, False, False, 0, 0, False, False, 0
@@ -445,6 +447,13 @@ class Reference:
 
     def _flag(self, rx, tx):
         self.count += 1
+        if self.count == 1 and not rx and not tx and self.was == "active" and self.kind == "crc" and self.maybe("CAN-13"):
+            self.holes, self.out = 5, 1
+            return
+        if self.holes:                                  # bit 2 does not come. The other 5 follow if the bus is free there, or else only the last one
+            self.holes = 0 if rx else self.holes - 1
+            self.count, self.out = 1 if rx else 5, int(self.holes > 0)
+            return
         if rx and not tx and "own flag" not in self.known:
             self.tell("bit error in flag", bit=self.count, role=self.role)
             self.blame(8)
