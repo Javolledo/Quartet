@@ -527,6 +527,8 @@ class PjdlSender(pf.Sender):
 
 
 def add_pjdl_receiver(board, pin="uio1", *, mode=1, thread=0, cluster=0, group=0, hz=HZ):
+    if hz < 6_000_000:                  # from a byte to the next pad there are 76 clocks of work in half a bit
+        raise ValueError("the receiver of PJDL needs a chip clock of 6 MHz or more")
     bit, pad, less, more = PJDL_MODES[mode]
     # behind a 1 the pad is measured from where the last bit should end: both errors add up. 10: that of a busy bit
     times = [pf._clocks(us, hz) for us in (pad - 2 * less - 2, bit / 2, bit, 200, pad + 2 * more + 2, 11 * bit,

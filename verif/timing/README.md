@@ -25,8 +25,8 @@ each note says why. `examples.txt` has the notes, because their sources are not 
 **What `ranges.py` does.** The notes are assumptions, so it compares them with the drivers. Each driver builds its board with extreme and
 random settings and clocks of the chip, from 1 to 60 MHz, and its class gives orders to a chip that is only a memory. At the start and at each order, the words that the thread is going to
 read have to be inside the notes, all together in one of their cases, and the program has to be the one that was analysed.
-Settings that the driver refuses do not count, but it may not refuse the normal ones. One driver still
-takes a clock that is too slow, the receiver of PJDL under 6 MHz, and is not tried there. Then it moves each note past a value that it has seen: it has to notice every one.
+Settings that the driver refuses do not count, but it may not refuse the normal ones. Then it moves each note past a value that it has
+seen: it has to notice every one.
 
 **Not covered.** The model is the C++ one, not the RTL. The random programs use one thread, and no `swap`, `mov` or `ror4` on a
 time. The length of a word in the line unit is what the note says: no check compares it with the eFPGA. The notes of the examples were

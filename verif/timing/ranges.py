@@ -21,7 +21,6 @@ from quartet import asm, isa, link, timing      # noqa: E402
 from quartet.board import Board, BoardError     # noqa: E402
 
 HZ, LOWEST_HZ = 60_000_000, 1_000_000
-PJDL_HZ = 6_000_000                     # with less, the receiver is late, and its driver does not refuse it
 programs = {}
 
 
@@ -269,8 +268,7 @@ def coded(rng, first):
                                 lambda s: (s.press(rng.getrandbits(20), 5, rng.randint(0, 5)), s.press_pt2262("01F" * 4)), unit_us=unit_us)
     for mode in cf.PJDL_MODES:
         yield at("PJDL", hz), *sender(hz, cf.add_pjdl_sender, cf.PjdlSender, lambda s: s.send(bytes(byte() for _ in range(23))), mode=mode)
-        fast = max(hz, PJDL_HZ)
-        yield at("PJDL mode %d" % mode, fast), {"coded_family/pjdl_in.s": 0}, simple(cf.add_pjdl_receiver, mode=mode, hz=fast)
+        yield at("PJDL mode %d" % mode, hz), {"coded_family/pjdl_in.s": 0}, simple(cf.add_pjdl_receiver, mode=mode, hz=hz)
     yield at("J1850", hz), {"coded_family/vpw_out.s": 0}, simple(cf.add_j1850, {0: 0}, lambda chip, port: cf.J1850(chip, port).send(bytes(11)), hz=hz)
     yield at("SDQ", hz), {"coded_family/sdq_battery.s": 1}, simple(cf.add_sdq_battery, None, lambda chip, port: cf.SdqBattery(chip, port).load(bytes(128)), hz=hz)
     yield at("SWIM device", hz), {"coded_family/swim_device.s": 1}, simple(cf.add_swim_device, hz=hz)

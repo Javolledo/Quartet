@@ -988,7 +988,8 @@ async def receiver_limits(dut):
             return False
         return True
     for add, name, good, bad in ((lib.add_dsi_lamp, "rate", 32_000, 33_000), (lib.add_garage_receiver, "unit_us", 17.9, 17.8),
-                                 (lib.add_swim_device, "hz", 60_000_000, 53_000_000)):
+                                 (lib.add_swim_device, "hz", 60_000_000, 53_000_000),
+                                 (lib.add_pjdl_receiver, "hz", 6_000_000, 5_900_000)):
         assert taken(add, **{name: good}) and not taken(add, **{name: bad}), name
     # low: no bits, and then the time high can be short. high: a bit, and the time low has to be longer. Then two limits that are too near
     for low, high, good in ((9, (5.1, 12, 13), True), (9, (4.9, 12, 13), False), (8.8, (5.1, 12, 13), False), (9, (5.1, 12, 12.5), False)):
